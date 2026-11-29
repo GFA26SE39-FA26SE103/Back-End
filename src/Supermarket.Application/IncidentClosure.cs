@@ -36,7 +36,7 @@ public sealed class IncidentClosure(ISetupStore store, IClock clock, TaskNotifie
         incident.Status = ClosedStatus;
         incident.StatusReason = AllMandatoryVerified;
         incident.ClosedAt = now;
-        incident.UpdatedAt = now;
+        // The store advances UpdatedAt; preserve the loaded value for optimistic concurrency.
         await store.Update(incident, ct);
         await store.Add(new AuditLog
         {
