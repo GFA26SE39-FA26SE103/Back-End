@@ -4,7 +4,7 @@ namespace Supermarket.Application;
 
 /// <summary>
 /// Manager shift planning (MF-04, BR-02/33/34/35): weekly Work Shifts, DRAFT assignments of active Staff to a shift and one Zone,
-/// publishing a date range (blocked while any Zone is below Zone.min_staff), edits and cancellation before a shift starts,
+/// publishing a date range (blocked while any active Zone has fewer than two Staff), edits and cancellation before a shift starts,
 /// and Staff leave (StaffUnavailability). Staff only see SCHEDULED (published) assignments.
 /// </summary>
 public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, SwapPlanner planner, TaskNotifier notifier, IShiftSwapSchema schema)
@@ -12,7 +12,7 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
     public const string Published = "SHIFT_PUBLISHED", Changed = "SHIFT_CHANGED", Removed = "SHIFT_CANCELLED";
     private const string DuplicateWorkShiftTime = "DUPLICATE_WORK_SHIFT_TIME";
 
-    /// <summary>Sets the Manager-owned Zone staffing baseline used by coverage checks for every active Work Shift.</summary>
+    /// <summary>Compatibility setter for the fixed two-Staff minimum in each active Zone/Shift.</summary>
     public Task<ZoneView> SetZoneMinimumStaff(Guid zoneId, ZoneMinimumStaffRequest request, CancellationToken ct)
     {
         UseCase.Manager(current);
@@ -47,6 +47,7 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
         var name = ShiftRules.WorkShift(request.Name, request.StartTime, request.EndTime);
         var start = StoredShiftTime(request.StartTime);
         var end = StoredShiftTime(request.EndTime);
+        ShiftRules.WorkShift(name, start, end);
         var shift = await store.Transaction(async () =>
         {
             var market = (await store.List<Store>(null, ct)).OrderBy(s => s.CreatedAt).FirstOrDefault()
@@ -73,11 +74,13 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
             if (source.Count == 0) throw new ApplicationException("SOURCE_WEEK_EMPTY", "The source week has no active Work Shifts to copy.", 422);
             if ((await store.List<Shift>(s => s.WeekStart == request.TargetWeekStart, ct)).Count > 0)
                 throw new ApplicationException("TARGET_WEEK_NOT_EMPTY", "The target week already has Work Shifts.");
-            var duplicate = source.GroupBy(shift => (shift.SupermarketId, shift.StartTime, shift.EndTime))
-                .FirstOrDefault(group => group.Skip(1).Any());
-            if (duplicate is not null)
-                throw new ApplicationException(DuplicateWorkShiftTime,
-                    $"The source week has multiple active Work Shifts at {duplicate.Key.StartTime:HH:mm:ss}–{duplicate.Key.EndTime:HH:mm:ss}. Deactivate one before copying.");
+            foreach (var shift in source)
+            {
+                ShiftRules.WorkShift(shift.Name, shift.StartTime, shift.EndTime);
+                if (source.Any(other => other.ShiftId != shift.ShiftId && other.SupermarketId == shift.SupermarketId
+                    && ShiftRules.Overlaps(shift.StartTime, shift.EndTime, other.StartTime, other.EndTime)))
+                    throw new ApplicationException("OVERLAPPING_WORK_SHIFT_TIME", "The source week contains overlapping active Work Shifts. Correct them before copying.");
+            }
             foreach (var shift in source)
                 await store.Add(new Shift { ShiftId = Guid.NewGuid(), SupermarketId = shift.SupermarketId, WeekStart = request.TargetWeekStart,
                     Name = shift.Name, StartTime = shift.StartTime, EndTime = shift.EndTime, Status = WorkShiftStatus.Active }, ct);
@@ -101,9 +104,11 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
             var end = StoredShiftTime(requestedEnd);
             if (used && (start != shift.StartTime || end != shift.EndTime))
                 throw new ApplicationException("SHIFT_IN_USE", "Work Shift times cannot change after assignments use it in this week.");
-            var name = ShiftRules.WorkShift(request.Name ?? shift.Name, requestedStart, requestedEnd);
-            UseCase.Unique((await store.List<Shift>(s => s.SupermarketId == shift.SupermarketId && s.WeekStart == shift.WeekStart && s.Name == name && s.ShiftId != id, ct)).Count > 0);
             var status = request.Status ?? shift.Status;
+            var name = status == WorkShiftStatus.Active
+                ? ShiftRules.WorkShift(request.Name ?? shift.Name, start, end)
+                : Rules.Text(request.Name ?? shift.Name, 200, "Shift name");
+            UseCase.Unique((await store.List<Shift>(s => s.SupermarketId == shift.SupermarketId && s.WeekStart == shift.WeekStart && s.Name == name && s.ShiftId != id, ct)).Count > 0);
             if (status == WorkShiftStatus.Active)
                 await RequireAvailableWorkShiftTime(shift.SupermarketId, shift.WeekStart, start, end, id, ct);
             shift.Name = name; shift.StartTime = start; shift.EndTime = end; shift.Status = status;
@@ -117,11 +122,12 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
         Guid? exceptShiftId, CancellationToken ct)
     {
         var matches = await store.List<Shift>(shift => shift.SupermarketId == supermarketId && shift.WeekStart == weekStart
-            && shift.Status == WorkShiftStatus.Active && shift.StartTime == start && shift.EndTime == end
+            && shift.Status == WorkShiftStatus.Active
             && (exceptShiftId == null || shift.ShiftId != exceptShiftId), ct);
-        if (matches.OrderBy(shift => shift.Name, StringComparer.Ordinal).FirstOrDefault() is { } match)
-            throw new ApplicationException(DuplicateWorkShiftTime,
-                $"The active Work Shift \"{match.Name}\" already uses {start:HH:mm:ss}–{end:HH:mm:ss} this week. Choose different hours or deactivate that shift.");
+        if (matches.OrderBy(shift => shift.Name, StringComparer.Ordinal)
+            .FirstOrDefault(shift => ShiftRules.Overlaps(start, end, shift.StartTime, shift.EndTime)) is { } match)
+            throw new ApplicationException(match.StartTime == start && match.EndTime == end ? DuplicateWorkShiftTime : "OVERLAPPING_WORK_SHIFT_TIME",
+                $"The proposed hours overlap active Work Shift \"{match.Name}\" ({match.StartTime:HH:mm}–{match.EndTime:HH:mm}). Choose non-overlapping hours.");
     }
 
     private static TimeOnly StoredShiftTime(TimeOnly time)
@@ -167,6 +173,9 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
         var context = await planner.Load(workDate, workDate, ct);
         var shift = context.Shifts.GetValueOrDefault(shiftId) ?? throw new ApplicationException("NOT_FOUND", "The resource was not found.", 404);
         RequireWorkShiftWeek(shift, workDate);
+        if (shift.Status != WorkShiftStatus.Active) throw new ApplicationException("SHIFT_INACTIVE", "Activate the Work Shift before assigning Staff.");
+        ShiftRules.WorkShift(shift.Name, shift.StartTime, shift.EndTime);
+        await RequireAvailableWorkShiftTime(shift.SupermarketId, shift.WeekStart, shift.StartTime, shift.EndTime, shift.ShiftId, ct);
         var published = context.Assignments.Find(a => a.ShiftAssignmentId == replacingAssignmentId
             && a.ShiftId == shiftId && a.WorkDate == workDate && a.Status == ShiftAssignmentStatus.Scheduled);
         var slot = planner.Slot(context, published ?? new ShiftAssignment
@@ -202,6 +211,8 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
             var shift = context.Shifts.GetValueOrDefault(request.ShiftId) ?? throw new ApplicationException("NOT_FOUND", "The Work Shift was not found.", 404);
             RequireWorkShiftWeek(shift, request.WorkDate);
             if (shift.Status != WorkShiftStatus.Active) throw new ApplicationException("SHIFT_INACTIVE", "Activate the Work Shift before assigning Staff.");
+            ShiftRules.WorkShift(shift.Name, shift.StartTime, shift.EndTime);
+            await RequireAvailableWorkShiftTime(shift.SupermarketId, shift.WeekStart, shift.StartTime, shift.EndTime, shift.ShiftId, ct);
             var user = context.Staff.GetValueOrDefault(request.UserId) ?? throw new ApplicationException("NOT_STAFF", "Only active Staff accounts can be scheduled.", 422);
             await RequireZones(zoneIds, ct);
             var existing = (await store.List<ShiftAssignment>(a => a.UserId == request.UserId && a.ShiftId == request.ShiftId && a.WorkDate == request.WorkDate, ct)).SingleOrDefault();
@@ -231,13 +242,20 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
             var context = await planner.Load(row.WorkDate, row.WorkDate, ct);
             var slot = UseCase.Found(planner.Slot(context, row));
             await Changeable(slot, ct);
+            ShiftRules.WorkShift(slot.Shift.Name, slot.Shift.StartTime, slot.Shift.EndTime);
+            if (zoneIds is not null) await RequireZones(zoneIds, ct);
+            if (row.Status == ShiftAssignmentStatus.Scheduled)
+                await RequirePublishedCoverage(row.WorkDate, row.ShiftId, row.ShiftAssignmentId, request.UserId ?? row.UserId,
+                    zoneIds ?? SwapPlanner.ZoneIds(context, row.ShiftAssignmentId).ToArray(), ct);
             var previousUser = row.UserId;
             if (request.UserId is { } userId && userId != row.UserId)
             {
                 var user = context.Staff.GetValueOrDefault(userId) ?? throw new ApplicationException("NOT_STAFF", "Only active Staff accounts can be scheduled.", 422);
                 if ((await store.List<ShiftAssignment>(a => a.UserId == userId && a.ShiftId == row.ShiftId && a.WorkDate == row.WorkDate, ct)).Count > 0)
                     throw new ApplicationException("ALREADY_ASSIGNED", $"{user.FullName} already has a row for this shift; assign or reactivate it directly.");
-                Allowed(planner.PersonChecks(context, user.FullName, userId, slot, null));
+                Allowed(row.Status == ShiftAssignmentStatus.Scheduled
+                    ? planner.Checks(context, new(SwapType.Cover, row.UserId, slot, userId, null), clock.UtcNow, enforceDecisionDeadline: false)
+                    : planner.PersonChecks(context, user.FullName, userId, slot, null));
                 row.UserId = userId;
                 await store.Update(row, ct);
             }
@@ -275,6 +293,7 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
             var slot = UseCase.Found(planner.Slot(context, row));
             Editable(slot, clock.UtcNow, throwIfNot: true);
             var now = clock.UtcNow; var wasPublished = row.Status == ShiftAssignmentStatus.Scheduled;
+            if (wasPublished) await RequirePublishedCoverage(row.WorkDate, row.ShiftId, row.ShiftAssignmentId, null, [], ct);
             row.Status = ShiftAssignmentStatus.Cancelled;
             await store.Update(row, ct);
             await SetZones(row.ShiftAssignmentId, [], ct);
@@ -315,6 +334,25 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
                     + string.Join("; ", gaps.Take(5).Select(g => $"{g.ZoneName} · {g.ShiftName} {g.WorkDate:dd/MM} {g.Planned}/{g.MinStaff}")) + (gaps.Count > 5 ? "; …" : "."));
             var drafts = context.Assignments.Where(a => a.Status == ShiftAssignmentStatus.Draft && a.WorkDate >= request.From && a.WorkDate <= request.To)
                 .Select(a => planner.Slot(context, a)).OfType<SwapSlot>().Where(s => s.StartsAt > now).ToList();
+            // Recheck the current roster, leave and hours before publishing seeded or previously valid drafts.
+            foreach (var shift in context.Shifts.Values.Where(s => s.Status == WorkShiftStatus.Active
+                         && s.WeekStart >= ShiftRules.WeekStart(request.From) && s.WeekStart <= ShiftRules.WeekStart(request.To)))
+            {
+                ShiftRules.WorkShift(shift.Name, shift.StartTime, shift.EndTime);
+                await RequireAvailableWorkShiftTime(shift.SupermarketId, shift.WeekStart, shift.StartTime, shift.EndTime, shift.ShiftId, ct);
+            }
+            foreach (var slot in context.Assignments.Where(a => a.WorkDate >= request.From && a.WorkDate <= request.To)
+                         .Select(a => planner.Slot(context, a)).OfType<SwapSlot>().Where(s => s.StartsAt > now))
+            {
+                var user = context.Staff.GetValueOrDefault(slot.Assignment.UserId)
+                    ?? throw new ApplicationException("NOT_STAFF", "Only active Staff accounts can be published.", 422);
+                if (slot.Shift.Status != WorkShiftStatus.Active) throw new ApplicationException("SHIFT_INACTIVE", "The schedule includes an inactive Work Shift.");
+                ShiftRules.WorkShift(slot.Shift.Name, slot.Shift.StartTime, slot.Shift.EndTime);
+                Allowed(planner.PersonChecks(context, user.FullName, user.UserId, slot, null));
+                var assignedZones = SwapPlanner.ZoneIds(context, slot.Assignment.ShiftAssignmentId);
+                if (assignedZones.Count != 1 || !zones.TryGetValue(assignedZones[0], out var assignedZone) || assignedZone.Status != "ACTIVE")
+                    throw new ApplicationException("ZONE_REQUIRED", "Each Staff assignment must have exactly one active Zone.", 422);
+            }
             foreach (var slot in drafts)
             {
                 slot.Assignment.Status = ShiftAssignmentStatus.Scheduled;
@@ -469,11 +507,26 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
                 foreach (var zone in zones.Values.Where(z => z.Status == "ACTIVE").OrderBy(z => z.Code))
                 {
                     var here = rows.Where(a => a.ShiftId == shift.ShiftId && a.WorkDate == day && SwapPlanner.ZoneIds(context, a.ShiftAssignmentId).Contains(zone.ZoneId)).ToList();
-                    if (zone.MinStaff == 0 && here.Count == 0) continue;
-                    result.Add(new(day, shift.ShiftId, shift.Name, zone.ZoneId, zone.Name, zone.MinStaff, here.Count,
-                        here.Count(a => a.Status == ShiftAssignmentStatus.Scheduled), here.Count < zone.MinStaff));
+                    var planned = here.Select(a => a.UserId).Distinct().Count();
+                    result.Add(new(day, shift.ShiftId, shift.Name, zone.ZoneId, zone.Name, ShiftRules.MinimumZoneStaff, planned,
+                        here.Where(a => a.Status == ShiftAssignmentStatus.Scheduled).Select(a => a.UserId).Distinct().Count(), planned < ShiftRules.MinimumZoneStaff));
                 }
         return result.ToArray();
+    }
+    private async Task RequirePublishedCoverage(DateOnly day, Guid shiftId, Guid changingId, Guid? replacementUserId, Guid[] replacementZones, CancellationToken ct)
+    {
+        var context = await planner.Load(day, day, ct);
+        // Retired legacy templates can be cleared before planning their replacements.
+        if (context.Shifts[shiftId].Status != WorkShiftStatus.Active) return;
+        var zones = await ActiveZones(context, ct);
+        var gaps = zones.Values.Where(z => z.Status == "ACTIVE" && context.Assignments
+            .Where(a => a.WorkDate == day && a.ShiftId == shiftId && a.Status == ShiftAssignmentStatus.Scheduled
+                && a.ShiftAssignmentId != changingId && SwapPlanner.ZoneIds(context, a.ShiftAssignmentId).Contains(z.ZoneId))
+            .Select(a => a.UserId).Concat(replacementUserId is { } userId && replacementZones.Contains(z.ZoneId) ? [userId] : [])
+            .Distinct().Count() < ShiftRules.MinimumZoneStaff).ToArray();
+        if (gaps.Length > 0)
+            throw new ApplicationException("COVERAGE_GAPS", "Published coverage must retain at least 2 Staff per active Zone: "
+                + string.Join("; ", gaps.Select(g => $"{g.Name} · {context.Shifts[shiftId].Name} {day:dd/MM}")));
     }
     private string Describe(SwapSlot slot)
     {

@@ -20,6 +20,6 @@ public sealed record SwapCreateRequest(Guid RequesterShiftAssignmentId, string T
 public sealed record SwapRespondRequest(bool Accept);
 public sealed record SwapCancelRequest(string? Reason);
 public sealed record SwapDecisionRequest(string? Note);
-public sealed record ManagerHelpRequest(Guid RequesterShiftAssignmentId, string? ReasonCode, string? Note);
+public sealed record ManagerHelpRequest(Guid RequesterShiftAssignmentId, string? ReasonCode, string? Note, Guid? SuggestedColleagueUserId = null);
 public sealed record ManagerAssignCoverRequest(Guid TargetUserId, string? Note);
 public sealed record ManagerDirectChangeRequest(string Type, Guid RequesterShiftAssignmentId, Guid TargetUserId, Guid? TargetShiftAssignmentId, string? Note);

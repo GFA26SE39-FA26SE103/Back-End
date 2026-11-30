@@ -118,7 +118,7 @@ public sealed class Zone : TrackedEntity
     public string MapPolygon { get; set; } = "[]";
     public string Status { get; set; } = "ACTIVE";
     /// <summary>Minimum Staff per shift for this Zone (ERD V6 Zone.min_staff, default 0).</summary>
-    public int MinStaff { get; set; }
+    public int MinStaff { get; set; } = ShiftRules.MinimumZoneStaff;
 }
 public sealed class ZoneAdjacency : Entity
 {

@@ -37,8 +37,14 @@ public sealed class DomainTests
     [InlineData("#12345")]
     [InlineData("#GGGGGG")]
     public void RejectsInvalidZoneColors(string color) => Assert.Throws<DomainException>(() => Rules.ZoneColor(color));
-    [Fact] public void AcceptsOptionalNonNegativeMinimumStaff() { Rules.MinimumStaff(null); Rules.MinimumStaff(0); Rules.MinimumStaff(3); }
-    [Fact] public void RejectsNegativeMinimumStaff() => Assert.Throws<DomainException>(() => Rules.MinimumStaff(-1));
+    [Fact] public void AcceptsFixedTwoStaffMinimum() => Rules.MinimumStaff(2);
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void RejectsOtherZoneMinimums(int? minimum) => Assert.Throws<DomainException>(() => Rules.MinimumStaff(minimum));
     [Theory, InlineData(null, null), InlineData(100, 200)] public void ValidMapSize(int? w, int? h) => Rules.MapSize(w, h);
     [Theory, InlineData(0, 100), InlineData(100, null), InlineData(null, 100), InlineData(-1, 1)] public void InvalidMapSize(int? w, int? h) => Assert.Throws<DomainException>(() => Rules.MapSize(w, h));
     [Fact]

@@ -23,16 +23,16 @@ public sealed class ShiftPlanningTests
         var plan = w.Planning(manager);
 
         Assert.Equal("INVALID_SHIFT_LENGTH", (await Assert.ThrowsAsync<DomainException>(() => plan.CreateWorkShift(new(Monday, "Odd", new(6, 0), new(11, 0)), default))).Code);
-        var night = await plan.CreateWorkShift(new(Monday, "Night", new(22, 0), new(6, 0)), default);
-        Assert.Equal((Monday, 8.0, WorkShiftStatus.Active, false), (night.WeekStart, night.Hours, night.Status, night.InUse));
+        var night = await plan.CreateWorkShift(new(Monday, "Night", new(22, 0), new(2, 0)), default);
+        Assert.Equal((Monday, 4.0, WorkShiftStatus.Active, false), (night.WeekStart, night.Hours, night.Status, night.InUse));
         Assert.Equal("DUPLICATE", (await Assert.ThrowsAsync<AppError>(() => plan.CreateWorkShift(new(Monday, "Night", new(18, 0), new(22, 0)), default))).Code);
-        Assert.Equal("INVALID_WEEK_START", (await Assert.ThrowsAsync<DomainException>(() => plan.CreateWorkShift(new(Wed, "Wrong week", new(6, 0), new(14, 0)), default))).Code);
+        Assert.Equal("INVALID_WEEK_START", (await Assert.ThrowsAsync<DomainException>(() => plan.CreateWorkShift(new(Wed, "Wrong week", new(6, 0), new(10, 0)), default))).Code);
 
         var an = w.Staff("An");
         var wrongWeek = await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(an, w.Morning.ShiftId, Monday.AddDays(7), [w.Checkout.ZoneId]), default));
         Assert.Equal(("WORK_SHIFT_WEEK_MISMATCH", 422), (wrongWeek.Code, wrongWeek.Status));
         await plan.Assign(new(an, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
-        Assert.Equal("SHIFT_IN_USE", (await Assert.ThrowsAsync<AppError>(() => plan.UpdateWorkShift(w.Morning.ShiftId, new(null, new(7, 0), new(15, 0), null), default))).Code);
+        Assert.Equal("SHIFT_IN_USE", (await Assert.ThrowsAsync<AppError>(() => plan.UpdateWorkShift(w.Morning.ShiftId, new(null, new(7, 0), new(11, 0), null), default))).Code);
         var renamed = await plan.UpdateWorkShift(w.Morning.ShiftId, new("Morning A", null, null, WorkShiftStatus.Inactive), default);
         Assert.Equal(("Morning A", WorkShiftStatus.Inactive, true), (renamed.Name, renamed.Status, renamed.InUse));
         Assert.Equal("SHIFT_INACTIVE", (await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(w.Staff("Binh"), w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default))).Code);
@@ -69,32 +69,24 @@ public sealed class ShiftPlanningTests
     }
 
     [Fact]
-    public async Task CreatingAndEditingWorkShiftsRejectsExactHoursAndAllowsPartialOverlap()
+    public async Task CreatingEditingAndReactivatingRejectOverlapAndAllowTouchingEndpoints()
     {
-        var world = new World();
-        var plan = world.Planning(world.User("MANAGER", "Lan"));
-        var request = new CreateWorkShiftRequest(Monday, "Night", new(22, 0), new(6, 0));
-        var night = await plan.CreateWorkShift(request, default);
-        var duplicate = await Assert.ThrowsAsync<AppError>(() => plan.CreateWorkShift(request with { Name = "Other night" }, default));
-        Assert.Equal(("DUPLICATE_WORK_SHIFT_TIME", 409), (duplicate.Code, duplicate.Status));
-        var fractional = await Assert.ThrowsAsync<AppError>(() => plan.CreateWorkShift(request with
-        {
-            Name = "Fractional night", StartTime = new(22, 0, 0, 100), EndTime = new(6, 0, 0, 100)
-        }, default));
-        Assert.Equal("DUPLICATE_WORK_SHIFT_TIME", fractional.Code);
-
-        var overlapping = await plan.CreateWorkShift(new(Monday, "Handover", new(22, 0), new(2, 0)), default);
-        var edit = await Assert.ThrowsAsync<AppError>(() => plan.UpdateWorkShift(overlapping.ShiftId, new(null, null, request.EndTime, null), default));
-        Assert.Equal("DUPLICATE_WORK_SHIFT_TIME", edit.Code);
-        Assert.Equal(overlapping.EndTime, Assert.Single(await plan.WorkShifts(Monday, default), row => row.ShiftId == overlapping.ShiftId).EndTime);
-        var renamed = await plan.UpdateWorkShift(night.ShiftId, new("Night shift", null, null, null), default);
-        Assert.Equal("Night shift", renamed.Name);
-        var nextWeek = await plan.CreateWorkShift(request with { WeekStart = Monday.AddDays(7) }, default);
-        Assert.Equal(night.StartTime, nextWeek.StartTime);
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        var night = await plan.CreateWorkShift(new(Monday, "Night", new(22, 0), new(2, 0)), default);
+        var conflict = await Assert.ThrowsAsync<AppError>(() => plan.CreateWorkShift(new(Monday, "Overlap midnight", new(0, 0), new(4, 0)), default));
+        Assert.Equal("OVERLAPPING_WORK_SHIFT_TIME", conflict.Code);
+        var adjacent = await plan.CreateWorkShift(new(Monday, "After night", new(2, 0), new(6, 0)), default);
+        Assert.Equal("OVERLAPPING_WORK_SHIFT_TIME", (await Assert.ThrowsAsync<AppError>(() => plan.UpdateWorkShift(adjacent.ShiftId, new(null, new(1, 0), new(5, 0), null), default))).Code);
+        await plan.UpdateWorkShift(adjacent.ShiftId, new(null, null, null, WorkShiftStatus.Inactive), default);
+        await plan.CreateWorkShift(new(Monday, "Replacement", new(2, 0), new(6, 0)), default);
+        Assert.Equal("DUPLICATE_WORK_SHIFT_TIME", (await Assert.ThrowsAsync<AppError>(() => plan.UpdateWorkShift(adjacent.ShiftId, new(null, null, null, WorkShiftStatus.Active), default))).Code);
+        Assert.Equal(night.StartTime, (await plan.CreateWorkShift(new(Monday.AddDays(7), "Night", new(22, 0), new(2, 0)), default)).StartTime);
     }
 
-    [Fact]
-    public async Task CopyWeekRejectsExistingDuplicateHoursWithoutCreatingAnyShifts()
+    [Theory]
+    [InlineData(6)]
+    [InlineData(8)]
+    public async Task CopyWeekRejectsExistingOverlapsWithoutCreatingAnyShifts(int startHour)
     {
         var world = new World();
         var plan = world.Planning(world.User("MANAGER", "Lan"));
@@ -102,11 +94,11 @@ public sealed class ShiftPlanningTests
         var duplicate = new Shift
         {
             ShiftId = Guid.NewGuid(), SupermarketId = world.Morning.SupermarketId, WeekStart = Monday, Name = "Legacy duplicate",
-            StartTime = world.Morning.StartTime, EndTime = world.Morning.EndTime, Status = WorkShiftStatus.Active
+            StartTime = new(startHour, 0), EndTime = new(startHour + 4, 0), Status = WorkShiftStatus.Active
         };
         world.Store.Values.Add(duplicate);
         var conflict = await Assert.ThrowsAsync<AppError>(() => plan.CopyWorkShiftWeek(new(Monday, nextMonday), default));
-        Assert.Equal("DUPLICATE_WORK_SHIFT_TIME", conflict.Code);
+        Assert.Equal("OVERLAPPING_WORK_SHIFT_TIME", conflict.Code);
         Assert.Empty(await plan.WorkShifts(nextMonday, default));
 
         await plan.UpdateWorkShift(duplicate.ShiftId, new(null, null, null, WorkShiftStatus.Inactive), default);
@@ -133,10 +125,10 @@ public sealed class ShiftPlanningTests
     {
         var w = new World(); var manager = w.User("MANAGER", "Lan");
 
-        var updated = await w.Planning(manager).SetZoneMinimumStaff(w.Checkout.ZoneId, new(3, w.Checkout.UpdatedAt), default);
+        var updated = await w.Planning(manager).SetZoneMinimumStaff(w.Checkout.ZoneId, new(2, w.Checkout.UpdatedAt), default);
 
-        Assert.Equal(3, updated.MinStaff);
-        Assert.Equal(3, w.Checkout.MinStaff);
+        Assert.Equal(2, updated.MinStaff);
+        Assert.Equal(2, w.Checkout.MinStaff);
         Assert.Equal("INVALID_MIN_STAFF", (await Assert.ThrowsAsync<DomainException>(() =>
             w.Planning(manager).SetZoneMinimumStaff(w.Checkout.ZoneId, new(-1), default))).Code);
         var admin = w.User("ADMIN", "Ad");
@@ -154,21 +146,23 @@ public sealed class ShiftPlanningTests
         Assert.Equal(ShiftAssignmentStatus.Draft, morning.Status);
         Assert.Empty(await w.StaffTasks(an).Shifts(Wed, Wed, default));
         var schedule = await plan.Schedule(Wed, Wed, default);
-        Assert.Equal((1, 1), (schedule.DraftCount, schedule.GapCount));
-        var gap = Assert.Single(schedule.Coverage, c => c.BelowMinimum);
-        Assert.Equal((w.Evening.ShiftId, 0, 1), (gap.ShiftId, gap.Planned, gap.MinStaff));
+        Assert.Equal((1, 2), (schedule.DraftCount, schedule.GapCount));
+        var gap = Assert.Single(schedule.Coverage, c => c.ShiftId == w.Evening.ShiftId);
+        Assert.Equal((w.Evening.ShiftId, 0, 2), (gap.ShiftId, gap.Planned, gap.MinStaff));
 
         var blocked = await Assert.ThrowsAsync<AppError>(() => plan.Publish(new(Wed, Wed), default));
         Assert.Equal("COVERAGE_GAPS", blocked.Code); Assert.Contains("Evening", blocked.Message);
         Assert.Equal(ShiftAssignmentStatus.Draft, (await plan.Schedule(Wed, Wed, default)).Assignments.Single().Status);
 
         await plan.Assign(new(binh, w.Evening.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        await w.FillCoverage(Wed, manager);
         var result = await plan.Publish(new(Wed, Wed), default);
 
-        Assert.Equal((2, 2), (result.Published, result.Notified));
+        Assert.Equal((4, 4), (result.Published, result.Notified));
         var mine = Assert.Single(await w.StaffTasks(an).Shifts(Wed, Wed, default));
         Assert.Equal((ShiftAssignmentStatus.Scheduled, w.Checkout.ZoneId), (mine.Status, mine.Zones.Single().ZoneId));
-        Assert.Equal(new[] { an, binh }.Order(), w.Recipients(ShiftPlanning.Published).Order());
+        Assert.Contains(an, w.Recipients(ShiftPlanning.Published));
+        Assert.Contains(binh, w.Recipients(ShiftPlanning.Published));
         Assert.Equal(0, (await plan.Schedule(Wed, Wed, default)).GapCount);
     }
 
@@ -190,7 +184,8 @@ public sealed class ShiftPlanningTests
         Assert.Equal("ALREADY_ASSIGNED", (await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(an, w.Morning.ShiftId, Wed, zone), default))).Code);
         w.Store.Values.Add(w.Mid);
         var overlap = await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(an, w.Mid.ShiftId, Wed, zone), default));
-        Assert.Equal("SCHEDULE_CONFLICT", overlap.Code); Assert.Contains("overlapping", overlap.Message);
+        Assert.Equal("OVERLAPPING_WORK_SHIFT_TIME", overlap.Code);
+        w.Mid.Status = WorkShiftStatus.Inactive;
 
         var binh = w.Staff("Binh");
         await plan.AddUnavailability(new(binh, w.Local(Thu, 0), w.Local(Thu, 23), "Exam"), default);
@@ -198,9 +193,13 @@ public sealed class ShiftPlanningTests
         Assert.Contains("unavailable", leave.Message);
 
         var chi = w.Staff("Chi");
-        foreach (var day in Enumerable.Range(20, 6)) await plan.Assign(new(chi, w.Morning.ShiftId, new DateOnly(2026, 10, day), zone), default);
-        var hours = await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(chi, w.Evening.ShiftId, new DateOnly(2026, 10, 25), zone), default));
-        Assert.Contains("56/48", hours.Message);
+        foreach (var day in Enumerable.Range(20, 6))
+            foreach (var shift in new[] { w.Morning, w.Evening })
+                await plan.Assign(new(chi, shift.ShiftId, new DateOnly(2026, 10, day), zone), default);
+        var late = await plan.CreateWorkShift(new(Monday, "Late", new(18, 0), new(22, 0)), default);
+        var hours = await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(chi, late.ShiftId, new DateOnly(2026, 10, 25), zone), default));
+        Assert.Contains("52/48", hours.Message);
+        Assert.Contains("12/8", hours.Message);
 
         var noSpecialty = w.User("STAFF", "No specialty");
         var options = await plan.StaffOptions(w.Morning.ShiftId, Thu, null, default);
@@ -229,6 +228,7 @@ public sealed class ShiftPlanningTests
         Assert.True(draftOptions.Single(option => option.UserId == cleaner).Eligible);
 
         await plan.Assign(new(replacement, w.Evening.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await w.FillCoverage(Thu, w.Store.Values.OfType<UserAccount>().Single(u => u.FullName == "Lan").UserId);
         await plan.Publish(new(Thu, Thu), default);
         var coverOptions = await plan.StaffOptions(w.Morning.ShiftId, Thu, assignment.ShiftAssignmentId, default);
         Assert.True(coverOptions.Single(option => option.UserId == replacement).Eligible);
@@ -237,6 +237,8 @@ public sealed class ShiftPlanningTests
             var option = coverOptions.Single(option => option.UserId == userId);
             Assert.False(option.Eligible);
             Assert.Contains(option.Problems, problem => problem.Contains("same assigned specialty"));
+            Assert.Contains("same assigned specialty", (await Assert.ThrowsAsync<AppError>(() =>
+                plan.Update(assignment.ShiftAssignmentId, new(userId, null), default))).Message);
         }
     }
 
@@ -247,6 +249,9 @@ public sealed class ShiftPlanningTests
         var an = w.Staff("An"); var binh = w.Staff("Binh");
         var a = await plan.Assign(new(an, w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
         await plan.Assign(new(binh, w.Evening.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await w.FillCoverage(Thu, w.Store.Values.OfType<UserAccount>().Single(u => u.FullName == "Lan").UserId);
+        await plan.Publish(new(Thu, Thu), default);
+        await plan.Assign(new(w.Staff("Extra coverage"), w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
         await plan.Publish(new(Thu, Thu), default);
         var swap = await w.Swaps(an).Create(new(a.ShiftAssignmentId, SwapType.Cover, binh, null, null, null), default);
 
@@ -270,11 +275,16 @@ public sealed class ShiftPlanningTests
         var an = w.Staff("An"); var binh = w.Staff("Binh"); var chi = w.Staff("Chi");
         var a = await plan.Assign(new(an, w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
         await plan.Assign(new(binh, w.Evening.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await w.FillCoverage(Thu, w.Store.Values.OfType<UserAccount>().Single(u => u.FullName == "Lan").UserId);
         await plan.Publish(new(Thu, Thu), default);
 
         var multipleZones = await Assert.ThrowsAsync<AppError>(() => plan.Update(a.ShiftAssignmentId, new(chi, [w.Checkout.ZoneId, w.Produce.ZoneId]), default));
         Assert.Equal(("MULTIPLE_ZONES_NOT_ALLOWED", 422), (multipleZones.Code, multipleZones.Status));
 
+        w.Produce.Status = "ACTIVE";
+        await w.FillCoverage(Thu, manager);
+        await plan.Assign(new(w.Staff("Checkout reserve"), w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await plan.Publish(new(Thu, Thu), default);
         var moved = await plan.Update(a.ShiftAssignmentId, new(chi, [w.Produce.ZoneId]), default);
 
         Assert.Equal(chi, moved.UserId);
@@ -316,16 +326,101 @@ public sealed class ShiftPlanningTests
         Assert.Equal(2, (await w.Planning(admin).WorkShifts(null, default)).Length);
     }
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(8)]
+    public async Task OnlyFourHourTemplatesCanBeCreated(int hours)
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        Assert.Equal("INVALID_SHIFT_LENGTH", (await Assert.ThrowsAsync<DomainException>(() =>
+            plan.CreateWorkShift(new(Monday, "Invalid", new(0, 0), new(hours, 0)), default))).Code);
+    }
+
+    [Fact]
+    public async Task OvernightHoursCountAgainstTheActualCalendarDay()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan")); var a = w.Staff("An");
+        await plan.UpdateWorkShift(w.Morning.ShiftId, new(null, new(3, 0), new(7, 0), null), default);
+        await plan.UpdateWorkShift(w.Evening.ShiftId, new(null, new(7, 0), new(11, 0), null), default);
+        var night = await plan.CreateWorkShift(new(Monday, "Night", new(23, 0), new(3, 0)), default);
+        await plan.Assign(new(a, night.ShiftId, Wed.AddDays(-1), [w.Checkout.ZoneId]), default);
+        await plan.Assign(new(a, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        var error = await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(a, w.Evening.ShiftId, Wed, [w.Checkout.ZoneId]), default));
+        Assert.Contains("11/8", error.Message);
+        Assert.False((await plan.StaffOptions(w.Evening.ShiftId, Wed, null, default)).Single(x => x.UserId == a).Eligible);
+    }
+
+    [Fact]
+    public async Task PublishRechecksDailyHoursAndPublishedCancellationPreservesCoverage()
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager); var a = w.Staff("An");
+        var morning = await plan.Assign(new(a, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        await plan.Assign(new(a, w.Evening.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        var late = await plan.CreateWorkShift(new(Monday, "Late", new(18, 0), new(22, 0)), default);
+        var seeded = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = a, ShiftId = late.ShiftId, WorkDate = Wed, Status = ShiftAssignmentStatus.Draft };
+        w.Store.Values.Add(seeded);
+        w.Store.Values.Add(new StaffZoneAssignment { StaffZoneAssignmentId = Guid.NewGuid(), ShiftAssignmentId = seeded.ShiftAssignmentId, ZoneId = w.Checkout.ZoneId });
+        await w.FillCoverage(Wed, manager);
+        var error = await Assert.ThrowsAsync<AppError>(() => plan.Publish(new(Wed, Wed), default));
+        Assert.Contains("12/8", error.Message);
+        Assert.All(w.Store.Values.OfType<ShiftAssignment>(), x => Assert.Equal(ShiftAssignmentStatus.Draft, x.Status));
+        await plan.Cancel(seeded.ShiftAssignmentId, new(null), default);
+        await w.FillCoverage(Wed, manager);
+        await plan.Publish(new(Wed, Wed), default);
+        Assert.Equal("COVERAGE_GAPS", (await Assert.ThrowsAsync<AppError>(() => plan.Cancel(morning.ShiftAssignmentId, new(null), default))).Code);
+        Assert.Equal(ShiftAssignmentStatus.Scheduled, w.Store.Values.OfType<ShiftAssignment>().Single(x => x.ShiftAssignmentId == morning.ShiftAssignmentId).Status);
+    }
+
+    [Fact]
+    public async Task PublishedScheduleSwapAndManagerCoverRunInSequence()
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager);
+        var a = w.Staff("An"); var b = w.Staff("Binh"); var c = w.Staff("Chi"); var d = w.Staff("Dung");
+        var middle = await plan.CreateWorkShift(new(Monday, "Midday", new(10, 0), new(14, 0)), default);
+        var first = await plan.Assign(new(a, w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        var cover = await plan.Assign(new(a, middle.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await plan.Assign(new(b, middle.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        var last = await plan.Assign(new(b, w.Evening.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await plan.Assign(new(c, w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        await plan.Assign(new(c, w.Evening.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        Assert.Equal(6, (await plan.Publish(new(Thu, Thu), default)).Published);
+        Assert.Equal(new[] { a, b, c }.Order(), w.Recipients(ShiftPlanning.Published).Order());
+        var swap = await w.Swaps(a).Create(new(first.ShiftAssignmentId, SwapType.Swap, b, last.ShiftAssignmentId, null, null), default);
+        await w.Swaps(b).Respond(swap.SwapRequestId, new(true), default);
+        Assert.Equal(SwapStatus.Approved, (await w.Swaps(manager).Approve(swap.SwapRequestId, new("Approved"), default)).Status);
+        var help = await w.Swaps(a).RequestManagerHelp(new(cover.ShiftAssignmentId, null, null), default);
+        Assert.Null(help.Target);
+        await w.Swaps(manager).AssignCover(help.SwapRequestId, new(d, "Cover absence"), default);
+        var schedule = await plan.Schedule(Thu, Thu, default);
+        Assert.Equal(d, schedule.Assignments.Single(x => x.ShiftAssignmentId == cover.ShiftAssignmentId).UserId);
+        Assert.All(schedule.Coverage, x => Assert.Equal((2, 2, false), (x.MinStaff, x.Published, x.BelowMinimum)));
+        Assert.Equal(2, w.Store.Values.OfType<ShiftSwapRequest>().Count(x => x.Status == SwapStatus.Approved));
+        Assert.Contains(d, w.Recipients(ShiftSwaps.Approved));
+    }
+
+    [Fact]
+    public async Task RetiredLegacyTemplatesCanBeClearedBeforeCreatingFourHourReplacements()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        w.Morning.EndTime = new(14, 0);
+        var assignment = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = w.Staff("An"), ShiftId = w.Morning.ShiftId, WorkDate = Thu };
+        w.Store.Values.Add(assignment);
+        await plan.UpdateWorkShift(w.Morning.ShiftId, new(null, null, null, WorkShiftStatus.Inactive), default);
+        await plan.Cancel(assignment.ShiftAssignmentId, new("Retired template"), default);
+        Assert.Equal(ShiftAssignmentStatus.Cancelled, assignment.Status);
+        Assert.Equal(4, (await plan.CreateWorkShift(new(Monday, "Replacement", new(6, 0), new(10, 0)), default)).Hours);
+    }
+
     private sealed class World
     {
         public MonitoringSetupTests.MemoryStore Store { get; } = new();
         public StaffTaskTests.Clock Clock { get; } = new() { UtcNow = Now };
         public StoreCalendar Calendar { get; } = new(StoreCalendar.Zone(null));
-        public Shift Morning { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Morning", StartTime = new(6, 0), EndTime = new(14, 0), Status = "ACTIVE" };
-        public Shift Evening { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Evening", StartTime = new(14, 0), EndTime = new(22, 0), Status = "ACTIVE" };
-        public Shift Mid { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Mid", StartTime = new(10, 0), EndTime = new(16, 0), Status = "ACTIVE" };
+        public Shift Morning { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Morning", StartTime = new(6, 0), EndTime = new(10, 0), Status = "ACTIVE" };
+        public Shift Evening { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Evening", StartTime = new(14, 0), EndTime = new(18, 0), Status = "ACTIVE" };
+        public Shift Mid { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Mid", StartTime = new(8, 0), EndTime = new(12, 0), Status = "ACTIVE" };
         public Zone Checkout { get; } = new() { ZoneId = Guid.NewGuid(), Code = "B", Name = "Zone B · Checkout", MinStaff = 1 };
-        public Zone Produce { get; } = new() { ZoneId = Guid.NewGuid(), Code = "C", Name = "Zone C · Produce", MinStaff = 0 };
+        public Zone Produce { get; } = new() { ZoneId = Guid.NewGuid(), Code = "C", Name = "Zone C · Produce", MinStaff = 0, Status = "INACTIVE" };
         private readonly SwapPlanner planner;
         private readonly TaskNotifier notifier;
         private readonly Guid specialtyId = Guid.NewGuid();
@@ -335,8 +430,19 @@ public sealed class ShiftPlanningTests
             foreach (var role in new[] { "ADMIN", "OPERATOR", "MANAGER", "STAFF" }) Store.Values.Add(new Role { RoleId = Guid.NewGuid(), Name = role });
             Store.Values.AddRange([new Supermarket.Domain.Supermarket { SupermarketId = Guid.NewGuid(), Name = "Central" }, Morning, Evening, Checkout, Produce,
                 new StaffSpecialty { SpecialtyId = specialtyId, Code = "SPC-01", Name = "Checkout" }]);
+            Morning.SupermarketId = Evening.SupermarketId = Mid.SupermarketId = Store.Values.OfType<Supermarket.Domain.Supermarket>().Single().SupermarketId;
             planner = new SwapPlanner(Store, Calendar);
             notifier = new TaskNotifier(Store, Clock);
+        }
+        public async Task FillCoverage(DateOnly day, Guid manager)
+        {
+            foreach (var shift in Store.Values.OfType<Shift>().Where(s => s.Status == "ACTIVE" && s.WeekStart == ShiftRules.WeekStart(day)).ToArray())
+                foreach (var zone in Store.Values.OfType<Zone>().Where(z => z.Status == "ACTIVE").ToArray())
+                {
+                    var ids = Store.Values.OfType<StaffZoneAssignment>().Where(z => z.ZoneId == zone.ZoneId && z.UnassignedAt == null).Select(z => z.ShiftAssignmentId).ToHashSet();
+                    var count = Store.Values.OfType<ShiftAssignment>().Count(a => a.WorkDate == day && a.ShiftId == shift.ShiftId && a.Status != "CANCELLED" && ids.Contains(a.ShiftAssignmentId));
+                    for (; count < 2; count++) await Planning(manager).Assign(new(Staff($"Reserve {Guid.NewGuid()}"), shift.ShiftId, day, [zone.ZoneId]), default);
+                }
         }
         public DateTime Local(DateOnly day, int hour) => new DateTime(day.Year, day.Month, day.Day, hour, 0, 0, DateTimeKind.Utc).AddHours(-7);
         public Guid User(string role, string name)

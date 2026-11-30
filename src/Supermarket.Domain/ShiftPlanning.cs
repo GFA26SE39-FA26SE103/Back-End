@@ -11,8 +11,9 @@ public static class WorkShiftStatus
 }
 public static class ShiftRules
 {
-    /// <summary>BR-33: Work Shifts are 4, 6 or 8 hours long.</summary>
-    public static readonly int[] AllowedHours = [4, 6, 8];
+    public static readonly int[] AllowedHours = [4];
+    public const int MinimumZoneStaff = 2;
+    public const double MaxDailyHours = 8;
     /// <summary>Longest range a schedule read or publish covers.</summary>
     public const int MaxRangeDays = 31;
 
@@ -26,8 +27,17 @@ public static class ShiftRules
     {
         var clean = Rules.Text(name, 200, "Shift name");
         Rules.Require(start != end && AllowedHours.Contains((int)Hours(start, end)) && Hours(start, end) % 1 == 0, "INVALID_SHIFT_LENGTH",
-            "A shift must last 4, 6 or 8 hours.");
+            "A shift must last exactly 4 hours.");
         return clean;
+    }
+    /// <summary>Daily recurring windows, including overnight shifts. Touching endpoints are allowed.</summary>
+    public static bool Overlaps(TimeOnly start, TimeOnly end, TimeOnly otherStart, TimeOnly otherEnd)
+    {
+        var a = start.ToTimeSpan().TotalSeconds;
+        var b = a + Hours(start, end) * 3600;
+        var c = otherStart.ToTimeSpan().TotalSeconds;
+        var length = Hours(otherStart, otherEnd) * 3600;
+        return new[] { c - 86400, c, c + 86400 }.Any(x => a < x + length && x < b);
     }
     /// <summary>Monday of the local Monday-Sunday work week containing the date.</summary>
     public static DateOnly WeekStart(DateOnly date) => date.AddDays(-(((int)date.DayOfWeek + 6) % 7));

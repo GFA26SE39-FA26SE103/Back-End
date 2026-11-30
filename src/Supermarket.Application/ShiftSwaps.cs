@@ -81,6 +81,12 @@ public sealed class SwapPlanner(ISetupStore store, StoreCalendar calendar)
         Add("SPECIALTY_COMPATIBLE", requesterSpecialty is { } specialty && specialty != Guid.Empty && targetSpecialty == specialty,
             "Both Staff members must have the same assigned specialty to swap or cover a shift.");
         var slots = new[] { plan.RequesterSlot, plan.TargetSlot }.OfType<SwapSlot>().ToArray();
+        Add("SHIFT_LENGTH", slots.All(s => s.Shift.Status == WorkShiftStatus.Active && s.Hours == 4), "Every affected Work Shift must be active and last exactly 4 hours.");
+        Add("WORK_SHIFT_NO_OVERLAP", slots.All(s => !context.Shifts.Values.Any(other => other.ShiftId != s.Shift.ShiftId
+                && other.SupermarketId == s.Shift.SupermarketId && other.WeekStart == s.Shift.WeekStart && other.Status == WorkShiftStatus.Active
+                && ShiftRules.Overlaps(s.Shift.StartTime, s.Shift.EndTime, other.StartTime, other.EndTime))),
+            "Active Work Shift hours must not overlap within the supermarket/week.");
+        Add("ZONE_REQUIRED", slots.All(s => ZoneIds(context, s.Assignment.ShiftAssignmentId).Count == 1), "Each affected assignment must have exactly one active Zone.");
         Add("FUTURE_SHIFT", slots.All(s => s.StartsAt > now && s.Assignment.CheckInAt is null && s.Assignment.Status == ShiftAssignmentStatus.Scheduled),
             "Every affected shift must be published, still in the future and not checked in.");
         var deadline = Deadline(plan);
@@ -104,9 +110,11 @@ public sealed class SwapPlanner(ISetupStore store, StoreCalendar calendar)
             foreach (var zoneId in ZoneIds(context, slot.Assignment.ShiftAssignmentId))
             {
                 var zone = context.Zones.GetValueOrDefault(zoneId);
-                var staffed = context.Assignments.Count(a => a.ShiftId == slot.Assignment.ShiftId && a.WorkDate == slot.Assignment.WorkDate
-                    && ZoneIds(context, a.ShiftAssignmentId).Contains(zoneId));
-                Add("ZONE_COVERAGE", true, $"{zone?.Name ?? "Zone"} keeps {staffed} Staff on {slot.Shift.Name} {slot.Assignment.WorkDate:yyyy-MM-dd} (minimum {zone?.MinStaff ?? 0}).");
+                var staffed = context.Assignments.Where(a => a.ShiftId == slot.Assignment.ShiftId && a.WorkDate == slot.Assignment.WorkDate
+                    && a.Status == ShiftAssignmentStatus.Scheduled && ZoneIds(context, a.ShiftAssignmentId).Contains(zoneId))
+                    .Select(a => a.UserId).Distinct().Count();
+                Add("ZONE_COVERAGE", zone?.Status == "ACTIVE" && staffed >= ShiftRules.MinimumZoneStaff,
+                    $"{zone?.Name ?? "Zone"} has {staffed} published Staff on {slot.Shift.Name} {slot.Assignment.WorkDate:yyyy-MM-dd} (minimum 2).");
             }
         return checks;
     }
@@ -134,6 +142,17 @@ public sealed class SwapPlanner(ISetupStore store, StoreCalendar calendar)
         checks.Add(new("AVAILABLE", !unavailable, $"{name} is not marked unavailable during {gains.Shift.Name} {gains.Assignment.WorkDate:yyyy-MM-dd}."));
         var hours = WeeklyHours(context, userId, gains, loses);
         checks.Add(new("WEEKLY_HOURS", hours <= SwapRules.MaxWeeklyHours, $"{name} would work {hours:0.##}/{SwapRules.MaxWeeklyHours:0} hours that week."));
+        var remaining = context.Assignments.Where(a => a.UserId == userId
+                && a.ShiftAssignmentId != loses?.Assignment.ShiftAssignmentId && a.ShiftAssignmentId != gains.Assignment.ShiftAssignmentId)
+            .Select(a => Slot(context, a)).OfType<SwapSlot>().Append(gains).ToArray();
+        // Split overnight assignments at store-local midnight instead of attributing all hours to WorkDate.
+        for (var day = calendar.Today(gains.StartsAt); day <= calendar.Today(gains.EndsAt.AddTicks(-1)); day = day.AddDays(1))
+        {
+            var start = calendar.DayStart(day); var end = calendar.DayStart(day.AddDays(1));
+            var dailyHours = remaining.Sum(s => Math.Max(0, (new[] { s.EndsAt, end }.Min() - new[] { s.StartsAt, start }.Max()).TotalHours));
+            checks.Add(new("DAILY_HOURS", dailyHours <= ShiftRules.MaxDailyHours,
+                $"{name} would work {dailyHours:0.##}/8 hours on {day:yyyy-MM-dd}. Overtime is not allowed."));
+        }
         return checks;
     }
 
@@ -143,8 +162,8 @@ public sealed class SwapPlanner(ISetupStore store, StoreCalendar calendar)
 }
 
 /// <summary>
-/// SWAP/COVER lifecycle: Staff A requests → Staff B accepts or declines → a Manager approves or rejects.
-/// A cancels while pending; B withdraws while the Manager decides. Pending requests expire 24 hours before the earliest affected shift.
+/// SWAP: Staff request → peer acceptance → Manager decision. COVER goes directly to Manager selection.
+/// SWAP expires 24 hours before the earliest affected shift. Manager-assisted COVER expires at Shift start.
 /// Only approval changes ShiftAssignment rows, atomically and after re-checking every rule.
 /// </summary>
 public sealed class ShiftSwaps(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, SwapPlanner planner, TaskNotifier notifier, IShiftSwapSchema schema)
@@ -175,7 +194,7 @@ public sealed class ShiftSwaps(ISetupStore store, ICurrentUser current, IClock c
             foreach (var option in options)
             {
                 var plan = new SwapPlan(kind, current.UserId, mySlot, colleague.UserId, option);
-                if (planner.Checks(context, plan, now).Any(c => !c.Passed)) continue;
+                if (planner.Checks(context, plan, now, enforceDecisionDeadline: kind == SwapType.Swap).Any(c => !c.Passed)) continue;
                 found = true;
                 var hours = planner.WeeklyHours(context, colleague.UserId, mySlot, option);
                 candidates.Add(new(new(colleague.UserId, colleague.FullName), option is null ? null : ShiftView(context, option),
@@ -183,12 +202,18 @@ public sealed class ShiftSwaps(ISetupStore store, ICurrentUser current, IClock c
             }
             if (!found) hidden++;
         }
-        return new(shiftAssignmentId, kind, SwapRules.Deadline(mySlot.StartsAt, null), candidates.ToArray(), hidden);
+        return new(shiftAssignmentId, kind, kind == SwapType.Cover ? mySlot.StartsAt : SwapRules.Deadline(mySlot.StartsAt, null), candidates.ToArray(), hidden);
     }
 
     public async Task<SwapRequestView> Create(SwapCreateRequest request, CancellationToken ct)
     {
         UseCase.Staff(current);
+        // Older clients submitting COVER use the same Manager-assisted path as the current form.
+        if (request.Type == SwapType.Cover)
+        {
+            Rules.Require(request.TargetShiftAssignmentId is null, "TARGET_SHIFT_NOT_ALLOWED", "A cover request only moves your own shift.");
+            return await RequestManagerHelp(new(request.RequesterShiftAssignmentId, request.ReasonCode, request.Note, request.TargetUserId), ct);
+        }
         await schema.Require(ct);
         SwapRules.Request(request.Type, request.TargetUserId, request.TargetShiftAssignmentId, request.ReasonCode, request.Note);
         var id = Guid.NewGuid();
@@ -238,10 +263,20 @@ public sealed class ShiftSwaps(ISetupStore store, ICurrentUser current, IClock c
             Rules.Require(!context.Pending.Any(r => (r.ExpiresAt is null || r.ExpiresAt > now)
                     && (r.RequesterShiftAssignmentId == mine.ShiftAssignmentId || r.TargetShiftAssignmentId == mine.ShiftAssignmentId)),
                 "SWAP_NOT_ALLOWED", "This shift already has a pending swap or cover request.");
+            var note = Clean(request.Note);
+            if (request.SuggestedColleagueUserId is { } suggestedId)
+            {
+                if (suggestedId == current.UserId || !context.Staff.TryGetValue(suggestedId, out var suggested))
+                    throw new ApplicationException("TARGET_NOT_STAFF", "Suggest another active Staff member.", 422);
+                Allowed(planner.Checks(context, new(SwapType.Cover, current.UserId, slot, suggestedId, null), now, enforceDecisionDeadline: false));
+                // Advisory context only. TargetUserId stays null until a Manager confirms the replacement.
+                note = $"Suggested colleague: {suggested.FullName} ({suggested.Email})." + (note is null ? "" : $"\n{note}");
+                Rules.Optional(note, 1000, "Note including suggested colleague");
+            }
             var row = new ShiftSwapRequest
             {
                 SwapRequestId = id, RequestType = SwapType.Cover, RequestedByUserId = current.UserId,
-                RequesterShiftAssignmentId = mine.ShiftAssignmentId, ReasonCode = request.ReasonCode, Note = Clean(request.Note),
+                RequesterShiftAssignmentId = mine.ShiftAssignmentId, ReasonCode = request.ReasonCode, Note = note,
                 // PENDING_MANAGER + no target means that the Manager must choose the cover.
                 Status = SwapStatus.PendingManager, ExpiresAt = slot.StartsAt
             };

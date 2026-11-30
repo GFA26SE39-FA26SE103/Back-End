@@ -225,7 +225,7 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
         ];
         return references.Where(x => x.Count > 0).ToArray();
     }
-    public static ZoneView View(Zone x) => new(x.ZoneId, x.FloorId, x.Code, x.Name, x.ZoneType, JsonSerializer.Deserialize<Point[]>(x.MapPolygon)!, x.ColorHex, x.MinStaff, x.Status, x.UpdatedAt, x.AreaM2);
+    public static ZoneView View(Zone x) => new(x.ZoneId, x.FloorId, x.Code, x.Name, x.ZoneType, JsonSerializer.Deserialize<Point[]>(x.MapPolygon)!, x.ColorHex, ShiftRules.MinimumZoneStaff, x.Status, x.UpdatedAt, x.AreaM2);
     private static string ZoneCacheKey(Guid floorId) => $"floor-zones:v1:{floorId:N}";
     private Task Save<T>(T x, Guid? id, CancellationToken ct) where T : Entity, new() => id is null ? store.Add(x, ct) : store.Update(x, ct);
 }
