@@ -49,6 +49,8 @@ public sealed record FrameAnalysisResult(bool ProcessingAvailable, IReadOnlyColl
 public interface ICameraStream
 {
     Task<ProbeResult> Test(CameraConnection connection, CancellationToken ct);
+    /// <summary>Checks source connectivity independently of AI frame analysis.</summary>
+    Task<ProbeResult> TestConnection(CameraConnection connection, CancellationToken ct) => Test(connection, ct);
     Task<PreviewFrame> Preview(CameraConnection connection, CancellationToken ct);
 }
 public interface IMediaGateway

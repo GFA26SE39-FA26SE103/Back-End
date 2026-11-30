@@ -109,7 +109,7 @@ public sealed class CameraSetup(ISetupStore store, ICurrentUser current, ICamera
         UseCase.Admin(current);
         await Get(id, ct);
         var snapshot = await LoadConnection(id, ct);
-        var result = await streams.Test(snapshot, ct);
+        var result = await streams.TestConnection(snapshot, ct);
         return await store.Transaction(async () =>
         {
             var connection = await LoadConnection(id, ct);

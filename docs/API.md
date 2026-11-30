@@ -222,7 +222,7 @@ HTTP errors: 400 request shape, 401 token/login, 403 role, 404 missing resource,
 
 Các code thường gặp: `CROSS_FLOOR_MAPPING`, `INVALID_POLYGON`, `CONNECTION_NOT_READY`, `CONNECTION_CHANGED`, `LAST_ACTIVE_ADMIN`, `MONITORING_NOT_READY`, `MONITORING_ACTIVE`, `CONCURRENT_UPDATE`, `FLOOR_MAP_SIZE_INVALID`, `FLOOR_MAP_FORMAT_INVALID`, `FLOOR_MAP_NOT_FOUND`, `VIDEO_ADAPTER_REQUIRED`, `AUTHENTICATION_FAILED`, `TIMEOUT`, `CONNECTION_REFUSED`, `STREAM_UNAVAILABLE`.
 
-Camera connection test giữ `lastTestResult` ở mức `SUCCESS`/`FAILED` và trả nguyên nhân đã chuẩn hóa trong `lastTestMessage`: RTSP 401/auth failure → `AUTHENTICATION_FAILED`, timeout → `TIMEOUT`, TCP refusal → `CONNECTION_REFUSED`, còn lại → `STREAM_UNAVAILABLE`. FFmpeg stderr chỉ được đọc có giới hạn để phân loại trong bộ nhớ; URI có credential và stderr thô không được trả về hoặc ghi log.
+Camera connection test giữ `lastTestResult` ở mức `SUCCESS`/`FAILED` và trả nguyên nhân đã chuẩn hóa trong `lastTestMessage`: RTSP 401/auth failure → `AUTHENTICATION_FAILED`, timeout → `TIMEOUT`, TCP refusal → `CONNECTION_REFUSED`, còn lại → `STREAM_UNAVAILABLE`. Test lấy một frame trực tiếp từ nguồn, trả `FRAME_RECEIVED` khi thành công và hoạt động độc lập với AI Service. Sau Test và Enable, Live feed có thể phát qua WebRTC hoặc JPEG preview khi AI offline. Operational health check tiếp tục phân tích chất lượng frame qua AI và trả processing unavailable khi chưa đánh giá được; AI detection vẫn yêu cầu AI Service sẵn sàng. FFmpeg stderr chỉ được đọc có giới hạn để phân loại trong bộ nhớ; URI có credential và stderr thô không được trả về hoặc ghi log.
 
 ### Global notification settings và web inbox
 

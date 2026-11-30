@@ -13,11 +13,17 @@ public sealed class VideoOptions
 }
 public sealed class CameraStream(ICredentialProtector secrets, IOptions<VideoOptions> options, IFrameHealthAnalyzer analyzer) : ICameraStream
 {
-    public async Task<ProbeResult> Test(CameraConnection connection, CancellationToken ct)
+    public Task<ProbeResult> Test(CameraConnection connection, CancellationToken ct) => Probe(connection, true, ct);
+
+    public Task<ProbeResult> TestConnection(CameraConnection connection, CancellationToken ct) => Probe(connection, false, ct);
+
+    private async Task<ProbeResult> Probe(CameraConnection connection, bool analyzeFrame, CancellationToken ct)
     {
         try
         {
             var frame = await Preview(connection, ct);
+            if (!analyzeFrame)
+                return new(true, "FRAME_RECEIVED");
             var analysis = await analyzer.Analyze(frame, ct);
             return new(true, "FRAME_RECEIVED", analysis.ProcessingAvailable, analysis.Issues);
         }
