@@ -21,7 +21,7 @@ public sealed class ManagerRecommendationTests
     private const string OperatorRoute = "/api/operator/recommendations";
 
     [Fact]
-    public async Task ClosedEventHistoryGeneratesEachSupportedTypeAndRoutesOnlyOperatorWork()
+    public async Task ClosedEventHistoryGeneratesAllTypesAndKeepsDecisionsWithManager()
     {
         var world = new World();
         world.Event.Status = "CLEARED";
@@ -51,6 +51,7 @@ public sealed class ManagerRecommendationTests
         Assert.All(result.Recommendations, row =>
         {
             Assert.Null(row.EventId);
+            Assert.Null(row.ExpiresAt);
             Assert.Equal("test-historical-model", row.HistoricalModel);
             Assert.Equal("Review the recurring condition with the team.", row.Description);
             Assert.Equal(zoneId, row.ZoneId);
@@ -80,11 +81,11 @@ public sealed class ManagerRecommendationTests
         var congestion = Assert.Single(result.Recommendations, row => row.HistoricalEvidence!.EventType == "CONGESTION");
         using var accepted = await manager.PostAsJsonAsync($"{Route}/{congestion.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
         accepted.EnsureSuccessStatusCode();
-        Assert.Null(Assert.Single(world.Store.Values.OfType<Notification>()).EventId);
-        Assert.Equal(operatorUser.UserId, Assert.Single(world.Store.Values.OfType<NotificationRecipient>()).UserId);
-        var handedOff = await op.GetFromJsonAsync<RecommendationView>($"{OperatorRoute}/{congestion.RecommendationId}");
-        Assert.Equal("CONGESTION", handedOff!.HistoricalEvidence!.EventType);
-        Assert.Equal("test-historical-model", handedOff.HistoricalModel);
+        Assert.Empty(world.Store.Values.OfType<Notification>());
+        Assert.Empty(world.Store.Values.OfType<NotificationRecipient>());
+        Assert.Equal(HttpStatusCode.NotFound, (await op.GetAsync($"{OperatorRoute}/{congestion.RecommendationId}")).StatusCode);
+        var reviewed = await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{congestion.RecommendationId}");
+        Assert.Equal("CONGESTION", reviewed!.HistoricalEvidence!.EventType);
         Assert.Empty(world.Store.Values.OfType<WorkTask>());
         Assert.Equal(2, world.Store.Values.OfType<AuditLog>().Count());
     }
@@ -108,6 +109,50 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(HttpStatusCode.Conflict, change.StatusCode);
         Assert.Contains("RECOMMENDATION_EVIDENCE_UNAVAILABLE", await change.Content.ReadAsStringAsync());
         Assert.Empty(world.Store.Values.OfType<AuditLog>());
+    }
+
+    [Theory]
+    [InlineData("AVAILABLE", "AVAILABLE")]
+    [InlineData("DEFERRED", "DEFERRED")]
+    [InlineData("EXPIRED", "AVAILABLE")]
+    public async Task HistoricalReviewIgnoresOldExpiryAndStillValidatesEvidence(string storedStatus, string expectedStatus)
+    {
+        var world = new World();
+        var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1));
+        world.History.Rows.AddRange([first, first with { RecordedAt = Now.AddDays(-2) }]);
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var generated = Assert.Single((await GenerateHistory(manager, new())).Recommendations);
+        var saved = Assert.Single(world.Store.Values.OfType<Recommendation>(), row => row.RecommendationId == generated.RecommendationId);
+        saved.ExpiresAt = Now;
+        saved.Status = storedStatus;
+        var detail = await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{saved.RecommendationId}");
+        Assert.Null(detail!.ExpiresAt);
+        Assert.Equal(expectedStatus, detail.Status);
+        Assert.Equal(saved.RecommendationId, Assert.Single((await GenerateHistory(manager, new())).Recommendations).RecommendationId);
+        Assert.Equal(1, world.Model.HistoricalCalls);
+        world.History.Rows.RemoveAt(1);
+        using var stale = await manager.PostAsJsonAsync($"{Route}/{saved.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("RECOMMENDATION_EVIDENCE_UNAVAILABLE", await stale.Content.ReadAsStringAsync());
+        world.History.Rows.Add(first with { RecordedAt = Now.AddDays(-2) });
+        using var accepted = await manager.PostAsJsonAsync($"{Route}/{saved.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
+        accepted.EnsureSuccessStatusCode();
+        Assert.Null((await accepted.Content.ReadFromJsonAsync<RecommendationView>())!.ExpiresAt);
+    }
+
+    [Theory]
+    [InlineData("AVAILABLE")]
+    [InlineData("DEFERRED")]
+    [InlineData("EXPIRED")]
+    public void HistoricalExpiryNormalizationAndFiltersTranslateToSql(string status)
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer("Server=localhost;Database=translation_only;Integrated Security=true;TrustServerCertificate=true").Options);
+        var sql = new EfRecommendationQueries(db).Query(Guid.NewGuid(), new(status), Now, false).ToQueryString();
+        Assert.Contains("CASE", sql);
+        Assert.Contains("expires_at", sql);
+        Assert.Contains("REVIEW_HISTORICAL_CHECKOUT_COVERAGE", sql);
     }
 
     [Theory]
@@ -154,6 +199,25 @@ public sealed class ManagerRecommendationTests
     }
 
     [Fact]
+    public async Task AdviceFromTheOldHandoffPromptIsReadableButNotReused()
+    {
+        var world = new World();
+        var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1));
+        world.History.Rows.AddRange([first, first with { RecordedAt = Now.AddDays(-2) }]);
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var old = Assert.Single((await GenerateHistory(manager, new())).Recommendations);
+        var saved = Assert.Single(world.Store.Values.OfType<Recommendation>(), row => row.RecommendationId == old.RecommendationId);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(saved.SupportingDataJson!)!;
+        json.AsObject().Remove("adviceVersion");
+        saved.SupportingDataJson = json.ToJsonString();
+        Assert.Equal(HttpStatusCode.OK, (await manager.GetAsync($"{Route}/{old.RecommendationId}")).StatusCode);
+        var replacement = Assert.Single((await GenerateHistory(manager, new())).Recommendations);
+        Assert.NotEqual(old.RecommendationId, replacement.RecommendationId);
+        Assert.Equal(2, world.Model.HistoricalCalls);
+    }
+
+    [Fact]
     public void HistoricalQueryTranslatesWithStoreScopeAndClearedEvents()
     {
         using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
@@ -168,7 +232,7 @@ public sealed class ManagerRecommendationTests
     }
 
     [Fact]
-    public async Task IncidentHistoryUsesRecordDatesAcrossHoursAndCanBeHandedOffToOperator()
+    public async Task IncidentHistoryUsesRecordDatesAcrossHoursAndRecordsManagerNoteWithoutHandoff()
     {
         var world = new World();
         var zoneId = world.Event.ZoneId;
@@ -201,11 +265,17 @@ public sealed class ManagerRecommendationTests
         Assert.Equal("SPILL", signal.RecordType);
         Assert.Null(signal.LocalHour);
 
-        using var decision = await manager.PostAsJsonAsync($"{Route}/{recommendation.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
+        using var decision = await manager.PostAsJsonAsync($"{Route}/{recommendation.RecommendationId}/decision", new RecommendationDecision("ACCEPTED", "Inspect shelving and review spill prevention"));
         decision.EnsureSuccessStatusCode();
-        var item = await op.GetFromJsonAsync<RecommendationView>($"{OperatorRoute}/{recommendation.RecommendationId}");
+        Assert.Equal(HttpStatusCode.NotFound, (await op.GetAsync($"{OperatorRoute}/{recommendation.RecommendationId}")).StatusCode);
+        var item = await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{recommendation.RecommendationId}");
         Assert.Equal("INCIDENTS", item!.HistoricalEvidence!.Source);
-        Assert.Contains(recommendation.RecommendationId.ToString(), Assert.Single(world.Store.Values.OfType<Notification>()).Message);
+        Assert.Equal("Inspect shelving and review spill prevention", item.DecisionReason);
+        Assert.NotNull(item.ReviewedByUserId);
+        Assert.NotNull(item.ReviewedAt);
+        Assert.Equal(item.DecisionReason, Assert.Single(world.Store.Values.OfType<AuditLog>()).Reason);
+        Assert.Empty(world.Store.Values.OfType<Notification>());
+        Assert.Empty(world.Store.Values.OfType<NotificationRecipient>());
         Assert.Empty(world.Store.Values.OfType<WorkTask>());
     }
 
@@ -231,63 +301,17 @@ public sealed class ManagerRecommendationTests
         return (await response.Content.ReadFromJsonAsync<HistoricalRecommendationResult>())!;
     }
 
-    [Theory]
-    [InlineData("success", null, HttpStatusCode.OK)]
-    [InlineData("stale", "INSUFFICIENT_VALID_EVIDENCE", HttpStatusCode.OK)]
-    [InlineData("changed", "EVIDENCE_CHANGED", HttpStatusCode.OK)]
-    [InlineData("none", "NO_SUPPORTED_RECOMMENDATION", HttpStatusCode.OK)]
-    [InlineData("invalid", null, HttpStatusCode.ServiceUnavailable)]
-    public async Task GenerateRevalidatesEvidenceAndPersistsOnlySupportedAdvice(string scenario, string? reason, HttpStatusCode status)
+    [Fact]
+    public async Task LiveGenerationIsRetiredWithoutCallingModelOrSavingRows()
     {
         var world = new World();
-        var config = new MonitoringConfiguration { ConfigId = Guid.NewGuid(), ZoneId = world.Event.ZoneId, Status = "ACTIVE", UpdatedAt = Now.AddMinutes(-1) };
-        var type = new OperationalEventType { EventTypeId = Guid.NewGuid(), Code = "LONG_QUEUE", MeasurementType = "QUEUE_LENGTH" };
-        var rule = new MonitoringRule { RuleId = Guid.NewGuid(), ConfigId = config.ConfigId, EventTypeId = type.EventTypeId,
-            ThresholdUnit = "PEOPLE", WarningThreshold = 5, CriticalThreshold = 10, UpdatedAt = config.UpdatedAt };
-        world.Store.Values.AddRange([config, type, rule]);
-        world.Event.RuleId = rule.RuleId;
-        world.Event.EventTypeId = type.EventTypeId;
-        world.Event.Priority = "WARNING";
-        world.Event.MetricValue = 7;
-        world.Event.MetadataJson = JsonSerializer.Serialize(new { configId = config.ConfigId, configurationVersion = config.UpdatedAt, metric = 7, thresholdUnit = "PEOPLE" });
-        if (scenario == "stale") world.Event.LastObservedAt = Now.AddSeconds(-31);
-        world.Model.OnChoose = () =>
-        {
-            if (scenario == "changed") world.Event.Status = "CLEARED";
-            if (scenario == "success") world.Event.LastObservedAt = Now.AddSeconds(-1);
-            return new(scenario switch { "none" => "NONE", "invalid" => "CREATE_TASK", _ => "REVIEW_CHECKOUT_CAPACITY" }, "HIGH");
-        };
         await using var factory = world.Factory();
-        using var client = ManagerClient(factory);
-        using var response = await client.PostAsJsonAsync(Route + "/generate", new GenerateRecommendationRequest(world.Event.EventId));
-        Assert.Equal(status, response.StatusCode);
-        Assert.Equal(scenario == "stale" ? 0 : 1, world.Model.Calls);
-        if (status == HttpStatusCode.OK)
-        {
-            var result = (await response.Content.ReadFromJsonAsync<RecommendationGenerationResult>())!;
-            Assert.Equal(reason, result.Reason);
-            if (scenario == "success")
-            {
-                Assert.Equal("AVAILABLE", result.Recommendation!.Status);
-                Assert.Equal("REVIEW_CHECKOUT_CAPACITY", result.Recommendation.RecommendationType);
-                Assert.Equal(7, result.Recommendation.Evidence!.Signal.Metric);
-                Assert.Contains("meeting the warning threshold of 5 people", result.Recommendation.Guidance!.Rationale);
-                Assert.Equal(5, result.Recommendation.Guidance.RecheckAfterMinutes);
-                Assert.Contains(result.Recommendation.Guidance.ImmediateSteps, step => step.Contains("staffed-checkout availability"));
-                Assert.Contains("critical threshold of 10 people", result.Recommendation.Guidance.EscalationCondition);
-                var detail = await client.GetFromJsonAsync<RecommendationView>($"{Route}/{result.Recommendation.RecommendationId}");
-                Assert.Equal("HIGH", detail!.Evidence!.Confidence);
-                Assert.Equal(result.Recommendation.Guidance.Rationale, detail.Guidance!.Rationale);
-                Assert.Equal(result.Recommendation.Guidance.ImmediateSteps, detail.Guidance.ImmediateSteps);
-                Assert.Equal(result.Recommendation.Guidance.RecheckAfterMinutes, detail.Guidance.RecheckAfterMinutes);
-                Assert.Equal(result.Recommendation.Guidance.EscalationCondition, detail.Guidance.EscalationCondition);
-                world.Event.LastObservedAt = Now;
-                world.Event.UpdatedAt = Now;
-                Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"{Route}/{result.Recommendation.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"))).StatusCode);
-            }
-            else Assert.Null(result.Recommendation);
-        }
-        Assert.Equal(scenario == "success" ? 2 : 1, world.Store.Values.OfType<Recommendation>().Count());
+        using var manager = ManagerClient(factory);
+        using var response = await manager.PostAsJsonAsync(Route + "/generate", new GenerateRecommendationRequest(world.Event.EventId));
+        Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
+        Assert.Contains("LIVE_RECOMMENDATION_RETIRED", await response.Content.ReadAsStringAsync());
+        Assert.Equal(0, world.Model.Calls);
+        Assert.Single(world.Store.Values.OfType<Recommendation>());
         Assert.Empty(world.Store.Values.OfType<WorkTask>());
     }
 
@@ -358,7 +382,7 @@ public sealed class ManagerRecommendationTests
     }
 
     [Fact]
-    public async Task AcceptancePublishesOneInAppHandoffToActiveOperatorsOnly()
+    public async Task AcceptanceRecordsDecisionWithoutPublishingOperatorWork()
     {
         var world = new World();
         var operatorRole = new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" };
@@ -375,15 +399,8 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync(world.DecisionPath, new RecommendationDecision("ACCEPTED"))).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(world.DecisionPath, new RecommendationDecision("ACCEPTED"))).StatusCode);
 
-        var notification = Assert.Single(world.Store.Values.OfType<Notification>());
-        Assert.Equal("RECOMMENDATION_ACCEPTED", notification.NotificationType);
-        Assert.Equal(world.Event.EventId, notification.EventId);
-        Assert.Null(notification.TaskId);
-        Assert.Contains(world.Row.RecommendationId.ToString(), notification.Message);
-        var recipients = world.Store.Values.OfType<NotificationRecipient>().ToArray();
-        Assert.Equal(new[] { first.UserId, second.UserId }.Order(), recipients.Select(row => row.UserId).Order());
-        Assert.All(recipients, row => Assert.Equal((notification.NotificationId, "IN_APP", "SENT"),
-            (row.NotificationId, row.DeliveryChannel, row.DeliveryStatus)));
+        Assert.Empty(world.Store.Values.OfType<Notification>());
+        Assert.Empty(world.Store.Values.OfType<NotificationRecipient>());
         Assert.Empty(world.Store.Values.OfType<WorkTask>());
     }
 

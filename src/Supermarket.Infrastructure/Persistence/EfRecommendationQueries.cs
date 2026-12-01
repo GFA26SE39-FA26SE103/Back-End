@@ -10,9 +10,32 @@ public sealed class EfRecommendationQueries(AppDbContext db) : IRecommendationQu
 {
     public async Task<RecommendationPage> List(Guid supermarketId, RecommendationQuery query, DateTime now, bool forOperator, CancellationToken ct)
     {
-        var rows = db.Recommendations.AsNoTracking().Where(row => row.SupermarketId == supermarketId);
+        var page = await Query(supermarketId, query, now, forOperator)
+            .OrderByDescending(row => row.GeneratedAt).ThenByDescending(row => row.RecommendationId)
+            .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize + 1).ToArrayAsync(ct);
+        return new(page.Take(query.PageSize).Select(row => RecommendationWork.View(row, now)).ToArray(),
+            query.Page, query.PageSize, page.Length > query.PageSize);
+    }
+
+    internal IQueryable<Recommendation> Query(Guid supermarketId, RecommendationQuery query, DateTime now, bool forOperator)
+    {
+        var historicalTypes = HistoricalRecommendationReader.RecommendationTypes;
+        // Normalize legacy historical expiry before status filtering/paging, as well as on detail reads.
+        var rows = db.Recommendations.AsNoTracking().Where(row => row.SupermarketId == supermarketId)
+            .Select(row => new Recommendation
+            {
+                RecommendationId = row.RecommendationId, ZoneId = row.ZoneId, EventId = row.EventId,
+                RecommendationType = row.RecommendationType, Title = row.Title, Description = row.Description,
+                Status = row.EventId == null && historicalTypes.Contains(row.RecommendationType) && row.Status == RecommendationStatus.Expired
+                    ? RecommendationStatus.Available : row.Status,
+                GeneratedAt = row.GeneratedAt,
+                ExpiresAt = row.EventId == null && historicalTypes.Contains(row.RecommendationType) ? null : row.ExpiresAt,
+                ReviewedByUserId = row.ReviewedByUserId, ReviewedAt = row.ReviewedAt
+            });
         if (forOperator)
-            rows = rows.Where(row => row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage);
+            rows = rows.Where(row => row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage
+                && row.RecommendationType != HistoricalRecommendationReader.InspectZone
+                && row.RecommendationType != HistoricalRecommendationReader.ReviewIncidentPrevention);
         if (query.ZoneId is { } zoneId)
             rows = rows.Where(row => row.ZoneId == zoneId);
         if (query.Status == RecommendationStatus.Expired)
@@ -23,17 +46,6 @@ public sealed class EfRecommendationQueries(AppDbContext db) : IRecommendationQu
         else if (query.Status is { } status)
             rows = rows.Where(row => row.Status == status);
 
-        var page = await rows.OrderByDescending(row => row.GeneratedAt).ThenByDescending(row => row.RecommendationId)
-            .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize + 1)
-            .Select(row => new Recommendation
-            {
-                RecommendationId = row.RecommendationId, ZoneId = row.ZoneId, EventId = row.EventId,
-                RecommendationType = row.RecommendationType, Title = row.Title, Description = row.Description,
-                Status = row.Status, GeneratedAt = row.GeneratedAt, ExpiresAt = row.ExpiresAt,
-                ReviewedByUserId = row.ReviewedByUserId, ReviewedAt = row.ReviewedAt
-            }).ToArrayAsync(ct);
-
-        return new(page.Take(query.PageSize).Select(row => RecommendationWork.View(row, now)).ToArray(),
-            query.Page, query.PageSize, page.Length > query.PageSize);
+        return rows;
     }
 }

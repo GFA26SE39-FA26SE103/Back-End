@@ -9,7 +9,7 @@ public sealed record RecommendationDecision(string Decision, string? Reason = nu
 public sealed record RecommendationView(Guid RecommendationId, Guid? ZoneId, Guid? EventId, string RecommendationType,
     string Title, string Description, string Status, DateTime GeneratedAt, DateTime? ExpiresAt,
     Guid? ReviewedByUserId, DateTime? ReviewedAt, RecommendationDisplayEvidence? Evidence = null,
-    RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null);
+    RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null, string? DecisionReason = null, string? ReviewedByName = null);
 public sealed record RecommendationPage(RecommendationView[] Items, int Page, int PageSize, bool HasMore);
 public sealed record RecommendationEventEvidence(Guid EventId, DateTime ObservedAt, DateTime UpdatedAt, DateTime ValidUntil,
     RecommendationRuleEvidence? RuleBasis = null);
@@ -22,11 +22,11 @@ public interface IRecommendationQueries
     Task<RecommendationPage> List(Guid supermarketId, RecommendationQuery query, DateTime now, bool forOperator, CancellationToken ct);
 }
 
-public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries queries, ICurrentUser user, IClock clock, TaskNotifier notifier,
+public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries queries, ICurrentUser user, IClock clock,
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    public const string AcceptedNotification = "RECOMMENDATION_ACCEPTED";
+    private const string AdviceVersion = "manager-prevention-v1";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public async Task<HistoricalRecommendationResult> GenerateHistorical(HistoricalRecommendationQuery query, CancellationToken ct)
@@ -45,7 +45,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
             return new([], "NO_RECURRING_PATTERN");
 
         var now = clock.UtcNow;
-        var existing = await ReadAiHistory(supermarketId, patterns, now, ct);
+        var existing = await ReadAiHistory(supermarketId, patterns, ct);
         var missing = patterns.Where(pattern => !existing.ContainsKey(pattern)).ToArray();
         if (missing.Length == 0)
             return new(patterns.Select(pattern => View(existing[pattern], now)).ToArray(), null);
@@ -69,7 +69,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                 return new([], "EVIDENCE_CHANGED");
 
             var savedAt = clock.UtcNow;
-            var persisted = await ReadAiHistory(supermarketId, patterns, savedAt, ct);
+            var persisted = await ReadAiHistory(supermarketId, patterns, ct);
             var result = new List<RecommendationView>(patterns.Length);
             foreach (var pattern in patterns)
             {
@@ -80,9 +80,9 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                     {
                         RecommendationId = Guid.NewGuid(), SupermarketId = supermarketId, ZoneId = pattern.ZoneId,
                         RecommendationType = HistoricalRecommendationReader.ActionFor(pattern),
-                        GeneratedAt = savedAt, ExpiresAt = savedAt.AddDays(7),
+                        GeneratedAt = savedAt, ExpiresAt = null,
                         Title = draft.Title.Trim(), Description = draft.Description.Trim(),
-                        SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern, HistoricalModel = drafts.Model }, Json)
+                        SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern, HistoricalModel = drafts.Model, AdviceVersion }, Json)
                     };
                     await store.Add(row, ct);
                 }
@@ -96,73 +96,37 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         (await historical.Read(supermarketId, window, source, ct)).DistinctBy(pattern => pattern.EventType).Take(4).ToArray();
 
     private async Task<Dictionary<HistoricalRecommendationEvidence, Recommendation>> ReadAiHistory(Guid supermarketId,
-        HistoricalRecommendationEvidence[] patterns, DateTime now, CancellationToken ct)
+        HistoricalRecommendationEvidence[] patterns, CancellationToken ct)
     {
         var zoneIds = patterns.Select(pattern => pattern.ZoneId).Distinct().ToArray();
         var existing = await store.List<Recommendation>(row => row.SupermarketId == supermarketId
             && row.EventId == null && row.ZoneId.HasValue && zoneIds.Contains(row.ZoneId.Value)
-            && row.Status != RecommendationStatus.Expired && row.ExpiresAt > now
             && (row.RecommendationType == HistoricalRecommendationReader.ReviewCoverage
                 || row.RecommendationType == HistoricalRecommendationReader.InspectZone
                 || row.RecommendationType == HistoricalRecommendationReader.ReviewIncidentPrevention), ct);
         var reusable = new Dictionary<HistoricalRecommendationEvidence, Recommendation>();
         foreach (var row in existing.OrderByDescending(row => row.GeneratedAt))
-            if (ReadHistorical(row) is { Model: not null } saved)
+            if (IsCurrentAdvice(row.SupportingDataJson) && ReadHistorical(row) is { Model: not null } saved)
                 reusable.TryAdd(saved.Evidence, row);
         return reusable;
     }
 
-    public async Task<RecommendationGenerationResult> Generate(GenerateRecommendationRequest request, CancellationToken ct)
+    private static bool IsCurrentAdvice(string? json)
+    {
+        if (json is null) return false;
+        try
+        {
+            using var data = JsonDocument.Parse(json);
+            return data.RootElement.TryGetProperty("adviceVersion", out var version) && version.GetString() == AdviceVersion;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    public Task<RecommendationGenerationResult> Generate(GenerateRecommendationRequest request, CancellationToken ct)
     {
         UseCase.Manager(user);
-        if (request.EventId == Guid.Empty)
-            throw new ApplicationException("RECOMMENDATION_EVENT_REQUIRED", "Choose an Operational Event.", 400);
-        var supermarketId = await StoreId(ct);
-        var initial = UseCase.Found(await ReadScopedEvent(request.EventId, supermarketId, ct));
-        if (await evidenceReader.Read(initial, ct) is not { } source)
-            return new(null, "INSUFFICIENT_VALID_EVIDENCE");
-
-        string[] actions = source.Signal.EventType switch
-        {
-            "LONG_QUEUE" or "EXCESSIVE_WAIT" or "CHECKOUT_CAPACITY" => ["REVIEW_CHECKOUT_CAPACITY", "MONITOR_CONDITION", "NONE"],
-            "CONGESTION" => ["INSPECT_ZONE", "MONITOR_CONDITION", "NONE"],
-            _ => ["MONITOR_CONDITION", "NONE"]
-        };
-        var choice = await model.Choose(source.Signal, actions, ct);
-        if (!actions.Contains(choice.Action) || choice.Confidence is not ("LOW" or "MEDIUM" or "HIGH"))
-            throw new ApplicationException("RECOMMENDATION_AI_INVALID_RESPONSE", "The recommendation model returned an invalid choice.", 503);
-        if (choice.Action == "NONE" || choice.Confidence == "LOW")
-            return new(null, "NO_SUPPORTED_RECOMMENDATION");
-
-        return await store.Transaction<RecommendationGenerationResult>(async () =>
-        {
-            var latest = await ReadScopedEvent(request.EventId, supermarketId, ct);
-            if (latest is null || latest.ZoneId != initial.ZoneId || latest.LastObservedAt < initial.LastObservedAt
-                || await evidenceReader.Read(latest, ct) is not { } current || current.Basis != source.Basis)
-                return new(null, "EVIDENCE_CHANGED");
-
-            var (title, description) = choice.Action switch
-            {
-                "REVIEW_CHECKOUT_CAPACITY" => ("Review checkout capacity", "Ask the Operator to inspect checkout demand now and assess whether additional staffed checkout support is needed."),
-                "INSPECT_ZONE" => ("Inspect the congested zone", "Ask the Operator to inspect customer flow now and address any safe, clearly observable obstruction or crowding issue."),
-                _ => ("Verify and monitor the condition", "Ask the Operator to verify the current condition and report whether it persists before the next review.")
-            };
-            var guidance = BuildGuidance(choice.Action, current.Signal);
-            var now = clock.UtcNow;
-            var expires = now.AddMinutes(5);
-            var row = new Recommendation
-            {
-                RecommendationId = Guid.NewGuid(), SupermarketId = supermarketId, ZoneId = latest.ZoneId, EventId = latest.EventId,
-                RecommendationType = choice.Action, Title = title, Description = description, GeneratedAt = now, ExpiresAt = expires,
-                SupportingDataJson = JsonSerializer.Serialize(new
-                {
-                    EventEvidence = new RecommendationEventEvidence(latest.EventId, latest.LastObservedAt, latest.UpdatedAt, expires, current.Basis),
-                    CurrentSignal = current.Signal, ModelInputSignal = source.Signal, choice.Confidence, choice.Model, Guidance = guidance
-                }, Json)
-            };
-            await store.Add(row, ct);
-            return new(View(row, now), null);
-        }, ct);
+        throw new ApplicationException("LIVE_RECOMMENDATION_RETIRED",
+            "Generate improvement recommendations from historical Events or Incidents instead.", 410);
     }
 
     public Task<RecommendationPage> List(RecommendationQuery query, CancellationToken ct)
@@ -193,7 +157,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
     {
         UseCase.Manager(user);
         var row = await Find(id, await StoreId(ct), ct);
-        return View(row, clock.UtcNow);
+        return await ReviewedView(row, ct);
     }
 
     public async Task<RecommendationView> GetAccepted(Guid id, CancellationToken ct)
@@ -201,7 +165,8 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         UseCase.Operator(user);
         var row = await Find(id, await StoreId(ct), ct);
         return View(UseCase.Found(row.Status == RecommendationStatus.Accepted
-            && row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage ? row : null), clock.UtcNow);
+            && row.RecommendationType is not (HistoricalRecommendationReader.ReviewCoverage
+                or HistoricalRecommendationReader.InspectZone or HistoricalRecommendationReader.ReviewIncidentPrevention) ? row : null), clock.UtcNow);
     }
 
     public Task<RecommendationView> Decide(Guid id, RecommendationDecision request, CancellationToken ct)
@@ -247,20 +212,29 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                 OldValuesJson = before, NewValuesJson = JsonSerializer.Serialize(new { row.Status, row.ReviewedByUserId, row.ReviewedAt }, Json),
                 ResultStatus = "SUCCESS", CreatedAt = now
             }, ct);
-            if (row.Status == RecommendationStatus.Accepted && row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage)
-                await NotifyOperators(row, ct);
-            return View(row, now);
+            var reviewer = user.UserId is { } reviewerId ? await store.Find<UserAccount>(reviewerId, ct) : null;
+            return View(row, now) with { DecisionReason = reason, ReviewedByName = reviewer?.FullName };
         }, ct);
     }
 
-    private async Task NotifyOperators(Recommendation row, CancellationToken ct)
+    private async Task<RecommendationView> ReviewedView(Recommendation row, CancellationToken ct)
     {
-        var operators = await notifier.Operators(ct);
-        if (operators.Count == 0)
-            return;
+        var audit = (await store.List<AuditLog>(entry => entry.EntityId == row.RecommendationId
+            && entry.EntityType == "Recommendation" && entry.Action == "RECOMMENDATION_DECISION"
+            && entry.ResultStatus == "SUCCESS", ct)).OrderByDescending(entry => entry.CreatedAt).FirstOrDefault(entry => MatchesDecision(entry.NewValuesJson, row.Status));
+        var reviewer = row.ReviewedByUserId is { } reviewerId ? await store.Find<UserAccount>(reviewerId, ct) : null;
+        return View(row, clock.UtcNow) with { DecisionReason = audit?.Reason, ReviewedByName = reviewer?.FullName };
+    }
 
-        await notifier.Broadcast(AcceptedNotification, "Manager accepted an operational recommendation",
-            $"Review recommendation {row.RecommendationId}: {row.Title}", operators, AcceptedNotification, ct, eventId: row.EventId);
+    private static bool MatchesDecision(string? json, string status)
+    {
+        if (json is null) return false;
+        try
+        {
+            using var data = JsonDocument.Parse(json);
+            return data.RootElement.TryGetProperty("status", out var value) && value.GetString() == status;
+        }
+        catch (JsonException) { return false; }
     }
 
     private async Task<Guid> StoreId(CancellationToken ct)
@@ -277,19 +251,9 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         return UseCase.Found(row?.SupermarketId == supermarketId ? row : null);
     }
 
-    private async Task<OperationalEvent?> ReadScopedEvent(Guid id, Guid supermarketId, CancellationToken ct)
-    {
-        // List uses a no-tracking SQL query so the second read observes changes made during the model call.
-        var ev = (await store.List<OperationalEvent>(e => e.EventId == id, ct)).SingleOrDefault();
-        if (ev is null || (await store.List<Zone>(z => z.ZoneId == ev.ZoneId, ct)).SingleOrDefault() is not { } zone
-            || (await store.List<Floor>(f => f.FloorId == zone.FloorId, ct)).SingleOrDefault() is not { } floor
-            || floor.SupermarketId != supermarketId) return null;
-        return ev;
-    }
-
     private static string? ValidateDecision(Recommendation row, RecommendationDecision request, DateTime now)
     {
-        try { return RecommendationLifecycle.ValidateDecision(row.Status, request.Decision, request.Reason, row.ExpiresAt, now); }
+        try { return RecommendationLifecycle.ValidateDecision(ReviewStatus(row), request.Decision, request.Reason, ReviewExpiry(row), now); }
         catch (DomainException error) when (error.Code is "INVALID_TRANSITION" or "RECOMMENDATION_EXPIRED")
         { throw new ApplicationException(error.Code, error.Message); }
     }
@@ -385,55 +349,18 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         catch (JsonException) { return null; }
     }
 
-    private static RecommendationGuidance BuildGuidance(string action, RecommendationSignal signal)
-    {
-        var metric = $"{signal.Metric:0.##} {Unit(signal.Unit)}";
-        var threshold = signal.AlertLevel == "CRITICAL" ? signal.CriticalThreshold : signal.WarningThreshold;
-        var level = signal.AlertLevel == "CRITICAL" ? "critical" : "warning";
-        var rationale = $"The latest observation is {metric}, meeting the {level} threshold of {threshold:0.##} {Unit(signal.Unit)} after the configured {signal.SustainSeconds}-second sustain period.";
-        var recheck = signal.AlertLevel == "CRITICAL" ? 2 : 5;
-        var escalation = signal.AlertLevel == "CRITICAL"
-            ? "Escalate immediately if the condition is confirmed on site, worsens, or cannot be handled safely."
-            : $"Escalate if the metric reaches the critical threshold of {signal.CriticalThreshold:0.##} {Unit(signal.Unit)}, the condition worsens, or it remains unresolved at the next review.";
-
-        var steps = action switch
-        {
-            "REVIEW_CHECKOUT_CAPACITY" => new[]
-            {
-                "Ask the Operator to verify the queue and current staffed-checkout availability on site.",
-                "If demand is confirmed, assess whether to provide checkout support or open an additional staffed counter.",
-                "Record the observed condition and any action taken before the next review."
-            },
-            "INSPECT_ZONE" => new[]
-            {
-                "Ask the Operator to inspect customer flow and check for an obstruction or localized crowding.",
-                "Apply only safe, authorized flow-management measures when the cause is clearly observed.",
-                "Record the observed condition and any action taken before the next review."
-            },
-            _ => new[]
-            {
-                "Ask the Operator to verify that the detected condition is still present on site.",
-                "Continue monitoring the affected area until the next review.",
-                "Record whether the condition cleared, persisted, or worsened."
-            }
-        };
-        return new(rationale, steps, recheck, escalation);
-    }
-
-    private static string Unit(string unit) => unit switch
-    {
-        "PEOPLE" => "people",
-        "MINUTES" => "minutes",
-        "PEOPLE_PER_STAFFED_COUNTER" => "people per staffed counter",
-        _ => unit.ToLowerInvariant().Replace('_', ' ')
-    };
+    private static bool Historical(Recommendation row) => row.EventId is null
+        && HistoricalRecommendationReader.RecommendationTypes.Contains(row.RecommendationType);
+    private static string ReviewStatus(Recommendation row) => Historical(row) && row.Status == RecommendationStatus.Expired
+        ? RecommendationStatus.Available : row.Status;
+    private static DateTime? ReviewExpiry(Recommendation row) => Historical(row) ? null : row.ExpiresAt;
 
     public static RecommendationView View(Recommendation row, DateTime now)
     {
         var history = ReadHistorical(row);
         return new(row.RecommendationId, row.ZoneId, row.EventId, row.RecommendationType, row.Title, row.Description,
-            RecommendationLifecycle.EffectiveStatus(row.Status, row.ExpiresAt, now), DateTime.SpecifyKind(row.GeneratedAt, DateTimeKind.Utc),
-            Utc(row.ExpiresAt), row.ReviewedByUserId, Utc(row.ReviewedAt), DisplayEvidence(row.SupportingDataJson),
+            RecommendationLifecycle.EffectiveStatus(ReviewStatus(row), ReviewExpiry(row), now), DateTime.SpecifyKind(row.GeneratedAt, DateTimeKind.Utc),
+            Utc(ReviewExpiry(row)), row.ReviewedByUserId, Utc(row.ReviewedAt), DisplayEvidence(row.SupportingDataJson),
             DisplayGuidance(row.SupportingDataJson), history?.Evidence, history?.Model);
     }
 

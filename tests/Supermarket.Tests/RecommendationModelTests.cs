@@ -50,6 +50,10 @@ public sealed class RecommendationModelTests
             Assert.Equal("test-model", root.GetProperty("model").GetString());
             Assert.False(root.GetProperty("store").GetBoolean());
             Assert.True(root.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean());
+            var instructions = root.GetProperty("instructions").GetString()!;
+            Assert.Contains("for the Manager", instructions);
+            Assert.Contains("Never infer staff shortages from queue events alone", instructions);
+            Assert.Contains("does not hand off work", instructions);
             using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
             var signal = input.RootElement[0];
             Assert.Equal(19, signal.GetProperty("localHour").GetInt32());

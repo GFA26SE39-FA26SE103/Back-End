@@ -29,6 +29,8 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
     public const string InspectZone = "INSPECT_HISTORICAL_CONGESTION";
     public const string ReviewIncidentPrevention = "REVIEW_HISTORICAL_INCIDENT_PREVENTION";
 
+    public static string[] RecommendationTypes { get; } = [ReviewCoverage, InspectZone, ReviewIncidentPrevention];
+
     public static string[] SupportedEventTypes { get; } = ["LONG_QUEUE", "EXCESSIVE_WAIT", "CHECKOUT_CAPACITY", "CONGESTION"];
 
     public static string ActionFor(HistoricalRecommendationEvidence pattern) => pattern.Source switch
