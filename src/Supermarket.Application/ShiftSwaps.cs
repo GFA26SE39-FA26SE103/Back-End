@@ -114,7 +114,7 @@ public sealed class SwapPlanner(ISetupStore store, StoreCalendar calendar)
                     && a.Status == ShiftAssignmentStatus.Scheduled && ZoneIds(context, a.ShiftAssignmentId).Contains(zoneId))
                     .Select(a => a.UserId).Distinct().Count();
                 Add("ZONE_COVERAGE", zone?.Status == "ACTIVE" && staffed >= ShiftRules.MinimumZoneStaff,
-                    $"{zone?.Name ?? "Zone"} has {staffed} published Staff on {slot.Shift.Name} {slot.Assignment.WorkDate:yyyy-MM-dd} (minimum 2).");
+                    $"{zone?.Name ?? "Zone"} has {staffed} published Staff on {slot.Shift.Name} {slot.Assignment.WorkDate:yyyy-MM-dd} (minimum {ShiftRules.MinimumZoneStaff}).");
             }
         return checks;
     }

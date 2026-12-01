@@ -125,10 +125,10 @@ public sealed class ShiftPlanningTests
     {
         var w = new World(); var manager = w.User("MANAGER", "Lan");
 
-        var updated = await w.Planning(manager).SetZoneMinimumStaff(w.Checkout.ZoneId, new(2, w.Checkout.UpdatedAt), default);
+        var updated = await w.Planning(manager).SetZoneMinimumStaff(w.Checkout.ZoneId, new(1, w.Checkout.UpdatedAt), default);
 
-        Assert.Equal(2, updated.MinStaff);
-        Assert.Equal(2, w.Checkout.MinStaff);
+        Assert.Equal(1, updated.MinStaff);
+        Assert.Equal(1, w.Checkout.MinStaff);
         Assert.Equal("INVALID_MIN_STAFF", (await Assert.ThrowsAsync<DomainException>(() =>
             w.Planning(manager).SetZoneMinimumStaff(w.Checkout.ZoneId, new(-1), default))).Code);
         var admin = w.User("ADMIN", "Ad");
@@ -146,9 +146,9 @@ public sealed class ShiftPlanningTests
         Assert.Equal(ShiftAssignmentStatus.Draft, morning.Status);
         Assert.Empty(await w.StaffTasks(an).Shifts(Wed, Wed, default));
         var schedule = await plan.Schedule(Wed, Wed, default);
-        Assert.Equal((1, 2), (schedule.DraftCount, schedule.GapCount));
+        Assert.Equal((1, 1), (schedule.DraftCount, schedule.GapCount));
         var gap = Assert.Single(schedule.Coverage, c => c.ShiftId == w.Evening.ShiftId);
-        Assert.Equal((w.Evening.ShiftId, 0, 2), (gap.ShiftId, gap.Planned, gap.MinStaff));
+        Assert.Equal((w.Evening.ShiftId, 0, 1), (gap.ShiftId, gap.Planned, gap.MinStaff));
 
         var blocked = await Assert.ThrowsAsync<AppError>(() => plan.Publish(new(Wed, Wed), default));
         Assert.Equal("COVERAGE_GAPS", blocked.Code); Assert.Contains("Evening", blocked.Message);
@@ -158,7 +158,7 @@ public sealed class ShiftPlanningTests
         await w.FillCoverage(Wed, manager);
         var result = await plan.Publish(new(Wed, Wed), default);
 
-        Assert.Equal((4, 4), (result.Published, result.Notified));
+        Assert.Equal((2, 2), (result.Published, result.Notified));
         var mine = Assert.Single(await w.StaffTasks(an).Shifts(Wed, Wed, default));
         Assert.Equal((ShiftAssignmentStatus.Scheduled, w.Checkout.ZoneId), (mine.Status, mine.Zones.Single().ZoneId));
         Assert.Contains(an, w.Recipients(ShiftPlanning.Published));
@@ -393,7 +393,7 @@ public sealed class ShiftPlanningTests
         await w.Swaps(manager).AssignCover(help.SwapRequestId, new(d, "Cover absence"), default);
         var schedule = await plan.Schedule(Thu, Thu, default);
         Assert.Equal(d, schedule.Assignments.Single(x => x.ShiftAssignmentId == cover.ShiftAssignmentId).UserId);
-        Assert.All(schedule.Coverage, x => Assert.Equal((2, 2, false), (x.MinStaff, x.Published, x.BelowMinimum)));
+        Assert.All(schedule.Coverage, x => Assert.Equal((1, 2, false), (x.MinStaff, x.Published, x.BelowMinimum)));
         Assert.Equal(2, w.Store.Values.OfType<ShiftSwapRequest>().Count(x => x.Status == SwapStatus.Approved));
         Assert.Contains(d, w.Recipients(ShiftSwaps.Approved));
     }
@@ -441,7 +441,7 @@ public sealed class ShiftPlanningTests
                 {
                     var ids = Store.Values.OfType<StaffZoneAssignment>().Where(z => z.ZoneId == zone.ZoneId && z.UnassignedAt == null).Select(z => z.ShiftAssignmentId).ToHashSet();
                     var count = Store.Values.OfType<ShiftAssignment>().Count(a => a.WorkDate == day && a.ShiftId == shift.ShiftId && a.Status != "CANCELLED" && ids.Contains(a.ShiftAssignmentId));
-                    for (; count < 2; count++) await Planning(manager).Assign(new(Staff($"Reserve {Guid.NewGuid()}"), shift.ShiftId, day, [zone.ZoneId]), default);
+                    for (; count < ShiftRules.MinimumZoneStaff; count++) await Planning(manager).Assign(new(Staff($"Reserve {Guid.NewGuid()}"), shift.ShiftId, day, [zone.ZoneId]), default);
                 }
         }
         public DateTime Local(DateOnly day, int hour) => new DateTime(day.Year, day.Month, day.Day, hour, 0, 0, DateTimeKind.Utc).AddHours(-7);

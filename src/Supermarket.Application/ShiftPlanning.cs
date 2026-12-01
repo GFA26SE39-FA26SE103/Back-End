@@ -4,7 +4,7 @@ namespace Supermarket.Application;
 
 /// <summary>
 /// Manager shift planning (MF-04, BR-02/33/34/35): weekly Work Shifts, DRAFT assignments of active Staff to a shift and one Zone,
-/// publishing a date range (blocked while any active Zone has fewer than two Staff), edits and cancellation before a shift starts,
+/// publishing a date range (blocked while any active Zone has fewer than one Staff member), edits and cancellation before a shift starts,
 /// and Staff leave (StaffUnavailability). Staff only see SCHEDULED (published) assignments.
 /// </summary>
 public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, SwapPlanner planner, TaskNotifier notifier, IShiftSwapSchema schema)
@@ -12,7 +12,7 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
     public const string Published = "SHIFT_PUBLISHED", Changed = "SHIFT_CHANGED", Removed = "SHIFT_CANCELLED";
     private const string DuplicateWorkShiftTime = "DUPLICATE_WORK_SHIFT_TIME";
 
-    /// <summary>Compatibility setter for the fixed two-Staff minimum in each active Zone/Shift.</summary>
+    /// <summary>Compatibility setter for the fixed one-Staff minimum in each active Zone/Shift.</summary>
     public Task<ZoneView> SetZoneMinimumStaff(Guid zoneId, ZoneMinimumStaffRequest request, CancellationToken ct)
     {
         UseCase.Manager(current);
@@ -525,7 +525,7 @@ public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, ICloc
             .Select(a => a.UserId).Concat(replacementUserId is { } userId && replacementZones.Contains(z.ZoneId) ? [userId] : [])
             .Distinct().Count() < ShiftRules.MinimumZoneStaff).ToArray();
         if (gaps.Length > 0)
-            throw new ApplicationException("COVERAGE_GAPS", "Published coverage must retain at least 2 Staff per active Zone: "
+            throw new ApplicationException("COVERAGE_GAPS", "Published coverage must retain at least 1 Staff member per active Zone: "
                 + string.Join("; ", gaps.Select(g => $"{g.Name} · {context.Shifts[shiftId].Name} {day:dd/MM}")));
     }
     private string Describe(SwapSlot slot)

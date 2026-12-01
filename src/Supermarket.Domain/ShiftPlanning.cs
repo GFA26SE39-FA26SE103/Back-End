@@ -12,7 +12,7 @@ public static class WorkShiftStatus
 public static class ShiftRules
 {
     public static readonly int[] AllowedHours = [4];
-    public const int MinimumZoneStaff = 2;
+    public const int MinimumZoneStaff = 1;
     public const double MaxDailyHours = 8;
     /// <summary>Longest range a schedule read or publish covers.</summary>
     public const int MaxRangeDays = 31;

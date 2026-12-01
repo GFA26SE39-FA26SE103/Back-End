@@ -393,7 +393,7 @@ public sealed class ShiftSwapTests
     }
 
     [Fact]
-    public async Task CoverRechecksDailyLimitAndCoverageBeforeAssignment()
+    public async Task CoverRechecksDailyLimitAndAllowsOnePublishedStaffInZone()
     {
         var w = new World(); var a = w.Staff("An"); var b = w.Staff("Binh"); var manager = w.User("MANAGER", "Lan");
         var mine = w.Assign(a, w.Evening, Fri);
@@ -408,8 +408,10 @@ public sealed class ShiftSwapTests
         var reserve = w.Store.Values.OfType<ShiftAssignment>().Single(x => x.ShiftId == w.Evening.ShiftId && x.WorkDate == Fri && x.UserId != a);
         reserve.Status = ShiftAssignmentStatus.Cancelled;
         var other = w.Staff("Dung");
-        Assert.Contains("minimum 2", (await Assert.ThrowsAsync<AppError>(() => w.Swaps(manager).AssignCover(help.SwapRequestId, new(other, "Cover"), default))).Message);
-        Assert.Null((await w.Swaps(a).Get(help.SwapRequestId, default)).Target);
+        var approved = await w.Swaps(manager).AssignCover(help.SwapRequestId, new(other, "Cover"), default);
+        Assert.Equal(SwapStatus.Approved, approved.Status);
+        Assert.Equal(other, mine.UserId);
+        Assert.Equal(other, (await w.Swaps(a).Get(help.SwapRequestId, default)).Target!.UserId);
     }
 
     private sealed class World
