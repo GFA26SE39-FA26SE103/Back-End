@@ -39,6 +39,22 @@ public sealed class NotificationInboxTests
     }
 
     [Fact]
+    public async Task ReadOneIsRecipientScopedAndIdempotentAndLeavesOtherNotificationsUnread()
+    {
+        var world = new World("MANAGER");
+        var mine = world.Add("SWAP_PENDING_APPROVAL", world.User.UserId, Now);
+        var stillUnread = world.Add("SHIFT_PUBLISHED", world.User.UserId, Now);
+        var others = world.Add("TASK_ASSIGNED", Guid.NewGuid(), Now);
+        Assert.Equal(1, await world.Inbox.Read(mine, default));
+        Assert.Equal(0, await world.Inbox.Read(mine, default));
+        Assert.Equal(0, await world.Inbox.Read(others, default));
+        Assert.Equal(0, await world.Inbox.Read(Guid.NewGuid(), default));
+        Assert.Equal(Now, world.Recipient(mine).ReadAt);
+        Assert.Null(world.Recipient(stillUnread).ReadAt);
+        Assert.Null(world.Recipient(others).ReadAt);
+    }
+
+    [Fact]
     public async Task UnsupportedRoleCannotUseRecipientFeed()
     {
         var world = new World("ADMIN");
@@ -101,6 +117,17 @@ public sealed class NotificationInboxTests
         public async Task<int> MarkAllRead(Guid userId, DateTime readAt, CancellationToken ct)
         {
             var recipients = await store.List<NotificationRecipient>(x => x.UserId == userId && x.DeliveryChannel == "IN_APP" && x.ReadAt == null, ct);
+            foreach (var recipient in recipients)
+            {
+                recipient.ReadAt = readAt;
+                await store.Update(recipient, ct);
+            }
+            return recipients.Count;
+        }
+
+        public async Task<int> MarkRead(Guid userId, Guid notificationId, DateTime readAt, CancellationToken ct)
+        {
+            var recipients = await store.List<NotificationRecipient>(x => x.UserId == userId && x.NotificationId == notificationId && x.DeliveryChannel == "IN_APP" && x.ReadAt == null, ct);
             foreach (var recipient in recipients)
             {
                 recipient.ReadAt = readAt;

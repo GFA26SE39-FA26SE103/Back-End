@@ -26,4 +26,10 @@ public sealed class EfNotificationInboxStore(AppDbContext db) : INotificationInb
         => db.NotificationRecipients
             .Where(recipient => recipient.UserId == userId && recipient.DeliveryChannel == "IN_APP" && recipient.ReadAt == null)
             .ExecuteUpdateAsync(update => update.SetProperty(recipient => recipient.ReadAt, readAt), ct);
+
+    public Task<int> MarkRead(Guid userId, Guid notificationId, DateTime readAt, CancellationToken ct)
+        => db.NotificationRecipients
+            .Where(recipient => recipient.UserId == userId && recipient.NotificationId == notificationId
+                && recipient.DeliveryChannel == "IN_APP" && recipient.ReadAt == null)
+            .ExecuteUpdateAsync(update => update.SetProperty(recipient => recipient.ReadAt, readAt), ct);
 }

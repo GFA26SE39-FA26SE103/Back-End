@@ -234,6 +234,7 @@ ERD V6 đã có `SystemSetting`, `Notification`, `NotificationRecipient`, `UserD
 | ADMIN | `PUT /admin/settings/notifications` | Body `{pushEnabled, taskOfferPushEnabled, taskUpdatePushEnabled, shiftSwapPushEnabled, expectedUpdatedAt}`. Upsert nguyên tử bốn key `notification.*`, ghi một `AuditLog`; stale version trả 409 `SETTINGS_CHANGED`. Bật master trước khi provider được cấu hình trả 422 `PUSH_NOT_CONFIGURED`. |
 | STAFF, OPERATOR, MANAGER | `GET /me/notifications` | Tối đa 100 `IN_APP` notification mới nhất của chính caller; không nhận `userId` từ client. |
 | STAFF, OPERATOR, MANAGER | `POST /me/notifications/read-all` | Đánh dấu read chỉ các `IN_APP` recipient row của caller; không đổi Task/Shift/Swap state. |
+| STAFF, OPERATOR, MANAGER | `POST /me/notifications/{notificationId}/read` | 204, idempotent; chỉ đánh dấu thông báo được chọn trong các `IN_APP` recipient row của caller. ID không tồn tại hoặc thuộc người khác không đổi dữ liệu. Không đổi Task/Shift/Swap state. Web Manager/Operator gọi khi mở nội dung thông báo. |
 | STAFF | `POST /me/devices` | Body `{fcmToken, platform, appVersion?, deviceId?}`; platform `ANDROID`/`IOS`. Idempotent theo token; `deviceId` hỗ trợ rotation. Response không trả raw token. |
 | STAFF | `DELETE /me/devices/{deviceId}` | Soft-revoke đúng device của caller, idempotent; device của user khác trả 404. |
 
