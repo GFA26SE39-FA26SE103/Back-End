@@ -5,6 +5,38 @@ public partial class AppDbContext
 {
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
+        // dbo.IncidentDetection (migration 20261203_01): AI-originated FALLEN_PERSON source and evidence.
+        // Configured here before the loop below so its UpdatedAt also becomes a concurrency token.
+        modelBuilder.Entity<IncidentDetection>(entity =>
+        {
+            entity.HasKey(e => e.IncidentId);
+            entity.ToTable("IncidentDetection");
+            entity.HasIndex(e => new { e.AiSessionId, e.EpisodeId }, "UX_IncidentDetection_Episode").IsUnique();
+            entity.HasIndex(e => new { e.CameraId, e.ZoneId }, "IX_IncidentDetection_Camera_Zone_Open").HasFilter("([ended_at] IS NULL)");
+            entity.Property(e => e.IncidentId).ValueGeneratedNever().HasColumnName("incident_id");
+            entity.Property(e => e.CameraId).HasColumnName("camera_id");
+            entity.Property(e => e.ZoneId).HasColumnName("zone_id");
+            entity.Property(e => e.DetectorCode).HasMaxLength(40).HasColumnName("detector_code");
+            entity.Property(e => e.AiSessionId).HasColumnName("ai_session_id");
+            entity.Property(e => e.EpisodeId).HasColumnName("episode_id");
+            entity.Property(e => e.TrackId).HasColumnName("track_id");
+            entity.Property(e => e.DetectionMethod).HasMaxLength(10).HasColumnName("detection_method");
+            entity.Property(e => e.Confidence).HasColumnType("decimal(5, 4)").HasColumnName("confidence");
+            entity.Property(e => e.DetectedAt).HasPrecision(3).HasColumnName("detected_at");
+            entity.Property(e => e.LastObservedAt).HasPrecision(3).HasColumnName("last_observed_at");
+            entity.Property(e => e.EndedAt).HasPrecision(3).HasColumnName("ended_at");
+            entity.Property(e => e.EvidenceUrl).HasMaxLength(1000).HasColumnName("evidence_url");
+            entity.Property(e => e.MetadataJson).HasColumnName("metadata_json");
+            entity.Property(e => e.CreatedAt).HasPrecision(3).HasDefaultValueSql("(sysutcdatetime())", "DF_IncidentDetection_CreatedAt").HasColumnName("created_at");
+            entity.Property(e => e.UpdatedAt).HasPrecision(3).HasDefaultValueSql("(sysutcdatetime())", "DF_IncidentDetection_UpdatedAt").HasColumnName("updated_at");
+            entity.HasOne(d => d.Incident).WithOne().HasForeignKey<IncidentDetection>(d => d.IncidentId)
+                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("FK_IncidentDetection_Incident");
+            entity.HasOne(d => d.Camera).WithMany().HasForeignKey(d => d.CameraId)
+                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("FK_IncidentDetection_Camera");
+            entity.HasOne(d => d.Zone).WithMany().HasForeignKey(d => d.ZoneId)
+                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("FK_IncidentDetection_Zone");
+        });
+
         foreach (var type in modelBuilder.Model.GetEntityTypes())
         {
             if (type.FindProperty("UpdatedAt") is not null)

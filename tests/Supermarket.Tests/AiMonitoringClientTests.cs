@@ -65,6 +65,37 @@ public sealed class AiMonitoringClientTests
         var client=new AiMonitoringClient(new HttpClient(handler){BaseAddress=new("http://ai.test")},Options.Create(new AiPreviewOptions()),new Protector());
         Assert.Equal("AI_MEASUREMENT_INVALID",(await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(()=>client.Read(Guid.NewGuid(),Guid.NewGuid(),null,0,64,default))).Code);
     }
+    [Fact]
+    public async Task SendsFallCriteriaOnlyWhileTheSwitchIsOnAndValidatesFallObservations()
+    {
+        var camera=Guid.NewGuid(); var session=Guid.NewGuid(); var zone=Guid.NewGuid(); var config=Guid.NewGuid(); var utc=DateTime.Parse("2026-12-03T00:00:00Z").ToUniversalTime();
+        JsonElement? started=null; object fall=new { zone_id=zone,config_id=config,config_version=utc,episode_id=Guid.NewGuid(),track_id=3,state="FALLEN",
+            started_elapsed_ms=1000,confidence=.8,method="POSE",bbox=new[] {.1,.2,.3,.4} };
+        var handler=new Handler(async r=> {
+            if(r.Method==HttpMethod.Post) { started=JsonDocument.Parse(await r.Content!.ReadAsStringAsync()).RootElement.Clone();
+                return Json(new { camera_id=camera,state="STARTING",session_id=session,purpose="MONITORING",updated_at=utc,frame_sequence=0 }); }
+            return Json(new { protocol_version=1,session_id=session,oldest_sequence=1,newest_sequence=1,gap=false,state="LIVE",batches=new[] {new { protocol_version=1,session_id=session,
+                continuity_id=Guid.NewGuid(),sequence=1,captured_at=utc,source_elapsed_ms=5000,configuration_fingerprint="f",
+                zones=new[] {new { zone_id=zone,config_id=config,config_version=utc,people_count=1,queue_count=0 }},falls=new[] {fall} }} });
+        });
+        var snapshot=new MonitoringCameraSnapshot(camera,new CameraConnection { CameraId=camera,SourceType="LIVE",Protocol="HTTP",StreamUri="http://camera.test/video" },"f",
+            [new MonitoringZoneSnapshot(zone,"Aisle",config,utc,[new(0,0),new(1,0),new(0,1)],.5m,[])]);
+        var http=new HttpClient(handler){BaseAddress=new("http://ai.test")};
+        var fallSwitch=new FallDetectionSwitch();
+        var enabled=new AiMonitoringClient(http,Options.Create(new AiPreviewOptions()),new Protector(),
+            Options.Create(new FallDetectionOptions { SustainSeconds=4,ClearSeconds=12,MinConfidence=.6 }),fallSwitch);
+        await enabled.Start(snapshot,Guid.NewGuid(),default);
+        Assert.False(started!.Value.TryGetProperty("fall_detection",out _));
+        fallSwitch.Set(true);
+        await enabled.Start(snapshot,Guid.NewGuid(),default);
+        var criteria=started!.Value.GetProperty("fall_detection");
+        Assert.Equal((4d,12d,.6),(criteria.GetProperty("sustain_seconds").GetDouble(),criteria.GetProperty("clear_seconds").GetDouble(),criteria.GetProperty("min_confidence").GetDouble()));
+        var observed=Assert.Single(Assert.Single((await enabled.Read(camera,Guid.NewGuid(),null,0,64,default)).Batches).Falls!);
+        Assert.Equal(("FALLEN",3,"POSE"),(observed.State,observed.TrackId,observed.Method));
+        fall=new { zone_id=zone,config_id=config,config_version=utc,episode_id=Guid.NewGuid(),track_id=3,state="LYING",
+            started_elapsed_ms=1000,confidence=.8,method="POSE",bbox=new[] {.1,.2,.3,.4} };
+        Assert.Equal("AI_MEASUREMENT_INVALID",(await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(()=>enabled.Read(camera,Guid.NewGuid(),null,0,64,default))).Code);
+    }
     private sealed class Handler(Func<HttpRequestMessage,Task<HttpResponseMessage>> respond):HttpMessageHandler
     { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r,CancellationToken c)=>respond(r); }
     private static HttpResponseMessage Json(object body)=>new(HttpStatusCode.OK) { Content=new StringContent(JsonSerializer.Serialize(body),Encoding.UTF8,"application/json") };

@@ -98,6 +98,24 @@ public sealed class TaskPersistenceMappingTests
         Assert.Equal(2, db.TaskOffers.Local.Count);
     }
 
+    [Fact]
+    public async System.Threading.Tasks.Task FallDetectionRoundTripsThroughTheMapper()
+    {
+        using var db = Context();
+        Assert.Contains("IncidentDetection", db.Model.GetEntityTypes().Select(entity => entity.GetTableName()));
+        var store = new EfSetupStore(db, new Clock());
+        var detection = new Supermarket.Domain.IncidentDetection
+        {
+            IncidentId = Guid.NewGuid(), CameraId = Guid.NewGuid(), ZoneId = Guid.NewGuid(), DetectorCode = "FALLEN_PERSON_POSE_V1",
+            AiSessionId = Guid.NewGuid(), EpisodeId = Guid.NewGuid(), TrackId = 7, DetectionMethod = "POSE", Confidence = 0.8765m,
+            DetectedAt = new Clock().UtcNow, LastObservedAt = new Clock().UtcNow, MetadataJson = "{}"
+        };
+        await store.Add(detection);
+        var loaded = Assert.IsType<Supermarket.Domain.IncidentDetection>(await store.Find<Supermarket.Domain.IncidentDetection>(detection.IncidentId));
+        Assert.Equal((detection.EpisodeId, 7, 0.8765m, "POSE"), (loaded.EpisodeId, loaded.TrackId, loaded.Confidence, loaded.DetectionMethod));
+        Assert.Null(loaded.EndedAt);
+    }
+
     private static AppDbContext Context() => new(new DbContextOptionsBuilder<AppDbContext>()
         .UseSqlServer("Server=localhost;Database=mapper-only;Integrated Security=true;TrustServerCertificate=true").Options);
     private sealed class Clock : IClock

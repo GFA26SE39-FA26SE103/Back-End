@@ -19,6 +19,25 @@ public sealed class Incident : TrackedEntity
     public DateTime? MitigatedAt { get; set; }
 }
 
+/// <summary>Source and evidence of an AI-originated FALLEN_PERSON Incident (BR-51). One row per Incident.</summary>
+public sealed class IncidentDetection : TrackedEntity
+{
+    public Guid IncidentId { get; set; }
+    public Guid CameraId { get; set; }
+    public Guid ZoneId { get; set; }
+    public string DetectorCode { get; set; } = "";
+    public Guid AiSessionId { get; set; }
+    public Guid EpisodeId { get; set; }
+    public int TrackId { get; set; }
+    public string DetectionMethod { get; set; } = "";
+    public decimal Confidence { get; set; }
+    public DateTime DetectedAt { get; set; }
+    public DateTime LastObservedAt { get; set; }
+    public DateTime? EndedAt { get; set; }
+    public string? EvidenceUrl { get; set; }
+    public string? MetadataJson { get; set; }
+}
+
 public sealed class OperationalEvent : Entity
 {
     public Guid EventId { get; set; }

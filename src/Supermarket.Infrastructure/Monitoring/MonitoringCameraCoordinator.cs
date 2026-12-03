@@ -97,10 +97,13 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         await ai.Stop(snapshot.CameraId,job.OwnerId,ct);
                         job.Started=false; job.AppliedFingerprint=null; job.SessionId=null; job.Sequence=0;
                     }
-                    if(!job.Started || job.AppliedFingerprint!=snapshot.Fingerprint)
+                    // The fall switch is part of the AI request: a change reconfigures the running session.
+                    var fallOn=services.GetService<FallDetectionSwitch>()?.Enabled==true;
+                    if(!job.Started || job.AppliedFingerprint!=snapshot.Fingerprint || job.AppliedFallDetection!=fallOn)
                     {
                         Publish(job,"STARTING","STARTING");
                         await Start(job,snapshot,ai,ct);
+                        job.AppliedFallDetection=fallOn;
                     }
                     var page=await ai.Read(snapshot.CameraId,job.OwnerId,job.SessionId,job.Sequence,Math.Clamp(options.MaxBatch,1,64),ct);
                     var hasCheckout=(snapshot.CheckoutMappings?.Length??0)>0;
@@ -159,6 +162,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                             job.Measurements[zone.ZoneId]=measurement;
                         }
                         if(hasCheckout) checkout?.Observe(snapshot,batch,checkoutUsable);
+                        if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
                         job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt;
                     }
                     if(page.State is "ERROR" or "RECONNECTING" or "STOPPED")
@@ -196,6 +200,47 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             }
         }
         finally { gate.Release(); }
+    }
+    /// <summary>
+    /// The sole AI Incident path (BR-49–BR-53). A fall episode is sent to the writer when first seen and when it ends;
+    /// repeated FALLEN frames of a handled episode are skipped. A failure never stops queue/crowd monitoring: the
+    /// episode stays unhandled and the next FALLEN frame retries it.
+    /// </summary>
+    private static async Task ObserveFalls(IServiceProvider services,IAiMonitoringClient ai,Job job,MonitoringCameraSnapshot snapshot,
+        AiMeasurementBatch batch,AiFallObservation[] falls,CancellationToken ct)
+    {
+        if(services.GetService<FallDetectionSwitch>() is not { Enabled: true }
+           || services.GetService<FallenPersonIncidents>() is not { } writer) return;
+        foreach(var fall in falls)
+        {
+            if(job.FallEpisodes.TryGetValue(fall.EpisodeId,out var handled) && (handled=="CLEARED" || handled==fall.State)) continue;
+            try
+            {
+                var result=await writer.Observe(snapshot,batch,fall,ct);
+                if(result.Outcome==FallIncidentOutcome.Unavailable) return;
+                if(job.FallEpisodes.Count>=256) job.FallEpisodes.Clear();
+                job.FallEpisodes[fall.EpisodeId]=fall.State;
+                if(result is { Outcome: FallIncidentOutcome.Created, IncidentId: { } incidentId })
+                    await SaveFallEvidence(services,ai,writer,job,snapshot.CameraId,fall.EpisodeId,incidentId,ct);
+            }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
+            catch(Exception) { /* Retried with the next FALLEN observation of this episode. */ }
+        }
+    }
+    private static async Task SaveFallEvidence(IServiceProvider services,IAiMonitoringClient ai,FallenPersonIncidents writer,Job job,
+        Guid cameraId,Guid episodeId,Guid incidentId,CancellationToken ct)
+    {
+        try
+        {
+            if(services.GetService<ITaskEvidenceStorage>() is not { } storage
+               || await ai.FallEvidence(cameraId,job.OwnerId,episodeId,ct) is not { } jpeg) return;
+            using var content=new MemoryStream(jpeg,writable:false);
+            var stored=await storage.Save(incidentId,content,"fall-evidence.jpg","image/jpeg",jpeg.Length,ct);
+            await writer.AttachEvidence(incidentId,stored.Token,ct);
+        }
+        catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
+        // The Incident and TT-16 are already committed; missing evidence must not undo the emergency response.
+        catch(Exception) { }
     }
     private static async Task Start(Job job,MonitoringCameraSnapshot snapshot,IAiMonitoringClient ai,CancellationToken ct)
     {
@@ -243,5 +288,8 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
         public readonly Dictionary<Guid,long> Samples=[];
         public readonly Dictionary<Guid,AiZoneMeasurement> Measurements=[];
         public readonly Dictionary<Guid,MonitoringRuleRuntimeView> RuleViews=[];
+        public bool AppliedFallDetection;
+        /// <summary>Fall episode → last state sent to the Incident writer.</summary>
+        public readonly Dictionary<Guid,string> FallEpisodes=[];
     }
 }

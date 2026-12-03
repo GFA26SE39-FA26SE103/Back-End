@@ -213,6 +213,13 @@ builder.Services.AddScoped<ShiftPlanning>();
 builder.Services.AddHostedService<ShiftSwapWorker>();
 builder.Services.AddHostedService<SlaWorker>();
 builder.Services.AddScoped<MonitoringIncidentWriter>();
+builder.Services.AddOptions<FallDetectionOptions>().Bind(builder.Configuration.GetSection("FallDetection"))
+    .Validate(o => o.Valid, "FallDetection needs SustainSeconds 1-60, ClearSeconds 1-300 and MinConfidence 0-1.")
+    .ValidateOnStart();
+builder.Services.AddSingleton(services => new FallDetectionSwitch(services.GetRequiredService<IOptions<FallDetectionOptions>>().Value.Enabled));
+builder.Services.AddScoped<FallDetectionControl>();
+builder.Services.AddScoped<IFallDetectionSchema, EfFallDetectionSchema>();
+builder.Services.AddScoped<FallenPersonIncidents>();
 builder.Services.AddScoped<IncidentSlaPolicyService>();
 builder.Services.AddScoped<StandaloneTaskSlaPolicyService>();
 builder.Services.AddScoped<MonitoringLive>();

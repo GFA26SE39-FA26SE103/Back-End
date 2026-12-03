@@ -15,9 +15,13 @@ public sealed record IncidentTaskView(Guid TaskId, string Title, string Status, 
 /// <summary>L3: Operator Incident board row. Mitigation (BR-21) and closure (BR-22) are separate milestones.</summary>
 public sealed record IncidentListView(Guid IncidentId, string Title, string? Description, string SourceType, string? IncidentTypeCode, string? IncidentTypeName,
     Guid ZoneId, string ZoneName, string Status, string? StatusReason, DateTime CreatedAt, DateTime UpdatedAt, DateTime? ClosedAt, DateTime? MitigatedAt,
-    DateTime? ResolutionDeadlineAt, string? SlaPriorityCode, bool IsOpen, int MandatoryTasks, int VerifiedMandatoryTasks, IncidentTaskView[] Tasks, Guid? StaffReportId = null);
+    DateTime? ResolutionDeadlineAt, string? SlaPriorityCode, bool IsOpen, int MandatoryTasks, int VerifiedMandatoryTasks, IncidentTaskView[] Tasks, Guid? StaffReportId = null)
+{
+    /// <summary>Camera source of an AI-originated (FALLEN_PERSON) Incident; null for StaffReport Incidents.</summary>
+    public IncidentDetectionView? Detection { get; init; }
+}
 
-public sealed class IncidentActions(ISetupStore store, ICurrentUser current, IClock clock)
+public sealed class IncidentActions(ISetupStore store, ICurrentUser current, IClock clock, ITaskEvidenceStorage? evidence = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED", "CANCELLED"];
@@ -58,20 +62,45 @@ public sealed class IncidentActions(ISetupStore store, ICurrentUser current, ICl
         var names = (await store.List<UserAccount>(u => assigneeIds.Contains(u.UserId), ct)).ToDictionary(u => u.UserId, u => u.FullName);
         var taskTypeIds = tasks.Where(t => t.TaskTypeId != null).Select(t => t.TaskTypeId!.Value).Distinct().ToList();
         var taskTypeCodes = (await store.List<TaskType>(t => taskTypeIds.Contains(t.TaskTypeId), ct)).ToDictionary(t => t.TaskTypeId, t => t.Code);
+        // Only AI-originated Incidents have a detection row; never touch that table otherwise (it may not be migrated yet).
+        var aiIds = incidents.Where(i => i.SourceType == FallenPersonIncidents.SourceType).Select(i => i.IncidentId).ToList();
+        var detections = aiIds.Count == 0 ? new Dictionary<Guid, IncidentDetection>() : (await store.List<IncidentDetection>(d => aiIds.Contains(d.IncidentId), ct)).ToDictionary(d => d.IncidentId);
+        var cameraIds = detections.Values.Select(d => d.CameraId).Distinct().ToList();
+        var cameras = cameraIds.Count == 0 ? new Dictionary<Guid, string>() : (await store.List<Camera>(c => cameraIds.Contains(c.CameraId), ct)).ToDictionary(c => c.CameraId, c => c.Name);
         return incidents.Select(i =>
         {
             var own = tasks.Where(t => t.IncidentId == i.IncidentId).OrderByDescending(t => t.IsMandatory).ThenBy(t => t.CreatedAt)
                 .Select(t => new IncidentTaskView(t.TaskId, t.Title, t.Status, t.IsMandatory, t.VerificationMode,
                     t.CurrentAssigneeUserId is { } id ? names.GetValueOrDefault(id) : null, t.VerifiedAt,
                     t.TaskTypeId is { } typeId ? taskTypeCodes.GetValueOrDefault(typeId) : null,
-                    // BR-21 / K5: TT-12 is the designated mitigation Task (IncidentMitigation).
-                    t.TaskTypeId is { } mitigationTypeId && taskTypeCodes.GetValueOrDefault(mitigationTypeId) == IncidentMitigation.MitigationTaskTypeCode)).ToArray();
+                    // BR-21 / K5: TT-12 and TT-16 are the designated mitigation Tasks (IncidentMitigation).
+                    t.TaskTypeId is { } mitigationTypeId && IncidentMitigation.IsMitigation(taskTypeCodes.GetValueOrDefault(mitigationTypeId)))).ToArray();
             var type = types.GetValueOrDefault(i.IncidentTypeId);
             return new IncidentListView(i.IncidentId, i.Title, i.Description, i.SourceType, type?.Code, type?.Name, i.ZoneId, zones.GetValueOrDefault(i.ZoneId) ?? "",
                 i.Status, i.StatusReason, i.CreatedAt, i.UpdatedAt, i.ClosedAt, i.MitigatedAt, i.ResolutionDeadlineAt,
                 IncidentSlaPolicyService.ReadSnapshot(i.SlaSnapshotJson)?.PriorityCode, i.ClosedAt is null && !EndedStatuses.Contains(i.Status),
-                own.Count(t => t.IsMandatory), own.Count(t => t.IsMandatory && t.Status == WorkTaskStatus.Verified), own, i.StaffReportId);
+                own.Count(t => t.IsMandatory), own.Count(t => t.IsMandatory && t.Status == WorkTaskStatus.Verified), own, i.StaffReportId)
+            {
+                Detection = detections.GetValueOrDefault(i.IncidentId) is { } d
+                    ? new IncidentDetectionView(d.CameraId, cameras.GetValueOrDefault(d.CameraId) ?? "", d.DetectedAt, d.LastObservedAt, d.EndedAt,
+                        d.Confidence, d.DetectionMethod, d.EvidenceUrl is not null)
+                    : null
+            };
         }).ToArray();
+    }
+
+    /// <summary>Evidence frame captured by the Fallen Person AI when the episode opened (BR-51).</summary>
+    public async Task<EvidenceFile> Evidence(Guid incidentId, CancellationToken ct)
+    {
+        ReadAccess();
+        var incident = UseCase.Found(await store.Find<Incident>(incidentId, ct));
+        if (incident.SourceType != FallenPersonIncidents.SourceType || evidence is null)
+            throw new ApplicationException("NOT_FOUND", "The Incident has no detection evidence.", 404);
+        var detection = await store.Find<IncidentDetection>(incidentId, ct);
+        if (detection?.EvidenceUrl is not { } token)
+            throw new ApplicationException("NOT_FOUND", "The Incident has no detection evidence.", 404);
+        return await evidence.Open(incidentId, token, ct)
+            ?? throw new ApplicationException("NOT_FOUND", "The Incident has no detection evidence.", 404);
     }
 
     private void ReadAccess()

@@ -293,9 +293,10 @@ public sealed class TaskEvidenceTests
 
     [Theory]
     [InlineData("TT-12", true)]
+    [InlineData("TT-16", true)]
     [InlineData("TT-13", false)]
     [InlineData("TT-06", false)]
-    public async Task OnlyManualVerificationOfTt12RecordsIncidentMitigation(string code, bool mitigates)
+    public async Task OnlyManualVerificationOfTt12OrTt16RecordsIncidentMitigation(string code, bool mitigates)
     {
         var w = new World(); var staff = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
         var task = await w.InProgress(staff, incidentRequiresBefore: false);

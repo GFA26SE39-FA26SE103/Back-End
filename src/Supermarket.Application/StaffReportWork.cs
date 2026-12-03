@@ -88,7 +88,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
     {
         UseCase.Staff(current);
         return (await store.List<IncidentType>(x => x.Status == "ACTIVE", ct))
-            .Where(x => MonitoringPolicy.OperationalEventCode(x.Code) is null)
+            .Where(x => MonitoringPolicy.OperationalEventCode(x.Code) is null && x.Code != FallenPersonIncidents.IncidentTypeCode)
             .OrderBy(x => x.Name).Select(x => new StaffReportIncidentTypeView(x.IncidentTypeId, x.Code, x.Name, x.Description)
                 { AllowedTaskTypeCodes = IncidentTaskTypeCodes.GetValueOrDefault(x.Code) ?? [] }).ToArray();
     }
@@ -364,7 +364,8 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         if (matches.Count == 0) throw new ApplicationException("INCIDENT_TYPE_UNKNOWN", "Unknown Incident type.", 422);
         if (matches.Count != 1) throw new ApplicationException("INCIDENT_TYPE_AMBIGUOUS", "Incident type catalog is ambiguous.", 503);
         if (matches[0].Status != "ACTIVE") throw new ApplicationException("INCIDENT_TYPE_INACTIVE", "The Incident type is inactive.", 422);
-        if (MonitoringPolicy.OperationalEventCode(matches[0].Code) is not null)
+        // FALLEN_PERSON is the AI-only Incident type (BR-50); Staff report a fallen person as SAFETY_HAZARD with TT-16.
+        if (MonitoringPolicy.OperationalEventCode(matches[0].Code) is not null || matches[0].Code == FallenPersonIncidents.IncidentTypeCode)
             throw new ApplicationException("INCIDENT_TYPE_NOT_STAFF_REPORTED", "Choose a Staff-reported Incident type.", 422);
         return matches[0];
     }

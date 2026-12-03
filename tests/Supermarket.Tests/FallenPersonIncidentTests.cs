@@ -1,0 +1,215 @@
+using Supermarket.Application;
+using Supermarket.Domain;
+using Xunit;
+
+namespace Supermarket.Tests;
+
+/// <summary>BR-19, BR-49–BR-53: the approved Fallen Person AI creates a FALLEN_PERSON Incident and dispatches TT-16 directly.</summary>
+public sealed class FallenPersonIncidentTests
+{
+    private static readonly DateTime Now = new(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime ConfigVersion = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task AFallEpisodeCreatesOneAiIncidentAndDispatchesTt16WithoutAStaffReport()
+    {
+        var w = new World();
+        var result = await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+
+        Assert.Equal(FallIncidentOutcome.Created, result.Outcome);
+        var incident = Assert.Single(w.Store.Values.OfType<Incident>());
+        Assert.Equal((result.IncidentId!.Value, "AI_DETECTION", "DETECTED"), (incident.IncidentId, incident.SourceType, incident.Status));
+        Assert.Null(incident.StaffReportId); Assert.Null(incident.ReportedByUserId);
+        Assert.Empty(w.Store.Values.OfType<StaffReport>()); Assert.Empty(w.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal(w.FallenTypeId, incident.IncidentTypeId);
+        Assert.NotNull(incident.SlaSnapshotJson);
+
+        var detection = Assert.Single(w.Store.Values.OfType<IncidentDetection>());
+        Assert.Equal((incident.IncidentId, w.CameraId, w.ZoneId, w.SessionId, w.EpisodeId), (detection.IncidentId, detection.CameraId, detection.ZoneId, detection.AiSessionId, detection.EpisodeId));
+        Assert.Equal(("POSE", 0.8765m, "FALLEN_PERSON_POSE_V1"), (detection.DetectionMethod, detection.Confidence, detection.DetectorCode));
+        Assert.Equal(Now.AddSeconds(-5), detection.DetectedAt); // started 5 s of source time before the batch
+        Assert.Null(detection.EndedAt);
+
+        var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
+        Assert.Equal((incident.IncidentId, w.Tt16Id, TaskOrigin.Incident, "CRITICAL"), (task.IncidentId, task.TaskTypeId, task.OriginType, task.Priority));
+        Assert.True(task.IsMandatory);
+        Assert.Equal(TaskVerificationMode.Manual, task.VerificationMode);
+        Assert.NotNull(task.SlaSnapshotJson);
+
+        var notice = Assert.Single(w.Store.Values.OfType<Notification>(), n => n.NotificationType == FallenPersonIncidents.DetectedNotice);
+        Assert.Equal((task.TaskId, incident.IncidentId, (Guid?)w.CameraId), (notice.TaskId!.Value, notice.IncidentId!.Value, notice.CameraId));
+        Assert.Contains(w.Store.Values.OfType<NotificationRecipient>(), r => r.NotificationId == notice.NotificationId && r.UserId == w.OperatorId);
+        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "CREATE_AI_INCIDENT" && a.EntityId == incident.IncidentId);
+    }
+
+    [Fact]
+    public async Task RepeatedFramesOfTheEpisodeAreIdempotentAndItsEndNeverClosesTheIncident()
+    {
+        var w = new World(); var writer = w.Writer();
+        var created = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+        var again = await writer.Observe(w.Camera, w.Batch(9, Now.AddSeconds(2)), w.Fall("FALLEN"), default);
+        var ended = await writer.Observe(w.Camera, w.Batch(30, Now.AddSeconds(20)), w.Fall("CLEARED"), default);
+
+        Assert.Equal((FallIncidentOutcome.Existing, created.IncidentId), (again.Outcome, again.IncidentId));
+        Assert.Equal((FallIncidentOutcome.Ended, created.IncidentId), (ended.Outcome, ended.IncidentId));
+        Assert.Single(w.Store.Values.OfType<Incident>()); Assert.Single(w.Store.Values.OfType<WorkTask>());
+        var detection = Assert.Single(w.Store.Values.OfType<IncidentDetection>());
+        Assert.Equal((Now.AddSeconds(20), (DateTime?)Now.AddSeconds(20)), (detection.LastObservedAt, detection.EndedAt));
+        var incident = Assert.Single(w.Store.Values.OfType<Incident>());
+        Assert.Equal(("DETECTED", (DateTime?)null), (incident.Status, incident.ClosedAt));
+    }
+
+    [Fact]
+    public async Task AnOpenFallIncidentInTheSameCameraAndZoneBlocksAnotherUntilItEnds()
+    {
+        var w = new World(); var writer = w.Writer();
+        var first = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+        var other = await writer.Observe(w.Camera, w.Batch(4), w.Fall("FALLEN", Guid.NewGuid()), default);
+        Assert.Equal((FallIncidentOutcome.Duplicate, first.IncidentId), (other.Outcome, other.IncidentId));
+        Assert.Single(w.Store.Values.OfType<Incident>());
+
+        w.Store.Values.OfType<Incident>().Single().Status = "CLOSED";
+        w.Store.Values.OfType<Incident>().Single().ClosedAt = Now.AddMinutes(5);
+        var later = await writer.Observe(w.Camera, w.Batch(5), w.Fall("FALLEN", Guid.NewGuid()), default);
+        Assert.Equal(FallIncidentOutcome.Created, later.Outcome);
+        Assert.Equal(2, w.Store.Values.OfType<Incident>().Count());
+        Assert.Equal(2, w.Store.Values.OfType<WorkTask>().Count());
+    }
+
+    [Fact]
+    public async Task NothingIsCreatedWithoutSchemaForAnInactiveTypeAStaleZoneOrAnAlreadyEndedEpisode()
+    {
+        var w = new World();
+        Assert.Equal(FallIncidentOutcome.Unavailable, (await w.Writer(schemaReady: false).Observe(w.Camera, w.Batch(1), w.Fall("FALLEN"), default)).Outcome);
+        var stale = w.Fall("FALLEN") with { ConfigVersion = ConfigVersion.AddDays(-1) };
+        Assert.Equal("CONFIGURATION_CHANGED", (await w.Writer().Observe(w.Camera, w.Batch(1), stale, default)).Reason);
+        Assert.Equal("EPISODE_ALREADY_ENDED", (await w.Writer().Observe(w.Camera, w.Batch(1), w.Fall("CLEARED"), default)).Reason);
+        w.Store.Values.OfType<IncidentType>().Single(t => t.Code == "FALLEN_PERSON").Status = "INACTIVE";
+        Assert.Equal("INCIDENT_TYPE_INACTIVE", (await w.Writer().Observe(w.Camera, w.Batch(1), w.Fall("FALLEN"), default)).Reason);
+        Assert.Empty(w.Store.Values.OfType<Incident>()); Assert.Empty(w.Store.Values.OfType<WorkTask>());
+    }
+
+    [Fact]
+    public async Task AMissingSlaPolicyKeepsTheIncidentAndRaisesAConfigurationExceptionWithoutFallback()
+    {
+        var w = new World();
+        w.Store.Values.RemoveAll(v => v is SlaPolicy);
+        var result = await w.Writer().Observe(w.Camera, w.Batch(1), w.Fall("FALLEN"), default);
+
+        Assert.Equal((FallIncidentOutcome.Created, "INCIDENT_SLA_POLICY_MISSING"), (result.Outcome, result.Reason));
+        Assert.Equal("INCIDENT_SLA_POLICY_MISSING", Assert.Single(w.Store.Values.OfType<Incident>()).StatusReason);
+        Assert.Empty(w.Store.Values.OfType<WorkTask>());
+        Assert.Single(w.Store.Values.OfType<Notification>(), n => n.NotificationType == "INCIDENT_POLICY_EXCEPTION");
+    }
+
+    [Fact]
+    public async Task EvidenceIsAttachedOnceAndTheBoardShowsTheCameraSource()
+    {
+        var w = new World(); var writer = w.Writer();
+        var created = await writer.Observe(w.Camera, w.Batch(1), w.Fall("FALLEN"), default);
+        await writer.AttachEvidence(created.IncidentId!.Value, "local:evidence-1", default);
+        await writer.AttachEvidence(created.IncidentId!.Value, "local:evidence-2", default);
+        Assert.Equal("local:evidence-1", Assert.Single(w.Store.Values.OfType<IncidentDetection>()).EvidenceUrl);
+
+        var board = new IncidentActions(w.Store, new MonitoringSetupTests.User("OPERATOR"), w.Clock, new Evidence());
+        var row = Assert.Single(await board.List(null, default));
+        Assert.Equal(("AI_DETECTION", "FALLEN_PERSON"), (row.SourceType, row.IncidentTypeCode));
+        Assert.NotNull(row.Detection);
+        Assert.Equal((w.CameraId, "Aisle Cam", true), (row.Detection!.CameraId, row.Detection.CameraName, row.Detection.HasEvidence));
+        Assert.True(Assert.Single(row.Tasks).IsMitigation);
+        Assert.Equal("image/jpeg", (await board.Evidence(created.IncidentId!.Value, default)).ContentType);
+    }
+
+    [Fact]
+    public async Task StaffCannotChooseTheAiOnlyIncidentType()
+    {
+        var w = new World();
+        var notifier = new TaskNotifier(w.Store, w.Clock);
+        var dispatch = new TaskDispatch(w.Store, new StaffRoster(w.Store, new StoreCalendar(StoreCalendar.Zone(null))), notifier,
+            new TaskVerification(w.Store, w.Clock, notifier), w.Clock, new Schema(true));
+        var staff = new StaffReportWork(w.Store, new MonitoringSetupTests.User("STAFF"), w.Clock, new Media(), new IncidentSlaPolicyService(w.Store, w.Clock),
+            new StandaloneTaskSlaPolicyService(w.Store, w.Clock), notifier, dispatch);
+        Assert.DoesNotContain(await staff.IncidentTypes(default), t => t.Code == "FALLEN_PERSON");
+        var error = await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => staff.Duplicates(w.ZoneId, "FALLEN_PERSON", default));
+        Assert.Equal("INCIDENT_TYPE_NOT_STAFF_REPORTED", error.Code);
+    }
+
+    [Fact]
+    public async Task OnlyAnOperatorTurnsTheSwitchAndEachChangeIsAudited()
+    {
+        var w = new World(); var fallSwitch = new FallDetectionSwitch();
+        var control = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("OPERATOR"), w.Clock);
+        Assert.False(control.Get().Enabled);
+        Assert.True((await control.Set(new(true), default)).Enabled);
+        Assert.True(fallSwitch.Enabled);
+        await control.Set(new(true), default); // unchanged: no second audit row
+        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "SET_FALL_DETECTION");
+        var admin = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
+        Assert.True(admin.Get().Enabled);
+        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => admin.Set(new(false), default))).Code);
+        Assert.Equal("FORBIDDEN", Assert.Throws<Supermarket.Application.ApplicationException>(() =>
+            new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("STAFF"), w.Clock).Get()).Code);
+        Assert.True(fallSwitch.Enabled);
+    }
+
+    private sealed class World
+    {
+        public readonly MonitoringSetupTests.MemoryStore Store = new();
+        public readonly StaffTaskTests.Clock Clock = new() { UtcNow = Now };
+        public readonly Guid CameraId = Guid.NewGuid(), ZoneId = Guid.NewGuid(), ConfigId = Guid.NewGuid(), SessionId = Guid.NewGuid(),
+            EpisodeId = Guid.NewGuid(), FallenTypeId = Guid.NewGuid(), Tt16Id = Guid.NewGuid(), OperatorId = Guid.NewGuid();
+        public readonly MonitoringCameraSnapshot Camera;
+
+        public World()
+        {
+            var operatorRole = Guid.NewGuid();
+            Store.Values.Add(new Role { RoleId = operatorRole, Name = "OPERATOR" });
+            Store.Values.Add(new UserAccount { UserId = OperatorId, RoleId = operatorRole, Status = "ACTIVE" });
+            Store.Values.Add(new Camera { CameraId = CameraId, Name = "Aisle Cam" });
+            Store.Values.Add(new Zone { ZoneId = ZoneId, Name = "Beverage Aisle", Status = "ACTIVE" });
+            Store.Values.Add(new IncidentType { IncidentTypeId = FallenTypeId, Code = "FALLEN_PERSON", Name = "Fallen Person", Status = "ACTIVE" });
+            Store.Values.Add(new TaskType { TaskTypeId = Tt16Id, Code = "TT-16", Name = "Respond to Fallen Person", SourceCategory = "Safety Hazards",
+                RequiredSpecialtyId = Guid.NewGuid() });
+            Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "INCIDENT", IncidentTypeId = FallenTypeId, IsEnabled = true, Version = 1,
+                PriorityCode = "CRITICAL", ResponseTargetSec = 60, ResolutionTargetSec = 900, OfferTimeoutSec = 20, WarningPercent = 80 });
+            Camera = new MonitoringCameraSnapshot(CameraId, new CameraConnection(), "fingerprint",
+                [new MonitoringZoneSnapshot(ZoneId, "Beverage Aisle", ConfigId, ConfigVersion, [], 0.5m, [])]);
+        }
+
+        public FallenPersonIncidents Writer(bool schemaReady = true)
+        {
+            var notifier = new TaskNotifier(Store, Clock);
+            var dispatch = new TaskDispatch(Store, new StaffRoster(Store, new StoreCalendar(StoreCalendar.Zone(null))), notifier,
+                new TaskVerification(Store, Clock, notifier), Clock, new Schema(true));
+            return new FallenPersonIncidents(Store, Clock, new IncidentSlaPolicyService(Store, Clock), dispatch, notifier, new Schema(schemaReady));
+        }
+
+        public AiMeasurementBatch Batch(long sequence, DateTime? capturedAt = null)
+            => new(1, SessionId, Guid.NewGuid(), sequence, capturedAt ?? Now, 15_000, "fingerprint", []);
+
+        public AiFallObservation Fall(string state, Guid? episode = null)
+            => new(ZoneId, ConfigId, ConfigVersion, episode ?? EpisodeId, 7, state, 10_000, 0.87654, "POSE", [0.4, 0.6, 0.7, 0.75]);
+    }
+
+    private sealed class Schema(bool ready) : ITaskSchema, IFallDetectionSchema
+    {
+        public Task<bool> Ready(CancellationToken ct) => Task.FromResult(ready);
+    }
+
+    private sealed class Evidence : ITaskEvidenceStorage
+    {
+        public Task<StoredEvidence> Save(Guid id, Stream content, string name, string type, long length, CancellationToken ct)
+            => Task.FromResult(new StoredEvidence("local:evidence", type));
+        public Task<EvidenceFile?> Open(Guid id, string token, CancellationToken ct)
+            => Task.FromResult<EvidenceFile?>(new EvidenceFile(Stream.Null, "image/jpeg"));
+        public Task Delete(Guid id, string token, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class Media : IStaffReportMediaStorage
+    {
+        public Task<StoredEvidence> Save(Guid id, Stream content, string name, string type, long length, CancellationToken ct)
+            => Task.FromResult(new StoredEvidence("cld1:test", type));
+        public Task<EvidenceFile?> Open(Guid id, string key, CancellationToken ct) => Task.FromResult<EvidenceFile?>(null);
+        public Task Delete(Guid id, string key, CancellationToken ct) => Task.CompletedTask;
+    }
+}

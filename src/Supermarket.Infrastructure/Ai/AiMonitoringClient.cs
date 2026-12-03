@@ -5,8 +5,10 @@ using Supermarket.Application;
 using AppError=Supermarket.Application.ApplicationException;
 namespace Supermarket.Infrastructure.Ai;
 
-public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions> configured,ICredentialProtector secrets):IAiMonitoringClient
+public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions> configured,ICredentialProtector secrets,
+    IOptions<FallDetectionOptions>? fallOptions=null,FallDetectionSwitch? fallSwitch=null):IAiMonitoringClient
 {
+    private const int MaxFallEvidenceBytes=4*1024*1024;
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) { PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower };
     private static readonly HashSet<string> Codes=["AI_SESSION_CAPACITY","AI_SESSION_OWNER_MISMATCH","AI_SESSION_MONITORING_OWNED","AI_SERVICE_UNAUTHORIZED","AI_REQUEST_INVALID","AI_PREVIEW_NOT_RUNNING","AI_PREVIEW_FAILED","AI_SOURCE_TIME_INVALID","AI_RECORDED_VIDEO_INVALID","AI_RECORDED_VIDEO_DOWNLOAD_FAILED","CAMERA_STREAM_UNAVAILABLE"];
     private readonly AiPreviewOptions options=configured.Value;
@@ -30,6 +32,9 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
                 return item;
             }).ToArray()
         };
+        // Sent only while the switch is on: the AI then loads the pose model; an AI without fall detection rejects the field.
+        if(fallSwitch is { Enabled: true } && (fallOptions?.Value??new()) is var falls)
+            body["fall_detection"]=new { sustain_seconds=falls.SustainSeconds,clear_seconds=falls.ClearSeconds,min_confidence=falls.MinConfidence };
         // Do not add new fields to legacy v1 requests: the existing AI contract is strict.
         if(checkouts.Length>0) body["checkout_mappings"]=checkouts.Select(m=>new { mapping_id=m.MappingId,counter_id=m.CounterId,
             zone_id=m.ZoneId,config_id=m.ConfigId,config_version=m.ConfigVersion,mapping_version=m.MappingVersion,
@@ -60,9 +65,30 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
                     || m.ConfigVersion.Kind!=DateTimeKind.Utc || m.MappingVersion.Kind!=DateTimeKind.Utc || m.QueueCount is <0
                     || m.LanePeopleCount is <0 || m.QueueCount > m.LanePeopleCount
                     || m.MaxWaitSeconds is < 0 || m.MaxWaitSeconds is { } seconds && !double.IsFinite(seconds))) throw Invalid();
+            var observed=batch.Falls??[];
+            if(observed.Length>64 || observed.Any(f=>f is null || f.ZoneId==Guid.Empty || f.ConfigId==Guid.Empty || f.EpisodeId==Guid.Empty
+                || f.ConfigVersion.Kind!=DateTimeKind.Utc || f.TrackId<1 || f.State is not ("FALLEN" or "CLEARED") || f.Method is not ("POSE" or "BOX")
+                || f.StartedElapsedMs<0 || !double.IsFinite(f.Confidence) || f.Confidence is <0 or >1
+                || f.Bbox is not { Length: 4 } || f.Bbox.Any(v=>!double.IsFinite(v) || v is <0 or >1))) throw Invalid();
             previous=batch.Sequence;
         }
         return page with { ErrorCode=page.ErrorCode is null?null:Codes.Contains(page.ErrorCode)?page.ErrorCode:"AI_MEASUREMENT_INVALID" };
+    }
+    public async Task<byte[]?> FallEvidence(Guid cameraId,Guid ownerId,Guid episodeId,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,$"/monitoring/sessions/{cameraId}/falls/{episodeId}/evidence");
+        request.Headers.TryAddWithoutValidation("X-AI-Monitoring-Owner",ownerId.ToString());
+        if(!string.IsNullOrEmpty(options.InternalServiceKey)) request.Headers.TryAddWithoutValidation("X-AI-Service-Key",options.InternalServiceKey);
+        try
+        {
+            using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+            if(!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType!="image/jpeg"
+               || response.Content.Headers.ContentLength is > MaxFallEvidenceBytes) return null;
+            var bytes=await response.Content.ReadAsByteArrayAsync(ct);
+            return bytes.Length is > 3 and <= MaxFallEvidenceBytes && bytes[0]==0xFF && bytes[1]==0xD8 ? bytes : null;
+        }
+        catch(HttpRequestException) { return null; }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested) { return null; }
     }
     public async Task Stop(Guid cameraId,Guid ownerId,CancellationToken ct)
         => _=await Send<AiPreviewStatusView>(HttpMethod.Delete,$"/monitoring/sessions/{cameraId}",null,ownerId,ct);

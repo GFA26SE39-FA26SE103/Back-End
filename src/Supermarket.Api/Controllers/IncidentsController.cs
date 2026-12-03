@@ -14,6 +14,15 @@ public sealed class IncidentsController(IncidentActions incidents) : ControllerB
     [HttpGet("{incidentId:guid}"), Authorize(Roles = AccessRoles.Operator + "," + AccessRoles.Manager)]
     public Task<IncidentListView> Get(Guid incidentId, CancellationToken ct) => incidents.Get(incidentId, ct);
 
+    /// <summary>Frame captured by the Fallen Person AI for an AI-originated Incident.</summary>
+    [HttpGet("{incidentId:guid}/evidence"), Authorize(Roles = AccessRoles.Operator + "," + AccessRoles.Manager)]
+    public async Task<IActionResult> Evidence(Guid incidentId, CancellationToken ct)
+    {
+        var file = await incidents.Evidence(incidentId, ct);
+        Response.Headers.CacheControl = "private, no-store";
+        return File(file.Content, file.ContentType);
+    }
+
     [HttpPost("{incidentId:guid}/dismiss"), Authorize(Roles = AccessRoles.Operator)]
     public Task<IncidentActionView> Dismiss(Guid incidentId, IncidentDismissRequest request, CancellationToken ct)
         => incidents.Dismiss(incidentId, request, ct);

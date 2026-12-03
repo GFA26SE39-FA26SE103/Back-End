@@ -11,7 +11,10 @@ public sealed record MonitoringCameraSnapshot(Guid CameraId,CameraConnection Con
     CheckoutMappingSnapshot[]? CheckoutMappings=null);
 public sealed record AiZoneMeasurement(Guid ZoneId,Guid ConfigId,DateTime ConfigVersion,int PeopleCount,int QueueCount);
 public sealed record AiMeasurementBatch(int ProtocolVersion,Guid SessionId,Guid ContinuityId,long Sequence,DateTime CapturedAt,
-    long SourceElapsedMs,string ConfigurationFingerprint,AiZoneMeasurement[] Zones,AiCheckoutObservation[]? Checkouts=null);
+    long SourceElapsedMs,string ConfigurationFingerprint,AiZoneMeasurement[] Zones,AiCheckoutObservation[]? Checkouts=null,AiFallObservation[]? Falls=null);
+/// <summary>One fall episode from the approved Fallen Person AI: FALLEN while it lasts, CLEARED once it ends.</summary>
+public sealed record AiFallObservation(Guid ZoneId,Guid ConfigId,DateTime ConfigVersion,Guid EpisodeId,int TrackId,string State,
+    long StartedElapsedMs,double Confidence,string Method,double[] Bbox);
 public sealed record AiMeasurementPage(int ProtocolVersion,Guid SessionId,long OldestSequence,long NewestSequence,bool Gap,
     AiMeasurementBatch[] Batches,string State,string? ErrorCode);
 public sealed record IncidentObservationCommand(MonitoringCameraSnapshot Snapshot,MonitoringZoneSnapshot Zone,MonitoringRuleSnapshot Rule,
