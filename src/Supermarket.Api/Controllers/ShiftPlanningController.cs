@@ -18,6 +18,12 @@ public sealed class WorkShiftsController(ShiftPlanning planning) : ControllerBas
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict, "application/problem+json")]
     public Task<WorkShiftView[]> CopyWeek(CopyWorkShiftWeekRequest request, CancellationToken ct) => planning.CopyWorkShiftWeek(request, ct);
 
+    [HttpPost("period/preview"), Authorize(Roles = AccessRoles.Manager)]
+    public Task<WorkShiftPeriodPreview> PreviewPeriod(WorkShiftPeriodRequest request, CancellationToken ct) => planning.PreviewWorkShiftPeriod(request, ct);
+
+    [HttpPost("period/apply"), Authorize(Roles = AccessRoles.Manager)]
+    public Task<WorkShiftPeriodResult> ApplyPeriod(ApplyWorkShiftPeriodRequest request, CancellationToken ct) => planning.ApplyWorkShiftPeriod(request, ct);
+
     [HttpPatch("{id:guid}"), Authorize(Roles = AccessRoles.Manager)]
     [ProducesResponseType<WorkShiftView>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict, "application/problem+json")]
@@ -28,6 +34,12 @@ public sealed class WorkShiftsController(ShiftPlanning planning) : ControllerBas
 [ApiController, Authorize, Route("api/schedule")]
 public sealed class ScheduleController(ShiftPlanning planning) : ControllerBase
 {
+    [HttpPost("suggestions"), Authorize(Roles = AccessRoles.Manager)]
+    public Task<AssignmentSuggestions> Suggest(SuggestAssignmentsRequest request, CancellationToken ct) => planning.SuggestAssignments(request, ct);
+    [HttpPost("suggestions/apply"), Authorize(Roles = AccessRoles.Manager)]
+    public Task<ApplyAssignmentSuggestionsResult> ApplySuggestions(ApplyAssignmentSuggestionsRequest request, CancellationToken ct)
+        => planning.ApplyAssignmentSuggestions(request, ct);
+
     /// <summary>Defaults to the current local Monday–Sunday week; at most 31 days.</summary>
     [HttpGet, Authorize(Roles = AccessRoles.Viewer)] public Task<ScheduleView> Get([FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken ct) => planning.Schedule(from, to, ct);
     [HttpGet("staff-options"), Authorize(Roles = AccessRoles.Manager)]

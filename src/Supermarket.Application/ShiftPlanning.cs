@@ -7,7 +7,7 @@ namespace Supermarket.Application;
 /// publishing a date range (blocked while any active Zone has fewer than one Staff member), edits and cancellation before a shift starts,
 /// and Staff leave (StaffUnavailability). Staff only see SCHEDULED (published) assignments.
 /// </summary>
-public sealed class ShiftPlanning(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, SwapPlanner planner, TaskNotifier notifier, IShiftSwapSchema schema)
+public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, SwapPlanner planner, TaskNotifier notifier, IShiftSwapSchema schema)
 {
     public const string Published = "SHIFT_PUBLISHED", Changed = "SHIFT_CHANGED", Removed = "SHIFT_CANCELLED";
     private const string DuplicateWorkShiftTime = "DUPLICATE_WORK_SHIFT_TIME";

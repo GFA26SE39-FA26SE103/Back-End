@@ -411,6 +411,162 @@ public sealed class ShiftPlanningTests
         Assert.Equal(4, (await plan.CreateWorkShift(new(Monday, "Replacement", new(6, 0), new(10, 0)), default)).Hours);
     }
 
+    [Fact]
+    public async Task PeriodPreviewSkipsExistingWeeksAndCreatesOnlyShiftDefinitions()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        var occupied = new DateOnly(2026, 11, 9);
+        await plan.CreateWorkShift(new(occupied, "Existing", new(10, 0), new(14, 0)), default);
+        var before = w.Store.Values.Count;
+        var request = new WorkShiftPeriodRequest(Monday, "MONTH", 2026, 11);
+        var preview = await plan.PreviewWorkShiftPeriod(request, default);
+        Assert.Equal(before, w.Store.Values.Count);
+        Assert.Equal(new DateOnly(2026, 10, 26), preview.Weeks.First().WeekStart);
+        Assert.Equal(new DateOnly(2026, 11, 30), preview.Weeks.Last().WeekStart);
+        Assert.Equal("SKIP", Assert.Single(preview.Weeks, x => x.WeekStart == occupied).Action);
+        var result = await plan.ApplyWorkShiftPeriod(new(request, preview.Fingerprint), default);
+        Assert.Equal((5, 10, 1), (result.CreatedWeeks, result.CreatedShifts, result.SkippedWeeks));
+        Assert.Single(await plan.WorkShifts(occupied, default));
+        Assert.Empty(w.Store.Values.OfType<ShiftAssignment>());
+        Assert.Empty(w.Store.Values.OfType<Notification>());
+    }
+
+    [Fact]
+    public async Task QuarterPreviewIncludesFullBoundaryWeeksAndRejectsStaleApply()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        var request = new WorkShiftPeriodRequest(Monday, "QUARTER", 2027, 1);
+        var preview = await plan.PreviewWorkShiftPeriod(request, default);
+        Assert.Equal(new DateOnly(2026, 12, 28), preview.Weeks.First().WeekStart);
+        Assert.Equal(new DateOnly(2027, 3, 29), preview.Weeks.Last().WeekStart);
+        Assert.Equal(14, preview.Weeks.Length);
+        await plan.CreateWorkShift(new(preview.Weeks[0].WeekStart, "Concurrent", new(10, 0), new(14, 0)), default);
+        var before = w.Store.Values.OfType<Shift>().Count();
+        Assert.Equal("PLANNING_PREVIEW_CHANGED", (await Assert.ThrowsAsync<AppError>(() =>
+            plan.ApplyWorkShiftPeriod(new(request, preview.Fingerprint), default))).Code);
+        Assert.Equal(before, w.Store.Values.OfType<Shift>().Count());
+    }
+
+    [Theory]
+    [InlineData("QUARTER", 5)]
+    [InlineData("MONTH", 0)]
+    [InlineData("YEAR", 1)]
+    public async Task PeriodPlanningRejectsInvalidPeriods(string kind, int period)
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        Assert.Equal("INVALID_PERIOD", (await Assert.ThrowsAsync<DomainException>(() =>
+            plan.PreviewWorkShiftPeriod(new(Monday, kind, 2027, period), default))).Code);
+    }
+
+    [Fact]
+    public async Task PeriodPlanningSkipsPastWeeksAndRejectsOverlappingSource()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        var preview = await plan.PreviewWorkShiftPeriod(new(Monday, "MONTH", 2026, 10), default);
+        Assert.All(preview.Weeks.Where(x => x.WeekStart < Monday), x => Assert.Equal("Week has ended", x.Reason));
+        w.Store.Values.Add(w.Mid);
+        Assert.Equal("OVERLAPPING_WORK_SHIFT_TIME", (await Assert.ThrowsAsync<AppError>(() =>
+            plan.PreviewWorkShiftPeriod(new(Monday, "MONTH", 2027, 1), default))).Code);
+    }
+
+    [Fact]
+    public async Task SuggestionsPreserveExistingRowsAndApplyOnlyValidatedDrafts()
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager);
+        w.Checkout.ZoneType = "CHECKOUT"; w.Produce.Status = "ACTIVE";
+        var cashier = w.Staff("Z Cashier"); var otherCashier = w.Staff("Y Cashier");
+        var general = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-02", Name = "Floor Staff" };
+        w.Store.Values.Add(general);
+        foreach (var name in new[] { "A Floor", "B Floor", "C Floor" })
+        {
+            var id = w.Staff(name);
+            w.Store.Values.OfType<UserAccount>().Single(u => u.UserId == id).SpecialtyId = general.SpecialtyId;
+        }
+        var manual = await plan.Assign(new(otherCashier, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        w.Store.Values.OfType<ShiftAssignment>().Single(a => a.ShiftAssignmentId == manual.ShiftAssignmentId).Status = ShiftAssignmentStatus.Scheduled;
+        var before = w.Store.Values.Count;
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.Equal(before, w.Store.Values.Count);
+        Assert.Empty(preview.Gaps);
+        Assert.DoesNotContain(preview.Assignments, a => a.ShiftId == manual.ShiftId && a.WorkDate == Wed && a.ZoneId == w.Checkout.ZoneId);
+        Assert.All(preview.Assignments.Where(a => a.UserId == cashier || a.UserId == otherCashier), a => Assert.Equal(w.Checkout.ZoneId, a.ZoneId));
+        Assert.Equal(cashier, preview.Assignments.First(a => a.ZoneId == w.Checkout.ZoneId).UserId);
+        var applied = await plan.ApplyAssignmentSuggestions(new(Monday, preview.Fingerprint), default);
+        Assert.Equal(preview.Assignments.Length, applied.Created);
+        var schedule = await plan.Schedule(Monday, Monday.AddDays(6), default);
+        Assert.Equal(otherCashier, schedule.Assignments.Single(a => a.ShiftAssignmentId == manual.ShiftAssignmentId).UserId);
+        Assert.Equal("SCHEDULED", schedule.Assignments.Single(a => a.ShiftAssignmentId == manual.ShiftAssignmentId).Status);
+        Assert.All(schedule.Assignments.Where(a => a.ShiftAssignmentId != manual.ShiftAssignmentId), a => Assert.Equal("DRAFT", a.Status));
+        Assert.All(schedule.Assignments.GroupBy(a => (a.UserId, a.WorkDate)), group => Assert.True(group.Sum(a => (a.EndsAt - a.StartsAt).TotalHours) <= 8));
+        Assert.All(schedule.Assignments.GroupBy(a => a.UserId), group => Assert.True(group.Sum(a => (a.EndsAt - a.StartsAt).TotalHours) <= 48));
+        Assert.Empty(w.Store.Values.OfType<Notification>());
+        Assert.Empty(await w.StaffTasks(cashier).Shifts(Monday, Monday.AddDays(6), default));
+        Assert.Equal("PLANNING_PREVIEW_CHANGED", (await Assert.ThrowsAsync<AppError>(() =>
+            plan.ApplyAssignmentSuggestions(new(Monday, preview.Fingerprint), default))).Code);
+    }
+
+    [Fact]
+    public async Task SuggestionsAllowOtherSpecialtiesInCheckoutButKeepCashiersOutOfOtherZones()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        w.Checkout.ZoneType = "CHECKOUT"; w.Produce.Status = "ACTIVE";
+        var cashier = w.Staff("Cashier");
+        var general = w.Staff("Floor");
+        var specialty = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-02", Name = "Floor Staff" };
+        w.Store.Values.Add(specialty);
+        w.Store.Values.OfType<UserAccount>().Single(u => u.UserId == general).SpecialtyId = specialty.SpecialtyId;
+        // The Cashier is unavailable for all upcoming shifts. The Floor Staff may still cover Checkout.
+        w.Store.Values.Add(new StaffUnavailability { UnavailabilityId = Guid.NewGuid(), UserId = cashier,
+            StartAt = Now, EndAt = w.Local(Monday.AddDays(7), 0) });
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.Contains(preview.Assignments, a => a.UserId == general && a.ZoneId == w.Checkout.ZoneId);
+        Assert.DoesNotContain(preview.Assignments, a => a.UserId == cashier);
+        Assert.NotEmpty(preview.Gaps);
+        Assert.True(preview.Assignments.Sum(a => 4) <= 48);
+    }
+
+    [Fact]
+    public async Task SuggestionsAreDeterministicAndRecheckAvailabilityBeforeApplying()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        w.Checkout.ZoneType = "CHECKOUT";
+        var cashier = w.Staff("An");
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.Equal(preview.Fingerprint, (await plan.SuggestAssignments(new(Monday), default)).Fingerprint);
+        Assert.All(preview.Assignments, a => Assert.True(w.Local(a.WorkDate, a.ShiftName == "Morning" ? 6 : 14) > Now));
+        w.Store.Values.Add(new StaffUnavailability { UnavailabilityId = Guid.NewGuid(), UserId = cashier, StartAt = Now, EndAt = Now.AddDays(10) });
+        Assert.Equal("PLANNING_PREVIEW_CHANGED", (await Assert.ThrowsAsync<AppError>(() =>
+            plan.ApplyAssignmentSuggestions(new(Monday, preview.Fingerprint), default))).Code);
+        Assert.Empty(w.Store.Values.OfType<ShiftAssignment>());
+    }
+
+    [Fact]
+    public async Task OnlyManagersCanPreviewOrApplyPlanningTools()
+    {
+        var w = new World(); var plan = w.Planning(w.User("OPERATOR", "Operator"));
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppError>(() => plan.SuggestAssignments(new(Monday), default))).Status);
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppError>(() => plan.ApplyAssignmentSuggestions(new(Monday, "x"), default))).Status);
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppError>(() => plan.PreviewWorkShiftPeriod(new(Monday, "MONTH", 2027, 1), default))).Status);
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppError>(() => plan.ApplyWorkShiftPeriod(new(new(Monday, "MONTH", 2027, 1), "x"), default))).Status);
+    }
+
+    [Fact]
+    public async Task ApplyingSuggestionsReusesCancelledAssignmentKeys()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        w.Checkout.ZoneType = "CHECKOUT";
+        var cashier = w.Staff("An");
+        var cancelled = await plan.Assign(new(cashier, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        await plan.Cancel(cancelled.ShiftAssignmentId, new(null), default);
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.Contains(preview.Assignments, a => a.UserId == cashier && a.ShiftId == w.Morning.ShiftId && a.WorkDate == Wed);
+        await plan.ApplyAssignmentSuggestions(new(Monday, preview.Fingerprint), default);
+        var row = Assert.Single(w.Store.Values.OfType<ShiftAssignment>(), a => a.UserId == cashier && a.ShiftId == w.Morning.ShiftId && a.WorkDate == Wed);
+        Assert.Equal(cancelled.ShiftAssignmentId, row.ShiftAssignmentId);
+        Assert.Equal("DRAFT", row.Status);
+        Assert.Single(w.Store.Values.OfType<StaffZoneAssignment>(), z => z.ShiftAssignmentId == row.ShiftAssignmentId && z.UnassignedAt == null && z.Status == "ACTIVE");
+    }
+
     private sealed class World
     {
         public MonitoringSetupTests.MemoryStore Store { get; } = new();

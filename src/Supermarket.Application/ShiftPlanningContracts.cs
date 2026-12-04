@@ -5,6 +5,18 @@ public sealed record CreateWorkShiftRequest(DateOnly WeekStart, string Name, Tim
 /// <summary>Times can change only while no live assignment uses this weekly Work Shift.</summary>
 public sealed record UpdateWorkShiftRequest(string? Name, TimeOnly? StartTime, TimeOnly? EndTime, string? Status);
 public sealed record CopyWorkShiftWeekRequest(DateOnly SourceWeekStart, DateOnly TargetWeekStart);
+public sealed record WorkShiftPeriodRequest(DateOnly SourceWeekStart, string Kind, int Year, int Period);
+public sealed record WorkShiftPeriodWeek(DateOnly WeekStart, string Action, string? Reason);
+public sealed record WorkShiftPeriodPreview(DateOnly From, DateOnly To, WorkShiftView[] SourceShifts, WorkShiftPeriodWeek[] Weeks, string Fingerprint);
+public sealed record ApplyWorkShiftPeriodRequest(WorkShiftPeriodRequest Period, string ExpectedFingerprint);
+public sealed record WorkShiftPeriodResult(int CreatedWeeks, int CreatedShifts, int SkippedWeeks);
+public sealed record SuggestAssignmentsRequest(DateOnly WeekStart);
+public sealed record SuggestedAssignment(Guid UserId, string FullName, string SpecialtyName, Guid ShiftId, string ShiftName,
+    DateOnly WorkDate, Guid ZoneId, string ZoneName, double WeeklyHoursAfter);
+public sealed record AssignmentSuggestionGap(Guid ShiftId, string ShiftName, DateOnly WorkDate, Guid ZoneId, string ZoneName, string Reason);
+public sealed record AssignmentSuggestions(DateOnly WeekStart, SuggestedAssignment[] Assignments, AssignmentSuggestionGap[] Gaps, string Fingerprint);
+public sealed record ApplyAssignmentSuggestionsRequest(DateOnly WeekStart, string ExpectedFingerprint);
+public sealed record ApplyAssignmentSuggestionsResult(int Created, int RemainingGaps);
 
 public sealed record ScheduledShiftView(Guid ShiftAssignmentId, Guid UserId, string FullName, Guid ShiftId, string ShiftName, DateOnly WorkDate,
     DateTime StartsAt, DateTime EndsAt, string Status, DateTime? CheckInAt, ShiftZoneView[] Zones, bool Editable, Guid? PendingSwapRequestId, DateTime UpdatedAt);

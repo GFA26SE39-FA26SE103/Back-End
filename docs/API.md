@@ -335,7 +335,20 @@ Trạng thái `ShiftAssignment.status`: `DRAFT` (Manager đang xếp, Staff khô
 
 Scheduling rules (2026-12-01): active Work Shifts last exactly 4 hours. Active templates in one supermarket/week cannot overlap, including across midnight. Touching endpoints are allowed. Create, edit, reactivate and copy validate these rules. Invalid legacy templates must be corrected or deactivated before publication/copy. In-use times stay locked. Staff assignments remain within 8 hours per local calendar day and 48 hours per week. Each active Zone requires 1 assigned Staff member in every future Shift. Coverage reads/publication count DRAFT plus SCHEDULED, while published edits/cancellation and SWAP/COVER must preserve 1 SCHEDULED Staff member. Publish revalidates eligibility, hours, active templates and exactly one active Zone per assignment. Check-in behavior is separate.
 
-Trong cùng siêu thị và tuần, mỗi cặp giờ bắt đầu và giờ kết thúc chỉ có một Work Shift `ACTIVE`. So sánh đến giây theo độ chính xác của bảng `Shift`. Hai khung giờ chỉ chồng một phần vẫn hợp lệ. Ca `INACTIVE` có thể giữ cùng khung giờ và bị kiểm tra khi bật lại.
+Trong cùng siêu thị và tuần, giờ các Work Shift `ACTIVE` không được chồng nhau, kể cả chỉ chồng một phần hoặc qua nửa đêm. Hai ca tiếp giáp được phép. So sánh đến giây theo độ chính xác của bảng `Shift`. Ca `INACTIVE` có thể giữ cùng khung giờ và bị kiểm tra khi bật lại.
+
+#### Optional planning helpers (2026-12-04)
+
+All four endpoints below are Manager-only. They reuse the existing Shift, ShiftAssignment and StaffZoneAssignment tables; no database migration is needed. They do not publish schedules or send Staff notifications.
+
+| Route | Contract |
+|---|---|
+| `POST /api/shifts/period/preview` | `{sourceWeekStart, kind: "MONTH"\|"QUARTER", year, period}`. `period` is a month (1–12) or quarter (1–4). Returns `from`, `to`, active `sourceShifts`, `weeks[{weekStart,action,reason}]`, and `fingerprint`. Covers full Monday–Sunday weeks intersecting the selected period, including boundary days outside the month/quarter. Source/past/nonempty weeks are skipped. Source shifts must be valid, four-hour and non-overlapping. No writes. |
+| `POST /api/shifts/period/apply` | `{period: <preview request>, expectedFingerprint}`. Rechecks the preview inside a serializable transaction and creates active Work Shift definitions only in empty, non-past weeks. Existing weeks are never overwritten and no staff assignments are copied. Returns `{createdWeeks,createdShifts,skippedWeeks}`. |
+| `POST /api/schedule/suggestions` | `{weekStart}` (Monday). Returns proposed `assignments`, unfilled `gaps` with reasons, and `fingerprint`. Existing Draft/published assignments remain unchanged. Only future shifts and active Zones are considered, filling the fixed one-Staff minimum. A deterministic greedy planner considers Checkout first, prefers Cashiers (`SPC-01`/`CASHIER`) there, and suggests Cashiers only for Checkout. Other specialties may be suggested for any Zone. Within the placement preference, fewer weekly hours, name and user ID break ties. Every tentative assignment participates in availability, overlap, 8-hour local-calendar-day and 48-hour weekly checks for subsequent proposals. This is a placement heuristic, not a guarantee of a globally optimal/complete roster or a new restriction on manual assignment. Zone headcount does not establish specialty-specific checkout-counter coverage. No writes. |
+| `POST /api/schedule/suggestions/apply` | `{weekStart, expectedFingerprint}`. Regenerates and revalidates the proposal in a serializable transaction. Saves only new Draft assignments and their single active Zone; reuses cancelled rows for the unique staff/shift/date key. Returns `{created,remainingGaps}`. Manager can edit the drafts normally and must use the existing Publish action. |
+
+Both Apply endpoints return 409 `PLANNING_PREVIEW_CHANGED` when the reviewed plan no longer matches current planning data. Generate a new preview; there is no partial apply. Repeating a previously applied preview is also rejected. Generation may leave gaps when there are insufficient eligible Staff; it never relaxes scheduling limits. `GET /schedule` and Publish retain the existing 31-day limit; quarter creation uses the dedicated period endpoints rather than expanding that limit.
 
 | Quyền | Route | Ghi chú |
 |---|---|---|
