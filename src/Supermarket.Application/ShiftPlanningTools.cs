@@ -75,19 +75,25 @@ public sealed partial class ShiftPlanning
                     var covered = context.Assignments.Any(a => a.ShiftId == shift.ShiftId && a.WorkDate == day
                         && SwapPlanner.ZoneIds(context, a.ShiftAssignmentId).Contains(zone.ZoneId));
                     if (covered) continue;
-                    var candidates = context.Staff.Values
-                        .Where(user => planner.PersonChecks(context, user.FullName, user.UserId, slot, null).All(c => c.Passed))
-                        .Select(user => new { User = user, Hours = planner.WeeklyHours(context, user.UserId, slot, null),
+                    var assessed = context.Staff.Values
+                        .Select(user => new { User = user,
                             Cashier = user.SpecialtyId is { } specialtyId && specialties.TryGetValue(specialtyId, out var specialty) && IsCashier(specialty) })
                         .Where(candidate => !candidate.Cashier || zone.ZoneType == "CHECKOUT")
+                        .Select(candidate => new { candidate.User, candidate.Cashier,
+                            Checks = planner.PersonChecks(context, candidate.User.FullName, candidate.User.UserId, slot, null) }).ToArray();
+                    var candidates = assessed.Where(candidate => candidate.Checks.All(c => c.Passed))
+                        .Select(candidate => new { candidate.User, candidate.Cashier,
+                            Hours = planner.WeeklyHours(context, candidate.User.UserId, slot, null) })
                         // Placement preference, not a new specialty restriction on Zone coverage.
                         .OrderByDescending(candidate => candidate.Cashier == (zone.ZoneType == "CHECKOUT"))
                         .ThenBy(candidate => candidate.Hours).ThenBy(candidate => candidate.User.FullName, StringComparer.OrdinalIgnoreCase)
                         .ThenBy(candidate => candidate.User.UserId).ToArray();
                     if (candidates.FirstOrDefault() is not { } chosen)
                     {
-                        gaps.Add(new(shift.ShiftId, shift.Name, day, zone.ZoneId, zone.Name,
-                            "No eligible Staff member is available within the scheduling limits."));
+                        var reason = assessed.Length == 0
+                            ? context.Staff.Count == 0 ? "No active Staff" : "Cashiers: Checkout only"
+                            : SuggestionGapReason(assessed.SelectMany(candidate => candidate.Checks));
+                        gaps.Add(new(shift.ShiftId, shift.Name, day, zone.ZoneId, zone.Name, reason));
                         continue;
                     }
                     var user = chosen.User;
@@ -106,6 +112,18 @@ public sealed partial class ShiftPlanning
     }
 
     private static bool IsCashier(StaffSpecialty specialty) => specialty.Code is "SPC-01" or "CASHIER";
+
+    private static string SuggestionGapReason(IEnumerable<SwapCheckView> checks)
+    {
+        // Aggregate actual failed checks of Staff who may work in this Zone. A Staff member can fail more than one rule.
+        var failed = checks.Where(check => !check.Passed).Select(check => check.Code).ToHashSet();
+        (string Code, string Label)[] reasons = [
+            ("DAILY_HOURS", "8 h/day limit"), ("WEEKLY_HOURS", "48 h/week limit"),
+            ("NO_OVERLAP", "Shift overlap"), ("AVAILABLE", "Staff unavailable")
+        ];
+        var labels = reasons.Where(reason => failed.Contains(reason.Code)).Select(reason => reason.Label).ToArray();
+        return labels.Length > 0 ? string.Join("; ", labels) : "Scheduling conflict";
+    }
 
     public async Task<WorkShiftPeriodPreview> PreviewWorkShiftPeriod(WorkShiftPeriodRequest request, CancellationToken ct)
     {

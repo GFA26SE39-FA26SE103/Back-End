@@ -654,6 +654,89 @@ public sealed class ShiftPlanningTests
         Assert.Empty(w.Store.Values.OfType<ShiftAssignment>());
     }
 
+    [Theory]
+    [InlineData("DAILY_HOURS", "8 h/day limit")]
+    [InlineData("WEEKLY_HOURS", "48 h/week limit")]
+    [InlineData("NO_OVERLAP", "Shift overlap")]
+    [InlineData("AVAILABLE", "Staff unavailable")]
+    public async Task UnfilledSuggestionsReportTheActualSchedulingBlocker(string rule, string expected)
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager);
+        var staff = w.Staff("An"); w.Checkout.ZoneType = "CHECKOUT";
+        var day = rule == "WEEKLY_HOURS" ? Monday.AddDays(6) : Wed;
+        void Seed(Shift shift, DateOnly date, Guid zoneId)
+        {
+            var row = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = staff,
+                ShiftId = shift.ShiftId, WorkDate = date, Status = ShiftAssignmentStatus.Scheduled };
+            w.Store.Values.Add(row);
+            w.Store.Values.Add(new StaffZoneAssignment { StaffZoneAssignmentId = Guid.NewGuid(),
+                ShiftAssignmentId = row.ShiftAssignmentId, ZoneId = zoneId, Status = "ACTIVE", AssignedAt = Now });
+        }
+        switch (rule)
+        {
+            case "DAILY_HOURS":
+                var middle = new Shift { ShiftId = Guid.NewGuid(), SupermarketId = w.Morning.SupermarketId,
+                    WeekStart = Monday, Name = "Middle", StartTime = new(10, 0), EndTime = new(14, 0), Status = "ACTIVE" };
+                w.Store.Values.Add(middle);
+                Seed(w.Morning, day, w.Checkout.ZoneId); Seed(middle, day, w.Checkout.ZoneId);
+                break;
+            case "WEEKLY_HOURS":
+                for (var date = Monday; date < day; date = date.AddDays(1))
+                    foreach (var shift in new[] { w.Morning, w.Evening }) Seed(shift, date, w.Checkout.ZoneId);
+                break;
+            case "NO_OVERLAP":
+                w.Produce.Status = "ACTIVE";
+                Seed(w.Evening, day, w.Produce.ZoneId);
+                break;
+            case "AVAILABLE":
+                w.Store.Values.Add(new StaffUnavailability { UnavailabilityId = Guid.NewGuid(), UserId = staff,
+                    StartAt = w.Local(day, 14), EndAt = w.Local(day, 18), CreatedAt = Now });
+                break;
+        }
+        w.Clock.UtcNow = w.Local(day, 14).AddHours(-24).AddSeconds(-1);
+        var before = w.Store.Values.Count;
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        var gap = Assert.Single(preview.Gaps, g => g.WorkDate == day && g.ShiftId == w.Evening.ShiftId && g.ZoneId == w.Checkout.ZoneId);
+        Assert.Equal(expected, gap.Reason);
+        Assert.DoesNotContain(preview.Assignments, a => a.WorkDate == day && a.ShiftId == w.Evening.ShiftId && a.ZoneId == w.Checkout.ZoneId);
+        Assert.Equal(before, w.Store.Values.Count);
+    }
+
+    [Fact]
+    public async Task UnfilledReasonsCombineDifferentBlockersWithoutRepeatingLabels()
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan")); w.Checkout.ZoneType = "CHECKOUT";
+        foreach (var name in new[] { "An", "Binh" })
+        {
+            var staff = w.Staff(name);
+            var row = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = staff,
+                ShiftId = w.Evening.ShiftId, WorkDate = Wed, Status = ShiftAssignmentStatus.Scheduled };
+            w.Produce.Status = "ACTIVE";
+            w.Store.Values.Add(row);
+            w.Store.Values.Add(new StaffZoneAssignment { StaffZoneAssignmentId = Guid.NewGuid(),
+                ShiftAssignmentId = row.ShiftAssignmentId, ZoneId = w.Produce.ZoneId, Status = "ACTIVE", AssignedAt = Now });
+            w.Store.Values.Add(new StaffUnavailability { UnavailabilityId = Guid.NewGuid(), UserId = staff,
+                StartAt = w.Local(Wed, 14), EndAt = w.Local(Wed, 18), CreatedAt = Now });
+        }
+        w.Clock.UtcNow = w.Local(Wed, 14).AddHours(-24).AddSeconds(-1);
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.Equal("Shift overlap; Staff unavailable", Assert.Single(preview.Gaps,
+            g => g.WorkDate == Wed && g.ShiftId == w.Evening.ShiftId && g.ZoneId == w.Checkout.ZoneId).Reason);
+    }
+
+    [Theory]
+    [InlineData(false, "No active Staff")]
+    [InlineData(true, "Cashiers: Checkout only")]
+    public async Task UnfilledReasonsDistinguishNoStaffFromCashierPlacement(bool cashier, string expected)
+    {
+        var w = new World(); var plan = w.Planning(w.User("MANAGER", "Lan"));
+        w.Checkout.ZoneType = "STORE_AISLE";
+        if (cashier) w.Staff("Cashier");
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.NotEmpty(preview.Gaps);
+        Assert.All(preview.Gaps, g => Assert.Equal(expected, g.Reason));
+    }
+
     private sealed class World
     {
         public MonitoringSetupTests.MemoryStore Store { get; } = new();
