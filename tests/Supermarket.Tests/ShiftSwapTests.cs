@@ -28,7 +28,7 @@ public sealed class ShiftSwapTests
         Assert.Equal(8, candidate.WeeklyHoursAfter);
         Assert.True(candidate.Recommended);
         Assert.Equal(4, result.HiddenCount);
-        Assert.Equal(w.Local(Fri, 14), result.Deadline);
+        Assert.Equal(w.Local(Fri, 14).AddHours(-24), result.Deadline);
         _ = chi; _ = em;
     }
 
@@ -138,11 +138,11 @@ public sealed class ShiftSwapTests
     }
 
     [Fact]
-    public async Task ManagerCanDirectlyCoverOrSwapUntilTheShiftStarts()
+    public async Task ManagerCanDirectlyCoverOrSwapBeforeThe24HourDeadline()
     {
         var w = new World();
         var manager = w.User("MANAGER", "Lan");
-        var an = w.Staff("An"); var urgent = w.Assign(an, w.Morning, new(2026, 10, 20));
+        var an = w.Staff("An"); var urgent = w.Assign(an, w.Morning, Fri);
         var binh = w.Staff("Binh");
 
         var covered = await w.Swaps(manager).Direct(new(SwapType.Cover, urgent.ShiftAssignmentId, binh, null, "Urgent absence"), default);
@@ -375,13 +375,13 @@ public sealed class ShiftSwapTests
     }
 
     [Fact]
-    public async Task SuggestedCoverRemainsAdvisoryAndManagerCanChooseSomeoneElseWithin24Hours()
+    public async Task SuggestedCoverRemainsAdvisoryAndManagerCanChooseSomeoneElseBeforeTheDeadline()
     {
         var w = new World(); var a = w.Staff("An"); var b = w.Staff("Binh"); var c = w.Staff("Chi"); var manager = w.User("MANAGER", "Lan");
-        var mine = w.Assign(a, w.Morning, new(2026, 10, 20));
+        var mine = w.Assign(a, w.Morning, Fri);
         var help = await w.Swaps(a).RequestManagerHelp(new(mine.ShiftAssignmentId, SwapReason.Health, "Unable to attend", b), default);
         Assert.Equal(SwapStatus.PendingManager, help.Status);
-        Assert.Equal(w.Local(mine.WorkDate, 6), help.ExpiresAt);
+        Assert.Equal(w.Local(mine.WorkDate, 6).AddHours(-24), help.ExpiresAt);
         Assert.Null(help.Target);
         Assert.Contains("Suggested colleague: Binh", help.Note);
         Assert.Empty(await w.Swaps(b).Mine("received", default));
@@ -412,6 +412,55 @@ public sealed class ShiftSwapTests
         Assert.Equal(SwapStatus.Approved, approved.Status);
         Assert.Equal(other, mine.UserId);
         Assert.Equal(other, (await w.Swaps(a).Get(help.SwapRequestId, default)).Target!.UserId);
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    public async Task CoverWithOrWithoutSuggestionAndDirectChangesUseThe24HourCutoff(int secondsFromCutoff, bool allowed)
+    {
+        var w = new World(); var a = w.Staff("An"); var b = w.Staff("Binh"); var manager = w.User("MANAGER", "Lan");
+        var mine = w.Assign(a, w.Morning, Fri);
+        w.Clock.UtcNow = w.Local(Fri, 6).AddHours(-24).AddSeconds(secondsFromCutoff);
+        if (allowed)
+        {
+            var help = await w.Swaps(a).RequestManagerHelp(new(mine.ShiftAssignmentId, null, null, b), default);
+            Assert.Equal(w.Local(Fri, 6).AddHours(-24), help.ExpiresAt);
+            Assert.Equal(help.ExpiresAt, (await w.Swaps(manager).ManagerCandidates(help.SwapRequestId, default)).Deadline);
+            await w.Swaps(manager).AssignCover(help.SwapRequestId, new(b, "Replacement"), default);
+            Assert.Equal(b, mine.UserId);
+        }
+        else
+        {
+            foreach (var suggestion in new Guid?[] { null, b })
+                Assert.Equal("SWAP_NOT_ALLOWED", (await Assert.ThrowsAsync<AppError>(() => w.Swaps(a).RequestManagerHelp(new(mine.ShiftAssignmentId, null, null, suggestion), default))).Code);
+            Assert.Equal("SWAP_NOT_ALLOWED", (await Assert.ThrowsAsync<AppError>(() => w.Swaps(a).Candidates(mine.ShiftAssignmentId, SwapType.Cover, default))).Code);
+            Assert.Equal("SWAP_NOT_ALLOWED", (await Assert.ThrowsAsync<AppError>(() => w.Swaps(manager).Direct(new(SwapType.Cover, mine.ShiftAssignmentId, b, null, "Cover"), default))).Code);
+            Assert.Equal(a, mine.UserId);
+            Assert.Empty(w.Store.Values.OfType<ShiftSwapRequest>());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingCoverExpiresAtTheCutoffIncludingLegacyStoredDeadlines(bool legacy)
+    {
+        var w = new World(); var a = w.Staff("An"); var b = w.Staff("Binh"); var manager = w.User("MANAGER", "Lan");
+        var mine = w.Assign(a, w.Morning, Fri);
+        var help = await w.Swaps(a).RequestManagerHelp(new(mine.ShiftAssignmentId, null, null), default);
+        if (legacy) w.Store.Values.OfType<ShiftSwapRequest>().Single().ExpiresAt = w.Local(Fri, 6);
+        w.Clock.UtcNow = w.Local(Fri, 6).AddHours(-24);
+        var view = await w.Swaps(manager).Get(help.SwapRequestId, default);
+        Assert.Equal(SwapStatus.Expired, view.Status); Assert.False(view.CanDecide); Assert.False(view.CanCancel);
+        Assert.Equal(w.Clock.UtcNow, view.ExpiresAt);
+        Assert.Equal("SWAP_EXPIRED", (await Assert.ThrowsAsync<AppError>(() => w.Swaps(manager).AssignCover(help.SwapRequestId, new(b, "Replacement"), default))).Code);
+        Assert.Equal("SWAP_EXPIRED", (await Assert.ThrowsAsync<AppError>(() => w.Swaps(manager).ManagerCandidates(help.SwapRequestId, default))).Code);
+        Assert.Equal(a, mine.UserId);
+        Assert.Equal(1, await w.Swaps(manager).ExpireDue(default));
+        Assert.Equal(0, await w.Swaps(manager).ExpireDue(default));
+        Assert.Equal(SwapStatus.Expired, w.Store.Values.OfType<ShiftSwapRequest>().Single().Status);
     }
 
     private sealed class World

@@ -50,7 +50,7 @@ public static class SwapReason
 public static class SwapRules
 {
     /// <summary>A pending request expires when this much time remains before the earliest affected shift starts.</summary>
-    public static readonly TimeSpan DecisionLead = TimeSpan.FromHours(24);
+    public static readonly TimeSpan DecisionLead = ShiftRules.MinimumNotice;
     /// <summary>BR weekly working-hour limit per Staff member.</summary>
     public const double MaxWeeklyHours = 48;
     /// <summary>Planning target that leaves capacity for covers; this is a warning, not a hard rejection.</summary>

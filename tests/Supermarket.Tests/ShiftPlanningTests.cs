@@ -193,6 +193,7 @@ public sealed class ShiftPlanningTests
         Assert.Contains("unavailable", leave.Message);
 
         var chi = w.Staff("Chi");
+        w.Clock.UtcNow = w.Local(Monday, 5); // Tuesday 06:00 still has more than 24 hours' notice.
         foreach (var day in Enumerable.Range(20, 6))
             foreach (var shift in new[] { w.Morning, w.Evening })
                 await plan.Assign(new(chi, shift.ShiftId, new DateOnly(2026, 10, day), zone), default);
@@ -565,6 +566,92 @@ public sealed class ShiftPlanningTests
         Assert.Equal(cancelled.ShiftAssignmentId, row.ShiftAssignmentId);
         Assert.Equal("DRAFT", row.Status);
         Assert.Single(w.Store.Values.OfType<StaffZoneAssignment>(), z => z.ShiftAssignmentId == row.ShiftAssignmentId && z.UnassignedAt == null && z.Status == "ACTIVE");
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    public async Task AssignmentAndOptionsCloseAtThe24HourCutoff(int secondsFromCutoff, bool allowed)
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var staff = w.Staff("An"); var plan = w.Planning(manager);
+        w.Clock.UtcNow = w.Local(Wed, 6).AddHours(-24).AddSeconds(secondsFromCutoff);
+        if (allowed)
+        {
+            Assert.Contains(await plan.StaffOptions(w.Morning.ShiftId, Wed, null, default), o => o.UserId == staff && o.Eligible);
+            Assert.True((await plan.Assign(new(staff, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default)).Editable);
+        }
+        else
+        {
+            Assert.Equal("SCHEDULE_DEADLINE", (await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(staff, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default))).Code);
+            Assert.Equal("SCHEDULE_DEADLINE", (await Assert.ThrowsAsync<AppError>(() => plan.StaffOptions(w.Morning.ShiftId, Wed, null, default))).Code);
+            Assert.Empty(w.Store.Values.OfType<ShiftAssignment>());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DraftAndPublishedAssignmentsCannotBeEditedOrRemovedAtTheCutoff(bool published)
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var staff = w.Staff("An"); var other = w.Staff("Binh"); var plan = w.Planning(manager);
+        var assignment = await plan.Assign(new(staff, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        var row = w.Store.Values.OfType<ShiftAssignment>().Single();
+        if (published) row.Status = ShiftAssignmentStatus.Scheduled;
+        w.Clock.UtcNow = w.Local(Wed, 6).AddHours(-24);
+        Assert.False(Assert.Single((await plan.Schedule(Wed, Wed, default)).Assignments).Editable);
+        Assert.Equal("SCHEDULE_DEADLINE", (await Assert.ThrowsAsync<AppError>(() => plan.Update(assignment.ShiftAssignmentId, new(other, null), default))).Code);
+        Assert.Equal("SCHEDULE_DEADLINE", (await Assert.ThrowsAsync<AppError>(() => plan.Cancel(assignment.ShiftAssignmentId, new(null), default))).Code);
+        Assert.Equal(staff, row.UserId);
+        Assert.Equal(published ? ShiftAssignmentStatus.Scheduled : ShiftAssignmentStatus.Draft, row.Status);
+        Assert.Empty(w.Recipients(ShiftPlanning.Changed));
+    }
+
+    [Fact]
+    public async Task PublishRechecksCutoffAtomicallyAndIgnoresAlreadyPublishedShiftsForTheDeadline()
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager);
+        await w.FillCoverage(Wed, manager); await w.FillCoverage(Thu, manager);
+        w.Clock.UtcNow = w.Local(Wed, 6).AddHours(-24);
+        Assert.Equal("SCHEDULE_DEADLINE", (await Assert.ThrowsAsync<AppError>(() => plan.Publish(new(Wed, Thu), default))).Code);
+        Assert.All(w.Store.Values.OfType<ShiftAssignment>(), a => Assert.Equal(ShiftAssignmentStatus.Draft, a.Status));
+        Assert.Empty(w.Recipients(ShiftPlanning.Published));
+        // A seeded, already-published schedule remains usable; only the new Thursday drafts are published.
+        foreach (var row in w.Store.Values.OfType<ShiftAssignment>().Where(a => a.WorkDate == Wed)) row.Status = ShiftAssignmentStatus.Scheduled;
+        Assert.Equal(2, (await plan.Publish(new(Wed, Thu), default)).Published);
+    }
+
+    [Fact]
+    public async Task SuggestionsSkipClosedSlotsAndAnOutdatedPreviewCannotApplyAfterTheCutoff()
+    {
+        var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager); w.Staff("An");
+        w.Checkout.ZoneType = "CHECKOUT";
+        w.Clock.UtcNow = w.Local(Wed, 6).AddHours(-24).AddSeconds(-1);
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.Contains(preview.Assignments, a => a.WorkDate == Wed && a.ShiftId == w.Morning.ShiftId);
+        w.Clock.UtcNow = w.Clock.UtcNow.AddSeconds(1);
+        Assert.DoesNotContain((await plan.SuggestAssignments(new(Monday), default)).Assignments, a => a.WorkDate == Wed && a.ShiftId == w.Morning.ShiftId);
+        Assert.Equal("PLANNING_PREVIEW_CHANGED", (await Assert.ThrowsAsync<AppError>(() => plan.ApplyAssignmentSuggestions(new(Monday, preview.Fingerprint), default))).Code);
+        Assert.Empty(w.Store.Values.OfType<ShiftAssignment>());
+    }
+
+    [Fact]
+    public async Task HttpAssignmentReturnsDeadlineConflictWithoutSavingALateDraft()
+    {
+        var w = new World(); var staff = w.Staff("An");
+        w.Clock.UtcNow = w.Local(Wed, 6).AddHours(-24);
+        await using var root = new SetupOverviewTests.Factory(w.Store);
+        await using var factory = root.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IShiftSwapSchema>(); services.AddSingleton<IShiftSwapSchema>(new SwapSchema());
+            services.RemoveAll<IClock>(); services.AddSingleton<IClock>(w.Clock);
+        }));
+        using var client = factory.CreateClient(); client.DefaultRequestHeaders.Add("X-Test-Role", "MANAGER");
+        using var response = await client.PostAsJsonAsync("/api/schedule/assignments", new AssignShiftRequest(staff, w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]));
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("SCHEDULE_DEADLINE", error.RootElement.GetProperty("code").GetString());
+        Assert.Empty(w.Store.Values.OfType<ShiftAssignment>());
     }
 
     private sealed class World

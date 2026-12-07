@@ -4,7 +4,7 @@ namespace Supermarket.Application;
 
 /// <summary>
 /// Manager shift planning (MF-04, BR-02/33/34/35): weekly Work Shifts, DRAFT assignments of active Staff to a shift and one Zone,
-/// publishing a date range (blocked while any active Zone has fewer than one Staff member), edits and cancellation before a shift starts,
+/// publishing a date range (blocked while any active Zone has fewer than one Staff member), edits and cancellation before the 24-hour cutoff,
 /// and Staff leave (StaffUnavailability). Staff only see SCHEDULED (published) assignments.
 /// </summary>
 public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, SwapPlanner planner, TaskNotifier notifier, IShiftSwapSchema schema)
@@ -183,6 +183,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
             ShiftAssignmentId = replacingAssignmentId ?? Guid.NewGuid(), ShiftId = shiftId, WorkDate = workDate
         })!;
         var now = clock.UtcNow;
+        RequireNotice(slot, now);
         var specialties = (await store.List<StaffSpecialty>(ct: ct)).ToDictionary(specialty => specialty.SpecialtyId);
         return context.Staff.Values.Select(user =>
         {
@@ -190,7 +191,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
             var checks = published is null
                 ? planner.PersonChecks(context, user.FullName, user.UserId, slot, null)
                 : planner.Checks(context, new(SwapType.Cover, published.UserId, slot, user.UserId, null), now,
-                    enforceDecisionDeadline: false, enforceOneOpenRequest: false);
+                    enforceOneOpenRequest: false);
             var problems = checks.Where(c => !c.Passed).Select(c => c.Message).ToList();
             if (context.Assignments.Any(a => a.UserId == user.UserId && a.ShiftId == shiftId && a.WorkDate == workDate))
                 problems.Insert(0, $"{user.FullName} is already on this shift.");
@@ -254,7 +255,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
                 if ((await store.List<ShiftAssignment>(a => a.UserId == userId && a.ShiftId == row.ShiftId && a.WorkDate == row.WorkDate, ct)).Count > 0)
                     throw new ApplicationException("ALREADY_ASSIGNED", $"{user.FullName} already has a row for this shift; assign or reactivate it directly.");
                 Allowed(row.Status == ShiftAssignmentStatus.Scheduled
-                    ? planner.Checks(context, new(SwapType.Cover, row.UserId, slot, userId, null), clock.UtcNow, enforceDecisionDeadline: false)
+                    ? planner.Checks(context, new(SwapType.Cover, row.UserId, slot, userId, null), clock.UtcNow)
                     : planner.PersonChecks(context, user.FullName, userId, slot, null));
                 row.UserId = userId;
                 await store.Update(row, ct);
@@ -280,7 +281,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
         return await View(id, ct);
     }
 
-    /// <summary>Cancels an assignment before it starts; pending swap requests on it are cancelled too.</summary>
+    /// <summary>Cancels an assignment before the 24-hour cutoff; pending swap requests on it are cancelled too.</summary>
     public async Task<ScheduledShiftView> Cancel(Guid id, CancelAssignmentRequest request, CancellationToken ct)
     {
         UseCase.Manager(current);
@@ -316,7 +317,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
         return await View(id, ct);
     }
 
-    /// <summary>Publishes every future DRAFT assignment in the range; refused while any Zone is below its minimum (BR-02).</summary>
+    /// <summary>Publishes future DRAFT assignments atomically before their 24-hour cutoff; refused while an eligible Zone is below minimum.</summary>
     public async Task<PublishScheduleResult> Publish(PublishScheduleRequest request, CancellationToken ct)
     {
         UseCase.Manager(current);
@@ -326,14 +327,16 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
         {
             var now = clock.UtcNow;
             var context = await planner.Load(request.From, request.To, ct);
+            var drafts = context.Assignments.Where(a => a.Status == ShiftAssignmentStatus.Draft && a.WorkDate >= request.From && a.WorkDate <= request.To)
+                .Select(a => planner.Slot(context, a)).OfType<SwapSlot>().Where(s => s.StartsAt > now).ToList();
+            // Fail the entire publish before changing rows or sending notifications; never silently omit a late future draft.
+            foreach (var slot in drafts) RequireNotice(slot, now);
             var zones = await ActiveZones(context, ct);
             var gaps = Coverage(context, zones, request.From, request.To)
-                .Where(c => c.BelowMinimum && calendar.Window(c.WorkDate, context.Shifts[c.ShiftId].StartTime, context.Shifts[c.ShiftId].EndTime).StartsAt > now).ToList();
+                .Where(c => c.BelowMinimum && ShiftRules.CanChange(calendar.Window(c.WorkDate, context.Shifts[c.ShiftId].StartTime, context.Shifts[c.ShiftId].EndTime).StartsAt, now)).ToList();
             if (gaps.Count > 0)
                 throw new ApplicationException("COVERAGE_GAPS", $"{gaps.Count} Zone shift(s) are below the minimum staff: "
                     + string.Join("; ", gaps.Take(5).Select(g => $"{g.ZoneName} · {g.ShiftName} {g.WorkDate:dd/MM} {g.Planned}/{g.MinStaff}")) + (gaps.Count > 5 ? "; …" : "."));
-            var drafts = context.Assignments.Where(a => a.Status == ShiftAssignmentStatus.Draft && a.WorkDate >= request.From && a.WorkDate <= request.To)
-                .Select(a => planner.Slot(context, a)).OfType<SwapSlot>().Where(s => s.StartsAt > now).ToList();
             // Recheck the current roster, leave and hours before publishing seeded or previously valid drafts.
             foreach (var shift in context.Shifts.Values.Where(s => s.Status == WorkShiftStatus.Active
                          && s.WeekStart >= ShiftRules.WeekStart(request.From) && s.WeekStart <= ShiftRules.WeekStart(request.To)))
@@ -436,9 +439,12 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
     }
     private static bool Editable(SwapSlot slot, DateTime now, bool throwIfNot = false)
     {
-        var editable = slot.Assignment.Status is ShiftAssignmentStatus.Draft or ShiftAssignmentStatus.Scheduled && slot.StartsAt > now && slot.Assignment.CheckInAt is null;
+        var editable = slot.Assignment.Status is ShiftAssignmentStatus.Draft or ShiftAssignmentStatus.Scheduled && ShiftRules.CanChange(slot.StartsAt, now) && slot.Assignment.CheckInAt is null;
         if (!editable && throwIfNot)
-            throw new ApplicationException("SHIFT_LOCKED", "Only a draft or published shift that has not started can be changed (BR-35).");
+        {
+            if (slot.StartsAt > now) RequireNotice(slot, now);
+            throw new ApplicationException("SHIFT_LOCKED", "Only a draft or published assignment that has not checked in can be changed.");
+        }
         return editable;
     }
     private async Task Changeable(SwapSlot slot, CancellationToken ct)
@@ -452,6 +458,12 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
     private void Future(SwapSlot slot)
     {
         if (slot.StartsAt <= clock.UtcNow) throw new ApplicationException("SHIFT_LOCKED", "A shift that has started cannot be scheduled or changed (BR-35).");
+        RequireNotice(slot, clock.UtcNow);
+    }
+    private static void RequireNotice(SwapSlot slot, DateTime now)
+    {
+        if (!ShiftRules.CanChange(slot.StartsAt, now))
+            throw new ApplicationException("SCHEDULE_DEADLINE", $"Assign, publish and assignment changes must be completed 24 hours before {slot.Shift.Name} on {slot.Assignment.WorkDate:yyyy-MM-dd}. The assignment deadline has passed.");
     }
     private static void Allowed(List<SwapCheckView> checks)
     {

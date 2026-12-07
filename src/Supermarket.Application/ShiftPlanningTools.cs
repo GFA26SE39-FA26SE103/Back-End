@@ -69,7 +69,7 @@ public sealed partial class ShiftPlanning
             {
                 var probe = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), ShiftId = shift.ShiftId, WorkDate = day };
                 var slot = planner.Slot(context, probe)!;
-                if (slot.StartsAt <= clock.UtcNow) continue;
+                if (!ShiftRules.CanChange(slot.StartsAt, clock.UtcNow)) continue;
                 foreach (var zone in zones)
                 {
                     var covered = context.Assignments.Any(a => a.ShiftId == shift.ShiftId && a.WorkDate == day

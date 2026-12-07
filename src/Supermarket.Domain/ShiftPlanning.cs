@@ -14,6 +14,10 @@ public static class ShiftRules
     public static readonly int[] AllowedHours = [4];
     public const int MinimumZoneStaff = 1;
     public const double MaxDailyHours = 8;
+    public static readonly TimeSpan MinimumNotice = TimeSpan.FromHours(24);
+    // At the cutoff the assignment is locked, just like an expired SWAP/COVER request.
+    public static DateTime ChangeDeadline(DateTime startsAt) => startsAt - MinimumNotice;
+    public static bool CanChange(DateTime startsAt, DateTime now) => now < ChangeDeadline(startsAt);
     /// <summary>Longest range a schedule read or publish covers.</summary>
     public const int MaxRangeDays = 31;
 
