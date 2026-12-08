@@ -9,6 +9,7 @@ public sealed class StaffMeController(StaffTasks staff) : ControllerBase
 {
     [HttpGet("shifts")] public Task<ShiftView[]> Shifts([FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken ct) => staff.Shifts(from, to, ct);
     [HttpPost("shifts/{shiftAssignmentId:guid}/check-in")] public Task<ShiftView> CheckIn(Guid shiftAssignmentId, CancellationToken ct) => staff.CheckIn(shiftAssignmentId, ct);
+    [HttpPost("shifts/{shiftAssignmentId:guid}/check-out")] public Task<ShiftView> CheckOut(Guid shiftAssignmentId, CancellationToken ct) => staff.CheckOut(shiftAssignmentId, ct);
     [HttpGet("eligibility")] public Task<EligibilityView> Eligibility(CancellationToken ct) => staff.Eligibility(ct);
     /// <summary>Open offers by default; status=ALL also returns offers from the last 24 hours with their outcome.</summary>
     [HttpGet("task-offers")] public Task<TaskOfferView[]> Offers([FromQuery] string? status, CancellationToken ct) => staff.Offers(!string.Equals(status, "ALL", StringComparison.OrdinalIgnoreCase), ct);
