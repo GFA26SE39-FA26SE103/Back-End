@@ -8,6 +8,36 @@ namespace Supermarket.Tests;
 public sealed class CameraHealthTests
 {
     [Fact]
+    public async Task HealthTransitionsNotifyOnlyActiveAdminsOncePerOpenAndRecovery()
+    {
+        var h = Harness.Create(new(false, "STREAM_UNAVAILABLE", null, []), new(false, "STREAM_UNAVAILABLE", null, []),
+            new(true, "FRAME_RECEIVED", true, []), new(true, "FRAME_RECEIVED", true, []));
+        var adminRole = new Role { RoleId = Guid.NewGuid(), Name = "ADMIN" };
+        var operatorRole = new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" };
+        var adminId = Guid.NewGuid();
+        h.Store.Values.AddRange([adminRole, operatorRole,
+            new UserAccount { UserId = adminId, RoleId = adminRole.RoleId, Status = "ACTIVE" },
+            new UserAccount { UserId = Guid.NewGuid(), RoleId = adminRole.RoleId, Status = "INACTIVE" },
+            new UserAccount { UserId = Guid.NewGuid(), RoleId = operatorRole.RoleId, Status = "ACTIVE" }]);
+
+        await h.Health.CheckInternal(h.Camera.CameraId, default);
+        await h.Health.CheckInternal(h.Camera.CameraId, default);
+        Assert.Single(h.Store.Values.OfType<Notification>());
+        await h.Health.CheckInternal(h.Camera.CameraId, default);
+        await h.Health.CheckInternal(h.Camera.CameraId, default);
+
+        Assert.Collection(h.Store.Values.OfType<Notification>(),
+            opened => { Assert.Equal("CAMERA_HEALTH_OPENED", opened.NotificationType); Assert.Equal(h.Camera.CameraId, opened.CameraId); },
+            recovered => { Assert.Equal("CAMERA_HEALTH_RECOVERED", recovered.NotificationType); Assert.Equal(h.Camera.CameraId, recovered.CameraId); });
+        Assert.Equal(2, h.Store.Values.OfType<NotificationRecipient>().Count());
+        Assert.All(h.Store.Values.OfType<NotificationRecipient>(), r =>
+        {
+            Assert.Equal(adminId, r.UserId);
+            Assert.Equal("IN_APP", r.DeliveryChannel);
+        });
+    }
+
+    [Fact]
     public async Task VisualIssueUsesHysteresisAndDoesNotChangeConnectionStatus()
     {
         var h = Harness.Create(
@@ -111,7 +141,7 @@ public sealed class CameraHealthTests
             });
             var clock = new TestClock();
             var state = new CameraHealthRuntimeState(badObservationsToOpen: 3, goodObservationsToResolve: 2);
-            return new(store, camera, clock, new CameraHealth(store, new AdminUser(), new QueueStream(probes), clock, state));
+            return new(store, camera, clock, new CameraHealth(store, new AdminUser(), new QueueStream(probes), clock, state, new TaskNotifier(store, clock)));
         }
     }
 

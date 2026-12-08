@@ -31,7 +31,12 @@ Controller và use case cùng kiểm tra quyền; STAFF không đọc được d
 | Setup dashboard | GET /setup/overview (ADMIN, read-only saved-data snapshot) |
 | Health | GET /cameras/{id}/health; POST /cameras/{id}/health/check; GET /camera-health-events?cameraId=...&status=... |
 | Investigation | POST /camera-health-events/{id}/investigate; POST .../resolve |
+
+Camera health transitions create recipient-scoped IN_APP notifications for active Admins: CAMERA_HEALTH_OPENED (WARNING) and CAMERA_HEALTH_RECOVERED (INFO), one per issue transition. Repeated unchanged checks do not notify. Notification and health updates commit together; no schema change is required.
+
 | Development demo | POST /demo/cameras/{id}/state?online=false hoặc true |
+
+Camera health transitions create recipient-scoped IN_APP notifications for active Admins: CAMERA_HEALTH_OPENED (WARNING) and CAMERA_HEALTH_RECOVERED (INFO), one per issue transition. Repeated unchanged checks do not notify. Notification and health updates commit together; no schema change is required.
 
 Liveness `/health/live`, readiness `/health/ready` nằm ngoài prefix `/api`. Readiness chỉ kiểm tra SQL connectivity, không xác nhận schema/seed/AI/camera. Swagger JSON `/swagger/v1/swagger.json` và UI `/swagger` bật ở Development hoặc khi cấu hình tường minh `Swagger:Enabled=true`; schema được tạo trực tiếp từ controller và DTO. Route demo vẫn chỉ có trong Development.
 
@@ -232,9 +237,9 @@ ERD V6 đã có `SystemSetting`, `Notification`, `NotificationRecipient`, `UserD
 |---|---|---|
 | ADMIN | `GET /admin/settings/notifications` | Trả bốn policy FCM hiệu lực, `pushConfigured` và aggregate `updatedAt`. Nếu các row chưa được seed, effective defaults là master `false`, ba category `true`. Không trả credential/token. |
 | ADMIN | `PUT /admin/settings/notifications` | Body `{pushEnabled, taskOfferPushEnabled, taskUpdatePushEnabled, shiftSwapPushEnabled, expectedUpdatedAt}`. Upsert nguyên tử bốn key `notification.*`, ghi một `AuditLog`; stale version trả 409 `SETTINGS_CHANGED`. Bật master trước khi provider được cấu hình trả 422 `PUSH_NOT_CONFIGURED`. |
-| STAFF, OPERATOR, MANAGER | `GET /me/notifications` | Tối đa 100 `IN_APP` notification mới nhất của chính caller; không nhận `userId` từ client. |
-| STAFF, OPERATOR, MANAGER | `POST /me/notifications/read-all` | Đánh dấu read chỉ các `IN_APP` recipient row của caller; không đổi Task/Shift/Swap state. |
-| STAFF, OPERATOR, MANAGER | `POST /me/notifications/{notificationId}/read` | 204, idempotent; chỉ đánh dấu thông báo được chọn trong các `IN_APP` recipient row của caller. ID không tồn tại hoặc thuộc người khác không đổi dữ liệu. Không đổi Task/Shift/Swap state. Web Manager/Operator gọi khi mở nội dung thông báo. |
+| ADMIN, STAFF, OPERATOR, MANAGER | `GET /me/notifications` | Tối đa 100 `IN_APP` notification mới nhất của chính caller; không nhận `userId` từ client. |
+| ADMIN, STAFF, OPERATOR, MANAGER | `POST /me/notifications/read-all` | Đánh dấu read chỉ các `IN_APP` recipient row của caller; không đổi Task/Shift/Swap state. |
+| ADMIN, STAFF, OPERATOR, MANAGER | `POST /me/notifications/{notificationId}/read` | 204, idempotent; chỉ đánh dấu thông báo được chọn trong các `IN_APP` recipient row của caller. ID không tồn tại hoặc thuộc người khác không đổi dữ liệu. Không đổi Task/Shift/Swap state. Web Admin/Manager/Operator gọi khi mở nội dung thông báo. |
 | STAFF | `POST /me/devices` | Body `{fcmToken, platform, appVersion?, deviceId?}`; platform `ANDROID`/`IOS`. Idempotent theo token; `deviceId` hỗ trợ rotation. Response không trả raw token. |
 | STAFF | `DELETE /me/devices/{deviceId}` | Soft-revoke đúng device của caller, idempotent; device của user khác trả 404. |
 
@@ -270,7 +275,7 @@ Event `CLEARED` (tạm theo open point 5): task chưa ai nhận → offer `CANCE
 | STAFF | `POST /task-offers/{offerId}/respond` | Body `{response, plannedStartAt?, reason?}`. `HANDLE_NOW` → `IN_PROGRESS`; `HANDLE_LATER` → `ACCEPTED` + `plannedStartAt` (sau hiện tại, không quá giờ hết ca); `CANNOT_HANDLE` → offer `DECLINED`, cần `reason` là một trong `BUSY`, `UNAVAILABLE`, `NOT_QUALIFIED`, `OTHER`, trả `task: null`. Lỗi: 409 `TASK_ALREADY_TAKEN`, `OFFER_CLOSED`, `OFFER_EXPIRED`, `NOT_ON_SHIFT`, `WORKLOAD_LIMIT`, `SPECIALTY_MISMATCH`; 422 `REASON_REQUIRED`, `INVALID_DECLINE_REASON`, `INVALID_PLANNED_START`. Ai nhận hợp lệ trước thì được (transaction serializable + unique accepted-offer index). |
 | STAFF | `GET /me/tasks?status=ACCEPTED,IN_PROGRESS` | Mặc định ACCEPTED, IN_PROGRESS, SUBMITTED. |
 | STAFF | `POST /tasks/{taskId}/start` | `ACCEPTED` → `IN_PROGRESS`; 409 `TASK_NOT_ACCEPTED`. |
-| STAFF, OPERATOR, MANAGER | `GET /me/notifications`, `POST /me/notifications/read-all` | 100 thông báo in-app gần nhất của caller; xem Global notification settings ở trên. |
+| ADMIN, STAFF, OPERATOR, MANAGER | `GET /me/notifications`, `POST /me/notifications/read-all` | 100 thông báo in-app gần nhất của caller; xem Global notification settings ở trên. |
 | STAFF (người liên quan), ADMIN, OPERATOR, MANAGER | `GET /tasks/{taskId}` | Staff chỉ đọc task mình được offer hoặc được giao. |
 | ADMIN, OPERATOR, MANAGER | `GET /tasks?status=&needsAssignment=true` | Mặc định OFFERED, ACCEPTED, IN_PROGRESS, SUBMITTED; tối đa 200. |
 | OPERATOR | `GET /tasks/{taskId}/assignable-staff` | Staff đang trong ca, đúng specialty và còn dưới giới hạn task; `assignedToZone` đứng trước. |

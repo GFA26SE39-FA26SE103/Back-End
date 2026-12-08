@@ -12,9 +12,11 @@ public sealed class NotificationInboxTests
     [InlineData("STAFF")]
     [InlineData("OPERATOR")]
     [InlineData("MANAGER")]
+    [InlineData("ADMIN")]
     public async Task SupportedRolesReadOnlyTheirOwnRecipientRows(string role)
     {
         var world = new World(role);
+        Assert.Contains(role, Supermarket.Api.AccessRoles.NotificationRecipient.Split(','));
         var mine = world.Add("TASK_NEEDS_ASSIGNMENT", world.User.UserId, Now);
         world.Add("SHIFT_PUBLISHED", Guid.NewGuid(), Now.AddMinutes(1));
 
@@ -57,7 +59,7 @@ public sealed class NotificationInboxTests
     [Fact]
     public async Task UnsupportedRoleCannotUseRecipientFeed()
     {
-        var world = new World("ADMIN");
+        var world = new World("UNKNOWN");
 
         var error = await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => world.Inbox.List(default));
 

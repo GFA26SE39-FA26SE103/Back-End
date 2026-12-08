@@ -1,7 +1,7 @@
 using Supermarket.Domain;
 namespace Supermarket.Application;
 
-public sealed class CameraHealth(ISetupStore store, ICurrentUser current, ICameraStream streams, IClock clock, CameraHealthRuntimeState runtime)
+public sealed class CameraHealth(ISetupStore store, ICurrentUser current, ICameraStream streams, IClock clock, CameraHealthRuntimeState runtime, TaskNotifier notifier)
 {
     public async Task<CameraHealthView> Get(Guid id, CancellationToken ct)
     {
@@ -57,6 +57,21 @@ public sealed class CameraHealth(ISetupStore store, ICurrentUser current, ICamer
                     await store.Update(health, ct);
                 }
                 await store.Update(camera, ct);
+                if (transition.OpenIssues.Length > 0 || transition.ResolvedIssues.Length > 0)
+                {
+                    var admins = await notifier.RoleUsers("ADMIN", ct);
+                    if (admins.Count > 0)
+                    {
+                        foreach (var eventType in transition.OpenIssues)
+                            await notifier.Broadcast("CAMERA_HEALTH_OPENED", $"Camera {camera.Code} needs attention",
+                                eventType.Replace('_', ' ').ToLowerInvariant() + ".", admins, eventType, ct,
+                                severity: "WARNING", cameraId: cameraId);
+                        foreach (var eventType in transition.ResolvedIssues)
+                            await notifier.Broadcast("CAMERA_HEALTH_RECOVERED", $"Camera {camera.Code}: health issue resolved",
+                                eventType.Replace('_', ' ').ToLowerInvariant() + " resolved.", admins, eventType, ct,
+                                cameraId: cameraId);
+                    }
+                }
                 return transition.View;
             }, ct);
         }, ct);
