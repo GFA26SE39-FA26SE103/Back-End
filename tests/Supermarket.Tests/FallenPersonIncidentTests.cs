@@ -77,6 +77,31 @@ public sealed class FallenPersonIncidentTests
     }
 
     [Fact]
+    public async Task AnyCheckedInStaffInTheZoneIsOfferedTheFallResponseWhateverTheirSpecialty()
+    {
+        var w = new World();
+        var floorStaff = w.OnShiftStaff(checkedIn: true);
+        var notCheckedIn = w.OnShiftStaff(checkedIn: false);
+        await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+
+        var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
+        var offer = Assert.Single(w.Store.Values.OfType<TaskOffer>(), o => o.TaskId == task.TaskId);
+        Assert.Equal(floorStaff, offer.StaffUserId); // a Floor Staff member, not a Security Guard
+        Assert.DoesNotContain(w.Store.Values.OfType<TaskOffer>(), o => o.StaffUserId == notCheckedIn);
+        Assert.DoesNotContain(w.Store.Values.OfType<Notification>(), n => n.NotificationType == TaskNotifier.NeedsAssignment);
+    }
+
+    [Fact]
+    public async Task WithNobodyOnShiftTheOperatorIsToldThatNoOfferWasSent()
+    {
+        var w = new World();
+        await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+        var notice = Assert.Single(w.Store.Values.OfType<Notification>(), n => n.NotificationType == TaskNotifier.NeedsAssignment);
+        Assert.Contains("so no offer was sent", notice.Message);
+        Assert.Empty(w.Store.Values.OfType<TaskOffer>());
+    }
+
+    [Fact]
     public async Task NothingIsCreatedWithoutSchemaForAnInactiveTypeAStaleZoneOrAnAlreadyEndedEpisode()
     {
         var w = new World();
@@ -204,6 +229,21 @@ public sealed class FallenPersonIncidentTests
                 PriorityCode = "CRITICAL", ResponseTargetSec = 60, ResolutionTargetSec = 900, OfferTimeoutSec = 20, WarningPercent = 80 });
             Camera = new MonitoringCameraSnapshot(CameraId, new CameraConnection(), "fingerprint",
                 [new MonitoringZoneSnapshot(ZoneId, "Beverage Aisle", ConfigId, ConfigVersion, [], 0.5m, [])]);
+        }
+
+        /// <summary>A Floor Staff member (not a Security Guard) on today's 14:00–18:00 shift in the fall Zone.</summary>
+        public Guid OnShiftStaff(bool checkedIn)
+        {
+            var staffRole = Store.Values.OfType<Role>().SingleOrDefault(r => r.Name == "STAFF") ?? new Role { RoleId = Guid.NewGuid(), Name = "STAFF" };
+            if (!Store.Values.Contains(staffRole)) Store.Values.Add(staffRole);
+            var shift = Store.Values.OfType<Shift>().SingleOrDefault() ?? new Shift { ShiftId = Guid.NewGuid(), Name = "Afternoon", StartTime = new(14, 0), EndTime = new(18, 0) };
+            if (!Store.Values.Contains(shift)) Store.Values.Add(shift);
+            var user = new UserAccount { UserId = Guid.NewGuid(), RoleId = staffRole.RoleId, FullName = "Floor Staff", Status = "ACTIVE", SpecialtyId = Guid.NewGuid() };
+            var assignment = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = user.UserId, ShiftId = shift.ShiftId,
+                WorkDate = new(2026, 12, 3), Status = ShiftAssignmentStatus.Scheduled, CheckInAt = checkedIn ? Now.AddHours(-1) : null };
+            Store.Values.AddRange([user, assignment, new StaffZoneAssignment { StaffZoneAssignmentId = Guid.NewGuid(),
+                ShiftAssignmentId = assignment.ShiftAssignmentId, ZoneId = ZoneId, Status = "ACTIVE", AssignedAt = Now.AddHours(-2) }]);
+            return user.UserId;
         }
 
         public FallenPersonIncidents Writer(bool schemaReady = true)

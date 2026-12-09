@@ -40,6 +40,17 @@ public sealed class TaskTypeSlaPoliciesController(TaskTypeSlaPolicies policies) 
         => policies.Save(taskTypeId, request, ct);
 }
 
+/// <summary>Which Staff specialties take each TaskType (the SLA policies page); a saved rule applies to new dispatch at once.</summary>
+[ApiController, Authorize(Roles = AccessRoles.Admin), Route("api/task-types")]
+public sealed class TaskTypeSpecialtyRulesController(TaskTypeSpecialtyRules rules) : ControllerBase
+{
+    [HttpGet("specialty-rules")] public Task<TaskTypeSpecialtyRuleView[]> List(CancellationToken ct) => rules.List(ct);
+
+    [HttpPut("{taskTypeId:guid}/specialty-rule")]
+    public Task<TaskTypeSpecialtyRuleView> Save(Guid taskTypeId, TaskTypeSpecialtyRuleSaveRequest request, CancellationToken ct)
+        => rules.Save(taskTypeId, request, ct);
+}
+
 [ApiController, Authorize(Roles = AccessRoles.Admin), Route("api/incident-types/{incidentTypeId:guid}/sla-policy")]
 public sealed class IncidentTypeSlaPolicyController(IncidentSlaPolicies policies) : ControllerBase
 {
