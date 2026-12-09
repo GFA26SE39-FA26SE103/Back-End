@@ -114,10 +114,11 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
         var task = UseCase.Found(await store.Find<WorkTask>(taskId, ct));
         var excluded = await RejectedPerformers(taskId, ct);
         var onShift = await roster.OnShift(clock.UtcNow, ct);
-        var specialty = task.TaskTypeId is { } taskTypeId ? (await store.Find<TaskType>(taskTypeId, ct))?.RequiredSpecialtyId : null;
+        var type = task.TaskTypeId is { } taskTypeId ? await store.Find<TaskType>(taskTypeId, ct) : null;
+        var rule = type is null ? null : await TaskSpecialtyRules.Load(store, type, ct);
         // Historical/manual tasks may predate V7 TaskType data. Enforce specialty whenever
         // the task is typed; keep those legacy tasks manually assignable for migration safety.
-        return onShift.Where(s => (specialty is null || s.User.SpecialtyId == specialty)
+        return onShift.Where(s => (rule is null || rule.Allows(s.User.SpecialtyId))
                 && s.ActiveTasks < TaskRules.MaxActiveTasks && !excluded.Contains(s.User.UserId))
             .Select(s => new AssignableStaffView(s.User.UserId, s.User.FullName, s.ZoneIds.Contains(task.ZoneId), s.ActiveTasks, s.EndsAt))
             .OrderByDescending(s => s.AssignedToZone).ThenBy(s => s.ActiveTasks).ThenBy(s => s.FullName).ToArray();

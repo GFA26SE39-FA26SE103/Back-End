@@ -60,14 +60,15 @@ public sealed class StaffRoster(ISetupStore store, StoreCalendar calendar)
     {
         var taskType = task.TaskTypeId is { } taskTypeId ? await store.Find<TaskType>(taskTypeId, ct) : null;
         if (taskType is null) return [];
+        var rule = await TaskSpecialtyRules.Load(store, taskType, ct);
         return (await OnShift(now, ct)).Where(s => s.ZoneIds.Any(zoneIds.Contains)
             && s.ActiveTasks < TaskRules.MaxActiveTasks
-            && s.User.SpecialtyId == taskType.RequiredSpecialtyId).ToList();
+            && rule.Allows(s.User.SpecialtyId)).ToList();
     }
     public async Task<bool> HasRequiredSpecialty(WorkTask task, UserAccount staff, CancellationToken ct)
     {
         var taskType = task.TaskTypeId is { } taskTypeId ? await store.Find<TaskType>(taskTypeId, ct) : null;
-        return taskType is not null && staff.SpecialtyId == taskType.RequiredSpecialtyId;
+        return taskType is not null && (await TaskSpecialtyRules.Load(store, taskType, ct)).Allows(staff.SpecialtyId);
     }
     public async Task<Dictionary<Guid, int>> Workload(IEnumerable<Guid> userIds, CancellationToken ct)
     {
@@ -348,7 +349,10 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
             await notifier.Send(TaskNotifier.Offer, $"{task.Priority} · New task", task.Title, task, recipients, scope, ct, cameraId);
             return true;
         }
-        return await NeedsOperator(task, "No eligible Staff accepted the task after all Zone and Floor dispatch rings were exhausted.", ct);
+        // Say which exception it is: nobody could be offered the task, or everyone offered declined or let it expire.
+        return await NeedsOperator(task, offers.Any(o => o.DispatchScope != TaskDispatchScope.Manual)
+            ? "No eligible Staff accepted the task after all Zone and Floor dispatch rings were exhausted."
+            : "No eligible Staff was on shift in any Zone or Floor dispatch ring, so no offer was sent.", ct);
     }
 
     private async Task<Guid[]> RingZoneIds(Guid taskZoneId, string scope, CancellationToken ct)

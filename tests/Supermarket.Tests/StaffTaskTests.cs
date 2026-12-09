@@ -58,6 +58,46 @@ public sealed class StaffTaskTests
     }
 
     [Fact]
+    public async Task AdminChoosesWhichSpecialtiesTakeATaskTypeAndDispatchFollowsIt()
+    {
+        var w = new World();
+        var cashier = w.Staff("An", checkedIn: true);
+        var janitor = w.Staff("Binh", checkedIn: true);
+        var operatorId = w.User("OPERATOR", "Op");
+        var janitorSpecialty = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-03", Name = "Janitor" };
+        w.Store.Values.Add(janitorSpecialty);
+        w.Store.Values.OfType<UserAccount>().Single(u => u.UserId == janitor).SpecialtyId = janitorSpecialty.SpecialtyId;
+        var taskType = w.Store.Values.OfType<TaskType>().Single();
+        var admin = new TaskTypeSpecialtyRules(w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
+
+        var before = Assert.Single(await admin.List(default));
+        Assert.True(before.UsesDefault);
+        Assert.Equal(new[] { taskType.RequiredSpecialtyId }, before.SpecialtyIds);
+
+        // Replace the cashier specialty with the janitor one: only the janitor is offered the task.
+        var saved = await admin.Save(taskType.TaskTypeId, new(false, [janitorSpecialty.SpecialtyId]), default);
+        Assert.Equal((false, false), (saved.UsesDefault, saved.AnySpecialty));
+        w.Policy();
+        var ev = await w.Raise("CRITICAL");
+        var task = Assert.Single(w.Tasks, t => t.EventId == ev.EventId);
+        Assert.Equal(new[] { janitor }, w.Offers(task).Select(o => o.StaffUserId).ToArray());
+        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "UPDATE_TASK_TYPE_SPECIALTIES");
+
+        // Any specialty: both are now eligible for manual assignment too.
+        await admin.Save(taskType.TaskTypeId, new(true, null), default);
+        var assignable = await w.Operator(operatorId).AssignableStaff(task.TaskId, default);
+        Assert.Equal(new[] { cashier, janitor }.Order(), assignable.Select(a => a.UserId).Order());
+        Assert.Single(w.Store.Values.OfType<SystemSetting>()); // updated in place
+
+        Assert.Equal("TASK_TYPE_SPECIALTY_REQUIRED", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            admin.Save(taskType.TaskTypeId, new(false, []), default))).Code);
+        Assert.Equal("STAFF_SPECIALTY_NOT_FOUND", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            admin.Save(taskType.TaskTypeId, new(false, [Guid.NewGuid()]), default))).Code);
+        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            new TaskTypeSpecialtyRules(w.Store, new MonitoringSetupTests.User("MANAGER"), w.Clock).List(default))).Code);
+    }
+
+    [Fact]
     public async Task NoSpecialtyEligibleAssigneeCreatesAnOperatorExceptionWithoutAnOffer()
     {
         var w = new World();

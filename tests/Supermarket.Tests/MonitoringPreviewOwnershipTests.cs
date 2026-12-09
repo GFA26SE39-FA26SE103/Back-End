@@ -15,9 +15,62 @@ public sealed class MonitoringPreviewOwnershipTests
         Assert.Equal(0,client.Starts); Assert.Equal(2,client.Attaches);
         Assert.Equal(1,client.Releases); Assert.Equal(0,client.ForceStops);
         h.Configuration.Status="DRAFT";
+        h.Configuration.ConfidenceThreshold=.91m;
         var owned=new Owner(); preview=new(h.Store,new MonitoringSetupTests.User("ADMIN"),client,owned);
+        var draft=await preview.Start(h.Camera.CameraId,default,h.Zone.ZoneId);
+        Assert.Equal("MONITORING",draft.Purpose);Assert.Equal(3,client.Attaches);Assert.Equal(0,client.Starts);
+        await preview.Stop(h.Camera.CameraId,draft.ViewerLeaseId!.Value,default);
+        Assert.Equal(2,client.Releases);Assert.Equal(0,client.ForceStops);
+        Assert.Equal("DRAFT",h.Configuration.Status);Assert.Equal(.91m,h.Configuration.ConfidenceThreshold);
+    }
+
+    [Fact]
+    public async Task AnotherActiveZoneOnTheSameCameraAllowsDraftPreviewWithMultipleRois()
+    {
+        var h=new MonitoringSetupTests.Harness();
+        h.Configuration.Status="DRAFT";h.Configuration.ConfidenceThreshold=.82m;
+        var other=new Supermarket.Domain.Zone {ZoneId=Guid.NewGuid(),FloorId=h.Zone.FloorId,Status="ACTIVE"};
+        h.Store.Values.AddRange([other,new Supermarket.Domain.MonitoringConfiguration {ConfigId=Guid.NewGuid(),ZoneId=other.ZoneId,Status="ACTIVE",ConfidenceThreshold=.4m},
+            new Supermarket.Domain.CameraZoneMapping {CameraZoneId=Guid.NewGuid(),CameraId=h.Camera.CameraId,ZoneId=other.ZoneId,RoiPolygon="[{\"x\":0,\"y\":0},{\"x\":1,\"y\":0},{\"x\":0,\"y\":1}]"},
+            new Supermarket.Domain.CameraZoneMapping {CameraZoneId=Guid.NewGuid(),CameraId=h.Camera.CameraId,ZoneId=h.Zone.ZoneId,RoiPolygon="[{\"x\":0.5,\"y\":0.5},{\"x\":1,\"y\":0.5},{\"x\":1,\"y\":1}]"}]);
+        var client=new Client();var preview=new AiPreview(h.Store,new MonitoringSetupTests.User("ADMIN"),client);
+        var started=await preview.Start(h.Camera.CameraId,default,h.Zone.ZoneId);
+        Assert.Equal("MONITORING",started.Purpose);Assert.Equal(1,client.Attaches);Assert.Equal(0,client.Starts);
+        await preview.Stop(h.Camera.CameraId,started.ViewerLeaseId!.Value,default);
+        Assert.Equal(1,client.Releases);Assert.Equal(0,client.ForceStops);
+        Assert.Equal("DRAFT",h.Configuration.Status);
+    }
+
+    [Fact]
+    public async Task DraftViewerWaitsForTheMonitoringWorkerInsteadOfStartingAReplacement()
+    {
+        var h=new MonitoringSetupTests.Harness();var client=new Client {WorkerRunning=false};
+        var preview=new AiPreview(h.Store,new MonitoringSetupTests.User("ADMIN"),client,new Owner());
         var error=await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(()=>preview.Start(h.Camera.CameraId,default,h.Zone.ZoneId));
-        Assert.Equal("AI_SESSION_MONITORING_OWNED",error.Code); Assert.Equal(0,client.ForceStops);
+        Assert.Equal("AI_MONITORING_START_PENDING",error.Code);Assert.Equal(0,client.Starts);Assert.Equal(0,client.ForceStops);
+    }
+
+    [Fact]
+    public async Task MonitoringAcquiringTheCameraDuringPreviewStartAttachesWithoutForceStop()
+    {
+        var h=new MonitoringSetupTests.Harness();
+        var client=new Client {StartError=new Supermarket.Application.ApplicationException("AI_SESSION_MONITORING_OWNED","Monitoring acquired the camera.",409)};
+        var preview=new AiPreview(h.Store,new MonitoringSetupTests.User("ADMIN"),client);
+        var started=await preview.Start(h.Camera.CameraId,default,h.Zone.ZoneId);
+        Assert.Equal("MONITORING",started.Purpose);Assert.Equal(1,client.Attaches);Assert.Equal(0,client.ForceStops);
+    }
+
+    [Theory]
+    [InlineData(false,"ZONE_NOT_MAPPED")]
+    [InlineData(true,"ROI_INVALID")]
+    public async Task SharedDraftPreviewStillValidatesTheSelectedZoneMapping(bool invalidRoi,string code)
+    {
+        var h=new MonitoringSetupTests.Harness();
+        var mapping=Assert.Single(h.Store.Values.OfType<Supermarket.Domain.CameraZoneMapping>());
+        if(invalidRoi)mapping.RoiPolygon="invalid json";else mapping.Status="INACTIVE";
+        var client=new Client();var preview=new AiPreview(h.Store,new MonitoringSetupTests.User("ADMIN"),client,new Owner());
+        var error=await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(()=>preview.Start(h.Camera.CameraId,default,h.Zone.ZoneId));
+        Assert.Equal(code,error.Code);Assert.Equal(0,client.Attaches);Assert.Equal(0,client.Starts);Assert.Equal(0,client.ForceStops);
     }
 
     [Fact]
