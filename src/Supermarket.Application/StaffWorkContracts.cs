@@ -10,7 +10,10 @@ public sealed record TaskOfferView(Guid OfferId, Guid TaskId, string Origin, str
     string Priority, string? VerificationMode, string? VerificationMethod, Guid ZoneId, string ZoneName, string? CameraCode, string? CameraName,
     decimal? MetricValue, string? MeasurementMode, string? MeasurementUnit,
     DateTime CreatedAt, int Recipients, int Attempt, int MaxAttempts, DateTime? NextAlertAt, string Status, string? ClosedReason, DateTime? EventClearedAt,
-    Guid StaffUserId, string? StaffName, Guid DispatchCycleId, int WaveNumber, string DispatchScope, DateTime ExpiresAt, DateTime? RespondedAt);
+    Guid StaffUserId, string? StaffName, Guid DispatchCycleId, int WaveNumber, string DispatchScope, DateTime ExpiresAt, DateTime? RespondedAt)
+{
+    public TaskDetectionEvidenceView[] DetectionEvidence { get; init; } = [];
+}
 public sealed record TaskResponseRequest(string Response, DateTime? PlannedStartAt, string? Reason);
 public sealed record TaskResponseResult(string Response, StaffTaskView? Task);
 
@@ -21,7 +24,12 @@ public sealed record StaffTaskView(Guid TaskId, string Origin, string SourceCode
     DateTime? EventClearedAt, bool NeedsAssignment, DateTime UpdatedAt, Guid? SlaPolicyId, string? SlaPriorityCode, int? SlaPolicyVersion,
     DateTime? ResponseDeadlineAt, DateTime? ResolutionDeadlineAt,
     // L4 (Operator web): cumulative rejections, the Staff member a manual assignment is waiting on, and why the last assignment ended.
-    int RejectionCount = 0, Guid? PendingManualStaffUserId = null, string? PendingManualStaffName = null, string? LastAssignmentEndReason = null);
+    int RejectionCount = 0, Guid? PendingManualStaffUserId = null, string? PendingManualStaffName = null, string? LastAssignmentEndReason = null)
+{
+    public TaskDetectionEvidenceView[] DetectionEvidence { get; init; } = [];
+}
+
+public sealed record TaskDetectionEvidenceView(string Priority, DateTime CapturedAt, string ImageUrl);
 
 public sealed record NotificationView(Guid NotificationId, string Type, string Title, string Message, string? Severity, Guid? TaskId, Guid? EventId,
     DateTime CreatedAt, DateTime? ReadAt);

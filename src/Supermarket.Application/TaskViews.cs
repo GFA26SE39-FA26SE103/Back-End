@@ -37,7 +37,10 @@ public sealed class TaskViews(ISetupStore store)
                 t.CreatedAt, t.AssignedAt, t.AcceptedAt, t.PlannedStartAt, t.StartedAt, t.SubmittedAt, ev?.ClearedAt, needsAssignment, t.UpdatedAt,
                 t.SlaPolicyId, sla?.PriorityCode, sla?.PolicyVersion, t.ResponseDeadlineAt ?? sla?.ResponseDeadlineAt,
                 t.ResolutionDeadlineAt ?? sla?.ResolutionDeadlineAt,
-                t.RejectionCount, manualStaff, manualStaff is { } staffId ? names.GetValueOrDefault(staffId) : null, lastEnded);
+                t.RejectionCount, manualStaff, manualStaff is { } staffId ? names.GetValueOrDefault(staffId) : null, lastEnded)
+            {
+                DetectionEvidence = Evidence(t, ev, $"/api/tasks/{t.TaskId}/detection-evidence")
+            };
         }).ToArray();
     }
 
@@ -65,9 +68,18 @@ public sealed class TaskViews(ISetupStore store)
                 t.ZoneId, context.Zones.GetValueOrDefault(t.ZoneId)?.Name ?? "", camera?.Code, camera?.Name, ev?.MetricValue, mode, unit,
                 o.OfferedAt, manual ? 1 : allOffers.Count(a => a.TaskId == t.TaskId && a.DispatchCycleId == o.DispatchCycleId),
                 attempt, offerMaxAttempts, next, o.Status, o.DeclineReasonCode, ev?.ClearedAt,
-                o.StaffUserId, staffNames.GetValueOrDefault(o.StaffUserId), o.DispatchCycleId, o.WaveNumber, o.DispatchScope, o.ExpiresAt, o.RespondedAt);
+                o.StaffUserId, staffNames.GetValueOrDefault(o.StaffUserId), o.DispatchCycleId, o.WaveNumber, o.DispatchScope, o.ExpiresAt, o.RespondedAt)
+            {
+                DetectionEvidence = Evidence(t, ev, $"/api/task-offers/{o.OfferId}/detection-evidence")
+            };
         }).ToArray();
     }
+
+    private static TaskDetectionEvidenceView[] Evidence(WorkTask task, OperationalEvent? source, string path) =>
+        task.OriginType == TaskOrigin.OperationalEvent && source is not null
+            ? OperationalEventEvidence.Views(source.MetadataJson).Select(frame =>
+                new TaskDetectionEvidenceView(frame.Priority,frame.CapturedAt,$"{path}/{frame.Priority}")).ToArray()
+            : [];
 
     private sealed record Context(Dictionary<Guid, Zone> Zones, Dictionary<Guid, OperationalEvent> Events, Dictionary<Guid, Camera> Cameras,
         Dictionary<Guid, OperationalEventType> EventTypes, Dictionary<Guid, string?> FirstOfferPriority);

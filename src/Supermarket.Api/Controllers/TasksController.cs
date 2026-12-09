@@ -5,7 +5,7 @@ using Supermarket.Application;
 namespace Supermarket.Api.Controllers;
 
 [ApiController, Authorize, Route("api/tasks")]
-public sealed class TasksController(StaffTasks staff, OperatorTasks operators, TaskEvidenceWork evidence) : ControllerBase
+public sealed class TasksController(StaffTasks staff, OperatorTasks operators, TaskEvidenceWork evidence, TaskDetectionEvidence detection) : ControllerBase
 {
     [HttpGet, Authorize(Roles = AccessRoles.Viewer)] public Task<StaffTaskView[]> List([FromQuery] string? status, [FromQuery] bool needsAssignment, CancellationToken ct) => operators.List(status, needsAssignment, ct);
     [HttpPost("manual"), Authorize(Roles = AccessRoles.Operator)] public Task<StaffTaskView> CreateManual(ManualTaskRequest request, CancellationToken ct) => operators.CreateManual(request, ct);
@@ -13,6 +13,14 @@ public sealed class TasksController(StaffTasks staff, OperatorTasks operators, T
     [HttpPost("{taskId:guid}/start"), Authorize(Roles = AccessRoles.Staff)] public Task<StaffTaskView> Start(Guid taskId, CancellationToken ct) => staff.Start(taskId, ct);
     [HttpGet("{taskId:guid}/assignable-staff"), Authorize(Roles = AccessRoles.Operator)] public Task<AssignableStaffView[]> AssignableStaff(Guid taskId, CancellationToken ct) => operators.AssignableStaff(taskId, ct);
     [HttpPost("{taskId:guid}/assign"), Authorize(Roles = AccessRoles.Operator)] public Task<StaffTaskView> Assign(Guid taskId, TaskAssignRequest request, CancellationToken ct) => operators.Assign(taskId, request, ct);
+
+    [HttpGet("{taskId:guid}/detection-evidence/{priority}"), Authorize(Roles = AccessRoles.TaskReader)]
+    public async Task<IActionResult> DetectionEvidence(Guid taskId, string priority, CancellationToken ct)
+    {
+        var file = await detection.ForTask(taskId, priority.ToUpperInvariant(), ct);
+        Response.Headers.CacheControl = "private, no-store";
+        return File(file.Content, file.ContentType);
+    }
 
     // MF-03 completion: Staff uploads photos and submits; an independent Operator verifies or rejects.
     [HttpGet("{taskId:guid}/evidence"), Authorize(Roles = AccessRoles.TaskReader)] public Task<TaskEvidenceView> Evidence(Guid taskId, CancellationToken ct) => evidence.Get(taskId, ct);
