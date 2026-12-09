@@ -153,7 +153,7 @@ public sealed class FallDetectionControl(FallDetectionSwitch fallSwitch, ISetupS
     }
 }
 
-public enum FallIncidentOutcome { Created, Existing, Linked, Ended, Ignored, Unavailable }
+public enum FallIncidentOutcome { Created, Existing, Duplicate, Ended, Ignored, Unavailable }
 
 public sealed record FallIncidentResult(FallIncidentOutcome Outcome, Guid? IncidentId = null, string? Reason = null);
 
@@ -171,8 +171,7 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
     TaskNotifier notifier, IFallDetectionSchema schema)
 {
     public const string IncidentTypeCode = "FALLEN_PERSON", ResponseTaskTypeCode = "TT-16", SourceType = "AI_DETECTION",
-        DetectorCode = "FALLEN_PERSON_POSE_V1", DetectedNotice = "FALLEN_PERSON_DETECTED",
-        AdditionalNotice = "FALLEN_PERSON_ADDITIONAL";
+        DetectorCode = "FALLEN_PERSON_POSE_V1", DetectedNotice = "FALLEN_PERSON_DETECTED";
     private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED", "CANCELLED"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -196,29 +195,13 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
                 // The person getting up never closes the Incident: closure follows the verified TT-16 (BR-22).
                 return new FallIncidentResult(ended ? FallIncidentOutcome.Ended : FallIncidentOutcome.Existing, known.IncidentId);
             }
-            var open = await OpenDetections(camera.CameraId, zone.ZoneId, ct);
-            // A second person already linked to an open Incident: keep its timestamps, never a new Incident.
-            foreach (var detection in open)
-            {
-                var links = Links(detection);
-                if (links.FirstOrDefault(l => l.SessionId == batch.SessionId && l.EpisodeId == fall.EpisodeId) is not { } link) continue;
-                var ended = fall.State == "CLEARED" && link.EndedAt is null;
-                var updated = link with { LastObservedAt = observedAt > link.LastObservedAt ? observedAt : link.LastObservedAt,
-                    EndedAt = ended ? observedAt : link.EndedAt };
-                SaveLinks(detection, links.Select(l => l == link ? updated : l).ToList());
-                await store.Update(detection, ct);
-                return new FallIncidentResult(ended ? FallIncidentOutcome.Ended : FallIncidentOutcome.Existing, detection.IncidentId);
-            }
             if (fall.State != "FALLEN") return new FallIncidentResult(FallIncidentOutcome.Ignored, Reason: "EPISODE_ALREADY_ENDED");
 
             var type = (await store.List<IncidentType>(t => t.Code == IncidentTypeCode, ct)).SingleOrDefault();
             if (type is null || type.Status != "ACTIVE") return new FallIncidentResult(FallIncidentOutcome.Ignored, Reason: "INCIDENT_TYPE_INACTIVE");
 
-            // Option B: while someone of an open Incident is still down in this Camera and Zone, another person is the same
-            // emergency scene (or the same person under a new track) — link it and tell the Operator. Once everyone of
-            // that Incident is up, a new fall is a new Incident even if the old TT-16 is not verified yet.
-            if (open.FirstOrDefault(d => d.EndedAt is null || Links(d).Any(l => l.EndedAt is null)) is { } active)
-                return await Link(active, camera, zone, batch, fall, observedAt, ct);
+            var open = await OpenIncident(camera.CameraId, zone.ZoneId, ct);
+            if (open is not null) return new FallIncidentResult(FallIncidentOutcome.Duplicate, open, "OPEN_INCIDENT_EXISTS");
 
             var cameraName = (await store.Find<Camera>(camera.CameraId, ct))?.Name ?? "Camera";
             var now = clock.UtcNow;
@@ -266,64 +249,13 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
         return true;
     }, ct);
 
-    /// <summary>Detections of FALLEN_PERSON Incidents of this Camera and Zone that are not closed, dismissed or cancelled.</summary>
-    private async Task<List<IncidentDetection>> OpenDetections(Guid cameraId, Guid zoneId, CancellationToken ct)
+    private async Task<Guid?> OpenIncident(Guid cameraId, Guid zoneId, CancellationToken ct)
     {
         var detections = await store.List<IncidentDetection>(d => d.CameraId == cameraId && d.ZoneId == zoneId, ct);
-        if (detections.Count == 0) return [];
+        if (detections.Count == 0) return null;
         var ids = detections.Select(d => d.IncidentId).ToList();
-        var open = (await store.List<Incident>(i => ids.Contains(i.IncidentId) && i.ClosedAt == null && !EndedStatuses.Contains(i.Status), ct))
-            .Select(i => i.IncidentId).ToHashSet();
-        return detections.Where(d => open.Contains(d.IncidentId)).OrderBy(d => d.DetectedAt).ToList();
-    }
-
-    private async Task<FallIncidentResult> Link(IncidentDetection detection, MonitoringCameraSnapshot camera, MonitoringZoneSnapshot zone,
-        AiMeasurementBatch batch, AiFallObservation fall, DateTime observedAt, CancellationToken ct)
-    {
-        var links = Links(detection);
-        links.Add(new FallEpisodeLink(batch.SessionId, fall.EpisodeId, fall.TrackId, observedAt, observedAt, null));
-        SaveLinks(detection, links);
-        await store.Update(detection, ct);
-        var cameraName = (await store.Find<Camera>(camera.CameraId, ct))?.Name ?? "Camera";
-        var people = links.Count(l => l.EndedAt is null) + (detection.EndedAt is null ? 1 : 0);
-        var title = "Another fallen person detected";
-        var message = $"{zone.ZoneName}: {cameraName} detected another person lying on the floor ({people} people down). "
-            + "It is linked to the open Fallen person Incident; send more help if needed.";
-        var tasks = await store.List<WorkTask>(t => t.IncidentId == detection.IncidentId && t.IsMandatory, ct);
-        var task = tasks.OrderBy(t => t.CreatedAt).FirstOrDefault();
-        var recipients = await notifier.Operators(ct);
-        if (task?.CurrentAssigneeUserId is { } assignee) recipients.Add(assignee);
-        if (task is not null)
-            await notifier.Send(AdditionalNotice, title, message, task, recipients, "OPERATOR", ct, camera.CameraId);
-        else
-            await notifier.Broadcast(AdditionalNotice, title, message, recipients, "OPERATOR", ct, severity: "CRITICAL", cameraId: camera.CameraId);
-        await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), Action = "LINK_AI_FALL_EPISODE", EntityType = "Incident",
-            EntityId = detection.IncidentId, Reason = DetectorCode, CreatedAt = clock.UtcNow, ResultStatus = "SUCCESS",
-            NewValuesJson = JsonSerializer.Serialize(new { camera.CameraId, zone.ZoneId, fall.EpisodeId, fall.TrackId }, Json) }, ct);
-        return new FallIncidentResult(FallIncidentOutcome.Linked, detection.IncidentId);
-    }
-
-    /// <summary>Other people's episodes of the same Incident, kept in the detection metadata (no schema change).</summary>
-    private sealed record FallEpisodeLink(Guid SessionId, Guid EpisodeId, int TrackId, DateTime FirstObservedAt, DateTime LastObservedAt, DateTime? EndedAt);
-
-    private static List<FallEpisodeLink> Links(IncidentDetection detection)
-    {
-        if (string.IsNullOrWhiteSpace(detection.MetadataJson)) return [];
-        try
-        {
-            var node = System.Text.Json.Nodes.JsonNode.Parse(detection.MetadataJson) as System.Text.Json.Nodes.JsonObject;
-            return node?["linkedEpisodes"]?.Deserialize<List<FallEpisodeLink>>(Json) ?? [];
-        }
-        catch (JsonException) { return []; }
-    }
-
-    private static void SaveLinks(IncidentDetection detection, List<FallEpisodeLink> links)
-    {
-        System.Text.Json.Nodes.JsonObject node;
-        try { node = System.Text.Json.Nodes.JsonNode.Parse(detection.MetadataJson ?? "{}") as System.Text.Json.Nodes.JsonObject ?? []; }
-        catch (JsonException) { node = []; }
-        node["linkedEpisodes"] = JsonSerializer.SerializeToNode(links, Json);
-        detection.MetadataJson = node.ToJsonString();
+        return (await store.List<Incident>(i => ids.Contains(i.IncidentId) && i.ClosedAt == null && !EndedStatuses.Contains(i.Status), ct))
+            .Select(i => (Guid?)i.IncidentId).FirstOrDefault();
     }
 
     private async Task<string?> AssignSla(Incident incident, CancellationToken ct)

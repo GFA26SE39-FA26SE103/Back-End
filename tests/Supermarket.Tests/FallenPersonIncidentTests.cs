@@ -60,52 +60,20 @@ public sealed class FallenPersonIncidentTests
     }
 
     [Fact]
-    public async Task AnotherPersonDownWhileTheFirstIsStillDownIsLinkedAndTheOperatorIsTold()
-    {
-        var w = new World(); var writer = w.Writer(); var second = Guid.NewGuid();
-        var first = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
-        var linked = await writer.Observe(w.Camera, w.Batch(4), w.Fall("FALLEN", second), default);
-        var again = await writer.Observe(w.Camera, w.Batch(5, Now.AddSeconds(2)), w.Fall("FALLEN", second), default);
-        var up = await writer.Observe(w.Camera, w.Batch(6, Now.AddSeconds(9)), w.Fall("CLEARED", second), default);
-
-        Assert.Equal((FallIncidentOutcome.Linked, first.IncidentId), (linked.Outcome, linked.IncidentId));
-        Assert.Equal((FallIncidentOutcome.Existing, first.IncidentId), (again.Outcome, again.IncidentId));
-        Assert.Equal((FallIncidentOutcome.Ended, first.IncidentId), (up.Outcome, up.IncidentId));
-        Assert.Single(w.Store.Values.OfType<Incident>()); Assert.Single(w.Store.Values.OfType<WorkTask>());
-        var notice = Assert.Single(w.Store.Values.OfType<Notification>(), n => n.NotificationType == FallenPersonIncidents.AdditionalNotice);
-        Assert.Equal(first.IncidentId, notice.IncidentId);
-        Assert.Contains("2 people down", notice.Message);
-        Assert.Contains(w.Store.Values.OfType<NotificationRecipient>(), r => r.NotificationId == notice.NotificationId && r.UserId == w.OperatorId);
-        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "LINK_AI_FALL_EPISODE");
-        Assert.Contains(second.ToString(), Assert.Single(w.Store.Values.OfType<IncidentDetection>()).MetadataJson);
-    }
-
-    [Fact]
-    public async Task OnceEveryoneOfTheOpenIncidentIsUpANewFallCreatesANewIncident()
+    public async Task AnOpenFallIncidentInTheSameCameraAndZoneBlocksAnotherUntilItEnds()
     {
         var w = new World(); var writer = w.Writer();
         var first = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
-        await writer.Observe(w.Camera, w.Batch(4, Now.AddSeconds(30)), w.Fall("CLEARED"), default);
-        // The first TT-16 is not verified yet, so the first Incident is still open.
-        var later = await writer.Observe(w.Camera, w.Batch(5, Now.AddMinutes(30)), w.Fall("FALLEN", Guid.NewGuid()), default);
+        var other = await writer.Observe(w.Camera, w.Batch(4), w.Fall("FALLEN", Guid.NewGuid()), default);
+        Assert.Equal((FallIncidentOutcome.Duplicate, first.IncidentId), (other.Outcome, other.IncidentId));
+        Assert.Single(w.Store.Values.OfType<Incident>());
 
-        Assert.Equal(FallIncidentOutcome.Created, later.Outcome);
-        Assert.NotEqual(first.IncidentId, later.IncidentId);
-        Assert.Equal(2, w.Store.Values.OfType<Incident>().Count(i => i.ClosedAt == null));
-        Assert.Equal(2, w.Store.Values.OfType<WorkTask>().Count());
-        Assert.DoesNotContain(w.Store.Values.OfType<Notification>(), n => n.NotificationType == FallenPersonIncidents.AdditionalNotice);
-    }
-
-    [Fact]
-    public async Task AClosedIncidentNoLongerAbsorbsANewFall()
-    {
-        var w = new World(); var writer = w.Writer();
-        await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
         w.Store.Values.OfType<Incident>().Single().Status = "CLOSED";
         w.Store.Values.OfType<Incident>().Single().ClosedAt = Now.AddMinutes(5);
         var later = await writer.Observe(w.Camera, w.Batch(5), w.Fall("FALLEN", Guid.NewGuid()), default);
         Assert.Equal(FallIncidentOutcome.Created, later.Outcome);
         Assert.Equal(2, w.Store.Values.OfType<Incident>().Count());
+        Assert.Equal(2, w.Store.Values.OfType<WorkTask>().Count());
     }
 
     [Fact]
