@@ -40,21 +40,25 @@ public sealed class AiPreview(ISetupStore store, ICurrentUser current, IAiPrevie
             }
             else
             {
-                var mapping = (await store.List<CameraZoneMapping>(m => m.CameraId == cameraId && m.ZoneId == zoneId.Value && m.Status == "ACTIVE", ct)).SingleOrDefault()
-                    ?? throw new ApplicationException("ZONE_NOT_MAPPED", "Map this camera to the selected zone before testing its confidence.");
-                ValidatePreviewRoi(mapping.RoiPolygon, "Save a valid camera-frame ROI before zone preview.");
+                var mappings = await store.List<CameraZoneMapping>(m => m.CameraId == cameraId && m.ZoneId == zoneId.Value && m.Status == "ACTIVE", ct);
+                if (mappings.Count == 0)
+                    throw new ApplicationException("ZONE_NOT_MAPPED", "Map this camera to the selected zone before previewing it.");
+                foreach (var mapping in mappings)
+                    ValidatePreviewRoi(mapping.RoiPolygon, "Save a valid camera-frame ROI before zone preview.");
             }
             var configuration = UseCase.Found((await store.List<MonitoringConfiguration>(c => c.ZoneId == zoneId.Value, ct)).SingleOrDefault());
             MonitoringPolicy.Confidence(configuration.ConfidenceThreshold);
-            if(owned)
-            {
-                if(configuration.Status!="ACTIVE") throw new ApplicationException("AI_SESSION_MONITORING_OWNED","Deactivate monitoring before restarting this camera with Draft confidence.");
-                return await Attach(cameraId,ct);
-            }
+            // A Draft zone is a viewer of the existing worker, not a request to apply its confidence/rules.
+            if(owned) return await Attach(cameraId,ct);
             confidence = configuration.ConfidenceThreshold;
         }
         if(owned) return await Attach(cameraId,ct);
-        return await client.Start(connection, ct, confidence);
+        try { return await client.Start(connection, ct, confidence); }
+        catch(ApplicationException error) when(error.Code=="AI_SESSION_MONITORING_OWNED")
+        {
+            // Monitoring may acquire the camera between the ownership check and preview start.
+            return await Attach(cameraId,ct);
+        }
     }
 
     private static void ValidatePreviewRoi(string polygon, string message)
