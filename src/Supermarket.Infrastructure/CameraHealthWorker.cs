@@ -9,8 +9,8 @@ namespace Supermarket.Infrastructure;
 public sealed class HealthWorkerOptions
 {
     public bool Enabled { get; set; } = true;
-    public int IntervalSeconds { get; set; } = 30;
-    public int MaxConcurrentChecks { get; set; } = 2;
+    public int IntervalSeconds { get; set; } = 5;
+    public int MaxConcurrentChecks { get; set; } = 16;
     public int BadObservationsToOpen { get; set; } = 3;
     public int GoodObservationsToResolve { get; set; } = 2;
 }
@@ -31,7 +31,10 @@ public sealed class CameraHealthWorker(IServiceScopeFactory scopes, IOptions<Hea
         try
         {
             using var listScope = scopes.CreateScope();
-            var enabled = await listScope.ServiceProvider.GetRequiredService<ISetupStore>().List<CameraConnection>(c => c.IsEnabled, stoppingToken);
+            var store = listScope.ServiceProvider.GetRequiredService<ISetupStore>();
+            var activeCameraIds = (await store.List<Camera>(c => c.Status == "ACTIVE", stoppingToken))
+                .Select(c => c.CameraId).ToHashSet();
+            var enabled = await store.List<CameraConnection>(c => c.IsEnabled && activeCameraIds.Contains(c.CameraId), stoppingToken);
             enabled = enabled.Where(connection =>
             {
                 try { Rules.Connection(connection); return true; }
