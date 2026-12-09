@@ -11,3 +11,4 @@ appsettings.Local.json
 *.key
 .vs/
 /docs/superpowers/
+__pycache__/

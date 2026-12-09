@@ -65,4 +65,6 @@ curl -fsS https://supermarket-api-dev.kitsuracloud.com/health/ready
 
 Both endpoints should return `READY`. The workflow changes the backend image. SQL migrations, VM configuration, and Nginx or DNS changes follow their own deployment steps.
 
+After readiness succeeds, [image retention](DEPLOY_IMAGE_RETENTION.md) keeps the running Main/Dev images and two successful rollback versions per environment, then removes old unused backend images. Main and Dev share a lock around pull, rollout and cleanup. Initialize both retention files before first use; missing/invalid state skips cleanup with a warning. Database and other persistent volumes are never cleaned by this step.
+
 From `/opt/capstone/backend-main`, run `docker compose exec -T redis redis-cli PING` to check Redis. Cache reads fall back to SQL Server if Redis is unavailable at runtime.

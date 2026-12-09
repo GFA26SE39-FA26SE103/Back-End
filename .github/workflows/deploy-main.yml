@@ -36,6 +36,7 @@ jobs:
           bash -n deploy/main/deploy.sh
           docker compose -f deploy/main/compose.yml config --no-interpolate --quiet
           bash tests/deploy-main.test.sh
+          python3 -m unittest discover -s tests -p 'test_cleanup_images.py'
       - id: registry
         name: Set registry image name
         env:
@@ -111,5 +112,5 @@ jobs:
           root=/opt/capstone/backend-main
           release="$root/releases/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$target" "test -s '$root/.env' && test -s '$root/api.env' && mkdir -p '$release'"
-          scp "${ssh_options[@]}" -P "$SSH_PORT" deploy/main/compose.yml deploy/main/deploy.sh "$target:$release/"
+          scp "${ssh_options[@]}" -P "$SSH_PORT" deploy/main/compose.yml deploy/main/deploy.sh deploy/cleanup-images.py "$target:$release/"
           printf '%s' "$REGISTRY_TOKEN" | ssh "${ssh_options[@]}" -p "$SSH_PORT" "$target" "bash '$release/deploy.sh' '$IMAGE' '$REGISTRY_USER'"

@@ -78,6 +78,8 @@ Compose supplies `ConnectionStrings__Redis=redis:6379` on a private network shar
 
 Deployment is not zero-downtime. A docs-only push to `dev` also triggers the current workflow. Required reviewers are not enabled on the Dev GitHub Environment. Add path filtering or a separate release trigger later if the team wants to avoid unnecessary image deployments.
 
+After successful readiness, [image retention](DEPLOY_IMAGE_RETENTION.md) keeps each environment's current image and two successful rollback versions and removes old unused backend images. Main and Dev now also share an image-store lock around pull, rollout and cleanup. Both retention files must be initialized; missing/invalid state leaves the healthy API running and reports a cleanup warning. No database or other persistent volume is removed.
+
 ```mermaid
 flowchart LR
   G[GitHub-hosted runner] -->|Build and push| R[GHCR image]

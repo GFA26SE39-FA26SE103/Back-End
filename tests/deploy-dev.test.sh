@@ -52,11 +52,19 @@ prepare() {
   printf 'Jwt__Key=dummy\n' > "$root/api.env"
   if [[ "$previous" == yes ]]; then printf '%s\n%s\n' 'releases/1-1' "$OLD_IMAGE" > "$root/.active-release"; fi
   export MOCK_CALLS="$root/calls" MOCK_UPS="$root/ups"
-  unset MOCK_NEW_FAIL MOCK_PULL_FAIL MOCK_REDIS_FAIL MOCK_ROLLBACK_FAIL
+  export MOCK_CLEANUP="$root/cleanup"
+  cat > "$root/releases/2-1/cleanup-images.py" <<'MOCK'
+import os, pathlib, sys
+root = pathlib.Path(__file__).parents[2]
+assert (root / '.active-release').read_text().splitlines()[1] == os.environ['NEXT_IMAGE']
+pathlib.Path(os.environ['MOCK_CLEANUP']).write_text(' '.join(sys.argv[1:]))
+sys.exit(int(os.environ.get('MOCK_CLEANUP_FAIL', '0')))
+MOCK
+  unset MOCK_NEW_FAIL MOCK_PULL_FAIL MOCK_REDIS_FAIL MOCK_ROLLBACK_FAIL MOCK_CLEANUP_FAIL
 }
 run_deploy() { printf 'dummy-token' | bash "$root/releases/2-1/deploy.sh" "$NEXT_IMAGE" example > "$root/output" 2>&1; }
 clean_registry() { [[ -z $(find "$root" -maxdepth 1 -name '.registry.*' -print) ]]; }
-previous_state() { [[ $(cat "$root/.active-release") == "$(printf '%s\n%s' 'releases/1-1' "$OLD_IMAGE")" ]]; }
+previous_state() { [[ $(cat "$root/.active-release") == "$(printf '%s\n%s' 'releases/1-1' "$OLD_IMAGE")" ]]; [[ ! -e "$MOCK_CLEANUP" ]]; }
 
 prepare success no
 run_deploy
@@ -65,6 +73,16 @@ run_deploy
 [[ $(grep -E ' up .* (redis|api)$' "$MOCK_CALLS" | awk '{print $NF}') == $'redis\napi' ]]
 clean_registry
 echo 'PASS: first rollout records ready digest and removes temporary registry credentials'
+grep -q -- '--apply --record dev' "$MOCK_CLEANUP"
+
+prepare cleanup-failure yes
+export MOCK_CLEANUP_FAIL=1
+run_deploy
+grep -q 'WARNING: Dev is ready' "$root/output"
+[[ $(sed -n '2p' "$root/.active-release") == "$NEXT_IMAGE" ]]
+[[ $(wc -l < "$MOCK_UPS") == 1 ]]
+clean_registry
+echo 'PASS: cleanup failure does not roll back a healthy Dev release'
 
 prepare update yes
 run_deploy

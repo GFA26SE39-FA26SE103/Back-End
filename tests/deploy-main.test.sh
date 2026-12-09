@@ -67,7 +67,16 @@ prepare() {
   cp "$root/.env" "$root/original.env"
   printf 'Jwt__Key=test-secret\n' > "$root/api.env"
   export MOCK_CALLS="$root/calls" MOCK_UPS="$root/ups" MOCK_COMPOSE_FILES="$root/compose-files"
-  unset MOCK_RUNNING_ID MOCK_DB MOCK_PULL_FAIL MOCK_IMAGE_FAIL MOCK_NEW_FAIL MOCK_READY_FAIL MOCK_REDIS_FAIL MOCK_ROLLBACK_FAIL
+  export MOCK_CLEANUP="$root/cleanup"
+  cat > "$release/cleanup-images.py" <<'MOCK'
+import os, pathlib, sys
+root = pathlib.Path(__file__).parents[2]
+assert ('API_IMAGE=' + os.environ['NEXT_IMAGE']) in (root / '.env').read_text()
+assert (root / 'compose.yml').read_text() == (pathlib.Path(__file__).parent / 'compose.yml').read_text()
+pathlib.Path(os.environ['MOCK_CLEANUP']).write_text(' '.join(sys.argv[1:]))
+sys.exit(int(os.environ.get('MOCK_CLEANUP_FAIL', '0')))
+MOCK
+  unset MOCK_RUNNING_ID MOCK_DB MOCK_PULL_FAIL MOCK_IMAGE_FAIL MOCK_NEW_FAIL MOCK_READY_FAIL MOCK_REDIS_FAIL MOCK_ROLLBACK_FAIL MOCK_CLEANUP_FAIL
 }
 
 deploy() {
@@ -81,6 +90,7 @@ expect_failure() {
   fi
   cmp "$root/.env" "$root/original.env"
   cmp "$root/compose.yml" "$root/original-compose.yml"
+  [[ ! -e "$MOCK_CLEANUP" ]]
 }
 
 check_cleanup() {
@@ -98,7 +108,17 @@ grep -qx 'SQL_NETWORK=capstone_default' "$root/.env"
 cmp "$root/compose.yml" "$release/compose.yml"
 [[ $(sort -u "$MOCK_COMPOSE_FILES") == "$release/compose.yml" ]]
 check_cleanup
+grep -q -- '--apply --record main' "$MOCK_CLEANUP"
 echo 'PASS: deploys with the release compose.yml and keeps it as the active configuration'
+
+prepare cleanup-failure "$previous_digest"
+export MOCK_CLEANUP_FAIL=1
+deploy
+grep -q 'WARNING: Main is ready' "$root/output"
+[[ $(sed -n 's/^API_IMAGE=//p' "$root/.env") == "$NEXT_IMAGE" ]]
+[[ $(wc -l < "$MOCK_UPS") == 1 ]]
+check_cleanup
+echo 'PASS: cleanup failure does not roll back a healthy Main release'
 
 prepare rollout-rollback "$manual_image"
 export MOCK_NEW_FAIL=1

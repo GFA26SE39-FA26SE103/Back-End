@@ -23,6 +23,9 @@ fi
 cd "$root"
 exec 9>.deploy.lock
 flock -w 300 9
+# Main and Dev share an image store: serialize pull/rollout/cleanup across both.
+exec 8>"${root%/*}/.backend-images.lock"
+flock -w 300 8
 if [[ ! -s "$release/compose.yml" || ! -s .env || ! -s api.env ]]; then
   echo 'The Main deployment requires the release compose.yml plus .env and api.env on the VM.' >&2
   exit 1
@@ -42,6 +45,7 @@ if [[ "${#image_entries[@]}" != 1 || ( ! "${image_entries[0]}" =~ $registry_imag
 fi
 previous_image=${image_entries[0]}
 previous_id=$(docker image inspect --format '{{.Id}}' "$previous_image")
+cp -- "$previous_compose" "$release/rollback-compose.yml"
 if running_id=$(docker container inspect --format '{{.Image}}' "$container" 2>/dev/null); then
   if [[ "$running_id" != "$previous_id" ]]; then
     echo 'The running Main image differs from API_IMAGE. Reconcile the server .env before deploying.' >&2
@@ -136,3 +140,8 @@ cp -- "$next_compose" "$pending_compose"
 mv -f -- "$pending_compose" compose.yml
 rollback=0
 echo "Backend Main is ready: $image"
+if ! python3 "$release/cleanup-images.py" --apply --record main \
+  --release "$relative_release" --previous-image "$previous_image" \
+  --previous-compose "$relative_release/rollback-compose.yml" --deployment-lock-held; then
+  echo 'WARNING: Main is ready, but image cleanup was skipped/failed; inspect retention state and disk space.' >&2
+fi

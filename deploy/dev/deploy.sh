@@ -19,6 +19,9 @@ fi
 cd "$root"
 exec 9> .deploy.lock
 flock -w 300 9
+# Share the image-store lock with Main before pulling or replacing containers.
+exec 8>"${root%/*}/.backend-images.lock"
+flock -w 300 8
 test -s api.env || { echo 'Create the private api.env on the VM first.' >&2; exit 1; }
 chmod 600 api.env
 docker network inspect capstone_default >/dev/null
@@ -55,6 +58,13 @@ if compose up --detach --no-deps --wait --wait-timeout 120 api; then
   printf '%s\n%s\n' "$relative_release" "$image" > .active-release.next
   mv -f .active-release.next .active-release
   echo "Backend Dev is ready: $image"
+  cleanup_args=(--apply --record dev --release "$relative_release" --deployment-lock-held)
+  if [[ -n "$previous_image" ]]; then
+    cleanup_args+=(--previous-image "$previous_image" --previous-compose "$previous_release/compose.yml")
+  fi
+  if ! python3 "$release/cleanup-images.py" "${cleanup_args[@]}"; then
+    echo 'WARNING: Dev is ready, but image cleanup was skipped/failed; inspect retention state and disk space.' >&2
+  fi
 else
   echo 'New API did not become ready. Restoring the previous release when available.' >&2
   if [[ -n "$previous_release" ]]; then

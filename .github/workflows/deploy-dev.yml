@@ -35,6 +35,7 @@ jobs:
         run: |
           bash -n deploy/dev/deploy.sh
           bash tests/deploy-dev.test.sh
+          python3 -m unittest discover -s tests -p 'test_cleanup_images.py'
       - id: image-name
         name: Set registry image name
         env:
@@ -97,5 +98,5 @@ jobs:
           target="$SSH_USER@$SSH_HOST"
           release="/opt/capstone/backend-dev/releases/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$target" "test -s /opt/capstone/backend-dev/api.env && mkdir -p '$release'"
-          scp "${ssh_options[@]}" -P "$SSH_PORT" deploy/dev/compose.yml deploy/dev/deploy.sh "$target:$release/"
+          scp "${ssh_options[@]}" -P "$SSH_PORT" deploy/dev/compose.yml deploy/dev/deploy.sh deploy/cleanup-images.py "$target:$release/"
           printf '%s' "$REGISTRY_TOKEN" | ssh "${ssh_options[@]}" -p "$SSH_PORT" "$target" "bash '$release/deploy.sh' '$IMAGE' '$REGISTRY_USER'"
