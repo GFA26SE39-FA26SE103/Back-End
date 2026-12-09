@@ -83,7 +83,7 @@ public sealed record FallDetectionStatusView(bool Enabled, int SustainSeconds, i
 public sealed record FallDetectionUpdateRequest(bool Enabled);
 public sealed record FallDetectionParametersRequest(int SustainSeconds, int ClearSeconds, int MinConfidencePercent);
 
-/// <summary>Operator turns the switch; Operator or Admin tunes the criteria. Every change is audited.</summary>
+/// <summary>The Admin runs the fall detector from the FALLEN_PERSON incident type (switch and criteria). Every change is audited.</summary>
 public sealed class FallDetectionControl(FallDetectionSwitch fallSwitch, ISetupStore store, ICurrentUser current, IClock clock)
 {
     public async Task<FallDetectionStatusView> Get(CancellationToken ct)
@@ -95,7 +95,7 @@ public sealed class FallDetectionControl(FallDetectionSwitch fallSwitch, ISetupS
 
     public async Task<FallDetectionStatusView> Set(FallDetectionUpdateRequest request, CancellationToken ct)
     {
-        UseCase.Operator(current);
+        UseCase.Admin(current);
         await new FallDetectionSettingsLoader(store, fallSwitch).EnsureLoaded(ct);
         var before = fallSwitch.Enabled;
         if (before == request.Enabled) return View();
@@ -113,7 +113,7 @@ public sealed class FallDetectionControl(FallDetectionSwitch fallSwitch, ISetupS
     /// <summary>Saved in SystemSetting so it survives a restart; running AI sessions pick it up on the next worker tick.</summary>
     public async Task<FallDetectionStatusView> SetParameters(FallDetectionParametersRequest request, CancellationToken ct)
     {
-        UseCase.LiveView(current);
+        UseCase.Admin(current);
         var requested = new FallDetectionParameters(request.SustainSeconds, request.ClearSeconds, request.MinConfidencePercent);
         if (!requested.Valid)
             throw new ApplicationException("FALL_PARAMETERS_INVALID",
