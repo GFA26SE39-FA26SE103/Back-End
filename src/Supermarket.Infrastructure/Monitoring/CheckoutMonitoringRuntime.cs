@@ -110,7 +110,8 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
                 counter.Unavailable(source.Mapping.MappingId);
     }
 
-    public async Task Evaluate(IServiceProvider services, CancellationToken ct)
+    public async Task Evaluate(IServiceProvider services, CancellationToken ct,
+        Func<IServiceProvider,IncidentWriteResult,Guid,CancellationToken,Task>? captureEvidence=null)
     {
         foreach (var job in jobs.Values)
         {
@@ -195,6 +196,8 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
                                 sourceMappingIds = job.Sources.Select(s => s.Mapping.MappingId).Order().ToArray(), counters },
                             job.Sources.Select(s=>s.Snapshot).DistinctBy(s=>s.CameraId).ToArray(), validUntil), ct);
                         if (written.Stale) throw new AppError("CHECKOUT_CONFIGURATION_CHANGED", "Checkout configuration changed.", 409);
+                        if(captureEvidence is not null && written.EvidencePriority is not null)
+                            await captureEvidence(services,written,written.EvidenceCameraId??ruleOrigin.Snapshot.CameraId,ct);
                         job.LastWrite[rule.RuleId] = clock.UtcNow;
                         if(evaluation.ShouldClear) job.History[rule.RuleId]=(clock.UtcNow,clock.UtcNow);
                     }

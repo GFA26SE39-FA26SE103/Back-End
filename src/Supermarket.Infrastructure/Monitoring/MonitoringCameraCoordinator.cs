@@ -152,6 +152,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                                     :new IncidentWriteResult(evaluation.Accepted,false,false,prior?.IncidentId,evaluation.Reason,prior?.CooldownRemainingSec??0,
                                         OperationalEventPriority:prior?.OperationalEventPriority);
                                 if(written.Stale) { job.RuleStates.Remove(rule.RuleId); continue; }
+                                await EventEvidenceCapture.Save(services,written,snapshot.CameraId,job.OwnerId,batch,ct);
                                 job.RuleStates[rule.RuleId]=evaluation.NextState;
                                 if(sample && written.Applied) job.Samples[rule.RuleId]=second;
                                 var reason=written.CooldownRemainingSec>0?"COOLDOWN":written.Reason;
@@ -163,7 +164,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         }
                         if(hasCheckout) checkout?.Observe(snapshot,batch,checkoutUsable);
                         if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
-                        job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt;
+                        job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt; job.LastBatch=batch;
                     }
                     if(page.State is "ERROR" or "RECONNECTING" or "STOPPED")
                     {
@@ -191,16 +192,22 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             if(checkout is not null)
             {
                 // Final buffered observations may complete sustain and must reach the writer before coverage retires.
-                await checkout.Evaluate(services,ct);
+                await checkout.Evaluate(services,ct,CaptureCheckout);
                 if(drainedCheckoutSources.Count>0)
                 {
                     foreach(var cameraId in drainedCheckoutSources) checkout.Unavailable(cameraId);
-                    await checkout.Evaluate(services,ct); // Publish unavailable coverage without losing the final evaluation.
+                    await checkout.Evaluate(services,ct,CaptureCheckout); // Publish unavailable coverage without losing the final evaluation.
                 }
             }
         }
         finally { gate.Release(); }
     }
+    private async Task CaptureCheckout(IServiceProvider services,IncidentWriteResult result,Guid cameraId,CancellationToken ct)
+    {
+        if(jobs.TryGetValue(cameraId,out var source) && source.LastBatch is { } batch && batch.SessionId==source.SessionId)
+            await EventEvidenceCapture.Save(services,result,cameraId,source.OwnerId,batch,ct);
+    }
+
     /// <summary>
     /// The sole AI Incident path (BR-49–BR-53). A fall episode is sent to the writer when first seen and when it ends;
     /// repeated FALLEN frames of a handled episode are skipped. A failure never stops queue/crowd monitoring: the
@@ -282,6 +289,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
         public MonitoringCameraSnapshot Snapshot=snapshot;
         public readonly Guid OwnerId=Guid.NewGuid();
         public bool Started; public Guid? SessionId; public long Sequence; public long? SourceMs; public DateTime? ObservedAt;
+        public AiMeasurementBatch? LastBatch;
         public string? AnnotationContext; public string? AppliedFingerprint; public DateTime RetryAt; public int Failures;
         public (string,string,string,string?,string?)? AppliedSource;
         public readonly Dictionary<Guid,RuleEvaluationState> RuleStates=[];

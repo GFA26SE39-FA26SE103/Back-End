@@ -96,6 +96,26 @@ public sealed class AiMonitoringClientTests
             started_elapsed_ms=1000,confidence=.8,method="POSE",bbox=new[] {.1,.2,.3,.4} };
         Assert.Equal("AI_MEASUREMENT_INVALID",(await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(()=>enabled.Read(camera,Guid.NewGuid(),null,0,64,default))).Code);
     }
+    [Fact]
+    public async Task EventEvidenceBindsOwnerSessionAndSequenceAndRejectsInvalidMedia()
+    {
+        var camera=Guid.NewGuid();var owner=Guid.NewGuid();var session=Guid.NewGuid();
+        var valid=true;
+        using var http=new HttpClient(new Handler(request=>
+        {
+            Assert.Equal($"/monitoring/sessions/{camera}/events/evidence?session_id={session}&sequence=42",request.RequestUri!.PathAndQuery);
+            Assert.Equal(owner.ToString(),Assert.Single(request.Headers.GetValues("X-AI-Monitoring-Owner")));
+            Assert.Equal("test-key",Assert.Single(request.Headers.GetValues("X-AI-Service-Key")));
+            var content=new ByteArrayContent(valid?[255,216,255,217]:[1,2,3,4]);
+            content.Headers.ContentType=new("image/jpeg");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=content});
+        })){BaseAddress=new("http://ai.test")};
+        var client=new AiMonitoringClient(http,Options.Create(new AiPreviewOptions { InternalServiceKey="test-key" }),new Protector());
+        Assert.NotNull(await client.EventEvidence(camera,owner,session,42,default));
+        valid=false;
+        Assert.Null(await client.EventEvidence(camera,owner,session,42,default));
+    }
+
     private sealed class Handler(Func<HttpRequestMessage,Task<HttpResponseMessage>> respond):HttpMessageHandler
     { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r,CancellationToken c)=>respond(r); }
     private static HttpResponseMessage Json(object body)=>new(HttpStatusCode.OK) { Content=new StringContent(JsonSerializer.Serialize(body),Encoding.UTF8,"application/json") };

@@ -15,7 +15,10 @@ public sealed record OperationalEventView(Guid EventId, Guid EventTypeId, string
 public sealed record OperationalEventPage(OperationalEventView[] Items, int TotalCount, int Page, int PageSize,
     DateTime GeneratedAt, string TimeZone);
 public sealed record EventTaskView(Guid TaskId, string Title, string Status, string Priority, string? AssigneeName, DateTime CreatedAt);
-public sealed record OperationalEventDetail(OperationalEventView Event, EventTaskView[] Tasks, bool HasMoreTasks);
+public sealed record OperationalEventDetail(OperationalEventView Event, EventTaskView[] Tasks, bool HasMoreTasks)
+{
+    public EventEvidenceView[] Evidence { get; init; } = [];
+}
 public sealed record EventZoneOption(Guid ZoneId, string Name, string Status);
 public interface IOperationalEventQueries
 {
@@ -46,7 +49,9 @@ public sealed class OperationalEventHistory(IOperationalEventQueries queries, IS
     public async Task<OperationalEventDetail> Get(Guid eventId, CancellationToken ct)
     {
         UseCase.Viewer(user);
-        return UseCase.Found(await queries.Get(eventId, ct));
+        var detail = UseCase.Found(await queries.Get(eventId, ct));
+        var row = await store.Find<OperationalEvent>(eventId, ct);
+        return detail with { Evidence = OperationalEventEvidence.Views(row?.MetadataJson) };
     }
 
     public async Task<EventZoneOption[]> Zones(CancellationToken ct)

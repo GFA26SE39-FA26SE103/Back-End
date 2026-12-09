@@ -10,6 +10,20 @@ namespace Supermarket.Tests;
 public sealed class CheckoutMonitoringRuntimeTests
 {
     [Fact]
+    public async Task EscalationEvidenceUsesTheEventsLockedCameraRatherThanTheLatestAggregateOrigin()
+    {
+        using var world=new World();
+        var rule=world.First.CheckoutMappings![0].Rules[0];
+        var existing=new OperationalEvent { EventId=Guid.NewGuid(),CameraId=world.Second.CameraId,ZoneId=world.ZoneId,
+            RuleId=rule.RuleId,EventTypeId=rule.EventTypeId!.Value,Priority="WARNING",Status="ACTIVE" };
+        world.Store.Values.Add(existing);
+        var captures=new List<Guid>();
+        world.Capture=(services,result,camera,ct)=>{captures.Add(camera);Assert.Equal("CRITICAL",result.EvidencePriority);return Task.CompletedTask;};
+        for(var t=0;t<=16;t++)await world.Frame(t,8);
+        Assert.Equal(world.Second.CameraId,Assert.Single(captures));
+        Assert.Equal("CRITICAL",existing.Priority);
+    }
+    [Fact]
     public async Task WaitingRuleUsesLongestObservedLaneToServiceTimeInMinutes()
     {
         using var world = new World(waiting: true);
@@ -105,6 +119,7 @@ public sealed class CheckoutMonitoringRuntimeTests
         public ServiceProvider Services { get; }
         public History History { get; }
         public Snapshots Snapshots { get; }
+        public Func<IServiceProvider,IncidentWriteResult,Guid,CancellationToken,Task>? Capture;
         private readonly Guid firstSession = Guid.NewGuid(), secondSession = Guid.NewGuid(), continuity = Guid.NewGuid();
         public World(bool waiting = false)
         {
@@ -147,7 +162,7 @@ public sealed class CheckoutMonitoringRuntimeTests
             Clock.UtcNow = new DateTime(2026, 11, 11, 0, 0, 0, DateTimeKind.Utc).AddSeconds(second);
             Runtime.Observe(First, Batch(First, second, queue), true);
             if (includeSecond) Runtime.Observe(Second, Batch(Second, second, queue), true);
-            await Runtime.Evaluate(Services, default);
+            await Runtime.Evaluate(Services, default, Capture);
         }
         public void Dispose() => Services.Dispose();
     }
