@@ -98,12 +98,16 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         job.Started=false; job.AppliedFingerprint=null; job.SessionId=null; job.Sequence=0;
                     }
                     // The fall switch is part of the AI request: a change reconfigures the running session.
-                    var fallOn=services.GetService<FallDetectionSwitch>()?.Enabled==true;
-                    if(!job.Started || job.AppliedFingerprint!=snapshot.Fingerprint || job.AppliedFallDetection!=fallOn)
+                    // Saved criteria are part of it too: a changed criterion restarts the session with the new values.
+                    var fallSwitch=services.GetService<FallDetectionSwitch>();
+                    if(fallSwitch is { ParametersLoaded: false } && services.GetService<FallDetectionSettingsLoader>() is { } loader)
+                        await loader.EnsureLoaded(ct);
+                    var fallKey=fallSwitch is { Enabled: true }?fallSwitch.Parameters.Key:"";
+                    if(!job.Started || job.AppliedFingerprint!=snapshot.Fingerprint || job.AppliedFallDetection!=fallKey)
                     {
                         Publish(job,"STARTING","STARTING");
                         await Start(job,snapshot,ai,ct);
-                        job.AppliedFallDetection=fallOn;
+                        job.AppliedFallDetection=fallKey;
                     }
                     var page=await ai.Read(snapshot.CameraId,job.OwnerId,job.SessionId,job.Sequence,Math.Clamp(options.MaxBatch,1,64),ct);
                     var hasCheckout=(snapshot.CheckoutMappings?.Length??0)>0;
@@ -288,7 +292,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
         public readonly Dictionary<Guid,long> Samples=[];
         public readonly Dictionary<Guid,AiZoneMeasurement> Measurements=[];
         public readonly Dictionary<Guid,MonitoringRuleRuntimeView> RuleViews=[];
-        public bool AppliedFallDetection;
+        public string AppliedFallDetection="";
         /// <summary>Fall episode → last state sent to the Incident writer.</summary>
         public readonly Dictionary<Guid,string> FallEpisodes=[];
     }

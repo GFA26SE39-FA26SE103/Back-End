@@ -129,7 +129,6 @@ public sealed class IncidentActions(ISetupStore store, ICurrentUser current, ICl
             incident.Status = "DISMISSED";
             incident.StatusReason = reason;
             incident.ClosedAt = now;
-            incident.UpdatedAt = now;
             await store.Update(incident, ct);
             await store.Add(new AuditLog
             {

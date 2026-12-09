@@ -60,20 +60,52 @@ public sealed class FallenPersonIncidentTests
     }
 
     [Fact]
-    public async Task AnOpenFallIncidentInTheSameCameraAndZoneBlocksAnotherUntilItEnds()
+    public async Task AnotherPersonDownWhileTheFirstIsStillDownIsLinkedAndTheOperatorIsTold()
+    {
+        var w = new World(); var writer = w.Writer(); var second = Guid.NewGuid();
+        var first = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+        var linked = await writer.Observe(w.Camera, w.Batch(4), w.Fall("FALLEN", second), default);
+        var again = await writer.Observe(w.Camera, w.Batch(5, Now.AddSeconds(2)), w.Fall("FALLEN", second), default);
+        var up = await writer.Observe(w.Camera, w.Batch(6, Now.AddSeconds(9)), w.Fall("CLEARED", second), default);
+
+        Assert.Equal((FallIncidentOutcome.Linked, first.IncidentId), (linked.Outcome, linked.IncidentId));
+        Assert.Equal((FallIncidentOutcome.Existing, first.IncidentId), (again.Outcome, again.IncidentId));
+        Assert.Equal((FallIncidentOutcome.Ended, first.IncidentId), (up.Outcome, up.IncidentId));
+        Assert.Single(w.Store.Values.OfType<Incident>()); Assert.Single(w.Store.Values.OfType<WorkTask>());
+        var notice = Assert.Single(w.Store.Values.OfType<Notification>(), n => n.NotificationType == FallenPersonIncidents.AdditionalNotice);
+        Assert.Equal(first.IncidentId, notice.IncidentId);
+        Assert.Contains("2 people down", notice.Message);
+        Assert.Contains(w.Store.Values.OfType<NotificationRecipient>(), r => r.NotificationId == notice.NotificationId && r.UserId == w.OperatorId);
+        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "LINK_AI_FALL_EPISODE");
+        Assert.Contains(second.ToString(), Assert.Single(w.Store.Values.OfType<IncidentDetection>()).MetadataJson);
+    }
+
+    [Fact]
+    public async Task OnceEveryoneOfTheOpenIncidentIsUpANewFallCreatesANewIncident()
     {
         var w = new World(); var writer = w.Writer();
         var first = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
-        var other = await writer.Observe(w.Camera, w.Batch(4), w.Fall("FALLEN", Guid.NewGuid()), default);
-        Assert.Equal((FallIncidentOutcome.Duplicate, first.IncidentId), (other.Outcome, other.IncidentId));
-        Assert.Single(w.Store.Values.OfType<Incident>());
+        await writer.Observe(w.Camera, w.Batch(4, Now.AddSeconds(30)), w.Fall("CLEARED"), default);
+        // The first TT-16 is not verified yet, so the first Incident is still open.
+        var later = await writer.Observe(w.Camera, w.Batch(5, Now.AddMinutes(30)), w.Fall("FALLEN", Guid.NewGuid()), default);
 
+        Assert.Equal(FallIncidentOutcome.Created, later.Outcome);
+        Assert.NotEqual(first.IncidentId, later.IncidentId);
+        Assert.Equal(2, w.Store.Values.OfType<Incident>().Count(i => i.ClosedAt == null));
+        Assert.Equal(2, w.Store.Values.OfType<WorkTask>().Count());
+        Assert.DoesNotContain(w.Store.Values.OfType<Notification>(), n => n.NotificationType == FallenPersonIncidents.AdditionalNotice);
+    }
+
+    [Fact]
+    public async Task AClosedIncidentNoLongerAbsorbsANewFall()
+    {
+        var w = new World(); var writer = w.Writer();
+        await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
         w.Store.Values.OfType<Incident>().Single().Status = "CLOSED";
         w.Store.Values.OfType<Incident>().Single().ClosedAt = Now.AddMinutes(5);
         var later = await writer.Observe(w.Camera, w.Batch(5), w.Fall("FALLEN", Guid.NewGuid()), default);
         Assert.Equal(FallIncidentOutcome.Created, later.Outcome);
         Assert.Equal(2, w.Store.Values.OfType<Incident>().Count());
-        Assert.Equal(2, w.Store.Values.OfType<WorkTask>().Count());
     }
 
     [Fact]
@@ -139,18 +171,48 @@ public sealed class FallenPersonIncidentTests
     {
         var w = new World(); var fallSwitch = new FallDetectionSwitch();
         var control = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("OPERATOR"), w.Clock);
-        Assert.False(control.Get().Enabled);
+        Assert.False((await control.Get(default)).Enabled);
         Assert.True((await control.Set(new(true), default)).Enabled);
         Assert.True(fallSwitch.Enabled);
         await control.Set(new(true), default); // unchanged: no second audit row
         Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "SET_FALL_DETECTION");
         var admin = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
-        Assert.True(admin.Get().Enabled);
+        Assert.True((await admin.Get(default)).Enabled);
         Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => admin.Set(new(false), default))).Code);
-        Assert.Equal("FORBIDDEN", Assert.Throws<Supermarket.Application.ApplicationException>(() =>
-            new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("STAFF"), w.Clock).Get()).Code);
+        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("STAFF"), w.Clock).Get(default))).Code);
         Assert.True(fallSwitch.Enabled);
     }
+
+    [Fact]
+    public async Task OperatorOrAdminSavesTheCriteriaAndTheyAreReloadedAfterARestart()
+    {
+        var w = new World();
+        var fallSwitch = new FallDetectionSwitch(false, new FallDetectionParameters(5, 10, 50));
+        var admin = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
+        Assert.Equal((5, 10, 50), Criteria(await admin.Get(default)));
+
+        Assert.Equal((2, 8, 40), Criteria(await admin.SetParameters(new(2, 8, 40), default)));
+        Assert.Equal((2, 8, 40), (fallSwitch.Parameters.SustainSeconds, fallSwitch.Parameters.ClearSeconds, fallSwitch.Parameters.MinConfidencePercent));
+        Assert.All(w.Store.Values.OfType<SystemSetting>(), s => Assert.Equal("INTEGER", s.ValueType));
+        Assert.Equal(3, w.Store.Values.OfType<SystemSetting>().Count());
+        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "UPDATE_FALL_DETECTION_PARAMETERS");
+
+        var operatorControl = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("OPERATOR"), w.Clock);
+        await operatorControl.SetParameters(new(3, 8, 40), default);
+        Assert.Equal(3, w.Store.Values.OfType<SystemSetting>().Count()); // updated in place
+
+        var restarted = new FallDetectionSwitch(false, new FallDetectionParameters(5, 10, 50));
+        await new FallDetectionSettingsLoader(w.Store, restarted).EnsureLoaded(default);
+        Assert.Equal((3, 8, 40), (restarted.Parameters.SustainSeconds, restarted.Parameters.ClearSeconds, restarted.Parameters.MinConfidencePercent));
+
+        Assert.Equal("FALL_PARAMETERS_INVALID", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            admin.SetParameters(new(0, 8, 40), default))).Code);
+        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("MANAGER"), w.Clock).SetParameters(new(2, 8, 40), default))).Code);
+    }
+
+    private static (int, int, int) Criteria(FallDetectionStatusView view) => (view.SustainSeconds, view.ClearSeconds, view.MinConfidencePercent);
 
     private sealed class World
     {

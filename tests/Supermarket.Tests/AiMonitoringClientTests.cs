@@ -90,6 +90,10 @@ public sealed class AiMonitoringClientTests
         await enabled.Start(snapshot,Guid.NewGuid(),default);
         var criteria=started!.Value.GetProperty("fall_detection");
         Assert.Equal((4d,12d,.6),(criteria.GetProperty("sustain_seconds").GetDouble(),criteria.GetProperty("clear_seconds").GetDouble(),criteria.GetProperty("min_confidence").GetDouble()));
+        fallSwitch.Use(new FallDetectionParameters(2,8,40)); // saved from the web
+        await enabled.Start(snapshot,Guid.NewGuid(),default);
+        criteria=started!.Value.GetProperty("fall_detection");
+        Assert.Equal((2d,8d,.4),(criteria.GetProperty("sustain_seconds").GetDouble(),criteria.GetProperty("clear_seconds").GetDouble(),criteria.GetProperty("min_confidence").GetDouble()));
         var observed=Assert.Single(Assert.Single((await enabled.Read(camera,Guid.NewGuid(),null,0,64,default)).Batches).Falls!);
         Assert.Equal(("FALLEN",3,"POSE"),(observed.State,observed.TrackId,observed.Method));
         fall=new { zone_id=zone,config_id=config,config_version=utc,episode_id=Guid.NewGuid(),track_id=3,state="LYING",

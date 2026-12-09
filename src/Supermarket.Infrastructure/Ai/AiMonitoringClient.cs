@@ -33,8 +33,11 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
             }).ToArray()
         };
         // Sent only while the switch is on: the AI then loads the pose model; an AI without fall detection rejects the field.
-        if(fallSwitch is { Enabled: true } && (fallOptions?.Value??new()) is var falls)
-            body["fall_detection"]=new { sustain_seconds=falls.SustainSeconds,clear_seconds=falls.ClearSeconds,min_confidence=falls.MinConfidence };
+        if(fallSwitch is { Enabled: true })
+        {
+            var falls=fallSwitch.ParametersLoaded||fallOptions is null?fallSwitch.Parameters:FallDetectionParameters.From(fallOptions.Value);
+            body["fall_detection"]=new { sustain_seconds=falls.SustainSeconds,clear_seconds=falls.ClearSeconds,min_confidence=falls.MinConfidencePercent/100.0 };
+        }
         // Do not add new fields to legacy v1 requests: the existing AI contract is strict.
         if(checkouts.Length>0) body["checkout_mappings"]=checkouts.Select(m=>new { mapping_id=m.MappingId,counter_id=m.CounterId,
             zone_id=m.ZoneId,config_id=m.ConfigId,config_version=m.ConfigVersion,mapping_version=m.MappingVersion,
