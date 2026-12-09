@@ -43,6 +43,31 @@ public sealed class StaffTasks(ISetupStore store, ICurrentUser current, IClock c
         return (await ShiftViews([UseCase.Found(await store.Find<ShiftAssignment>(shiftAssignmentId, ct))], ct)).Single();
     }
 
+    /// <summary>Records when the Staff member leaves. Opens when the shift ends; checking out again returns the saved time.</summary>
+    public async Task<ShiftView> CheckOut(Guid shiftAssignmentId, CancellationToken ct)
+    {
+        UseCase.Staff(current);
+        await schema.Require(ct);
+        await store.Transaction(async () =>
+        {
+            var assignment = await store.Find<ShiftAssignment>(shiftAssignmentId, ct);
+            if (assignment is null || assignment.UserId != current.UserId || assignment.Status == ShiftAssignmentStatus.Draft)
+                throw new ApplicationException("NOT_FOUND", "The resource was not found.", 404);
+            if (assignment.CheckOutAt is null)
+            {
+                if (assignment.CheckInAt is null) throw new ApplicationException("NOT_CHECKED_IN", "Check in to this shift before checking out.");
+                var shift = UseCase.Found(await store.Find<Shift>(assignment.ShiftId, ct));
+                var (_, endsAt) = calendar.Window(assignment.WorkDate, shift.StartTime, shift.EndTime);
+                var now = clock.UtcNow;
+                if (now < endsAt) throw new ApplicationException("CHECK_OUT_TOO_EARLY", $"Check-out opens at {endsAt:O}.", 422);
+                assignment.CheckOutAt = now;
+                await store.Update(assignment, ct);
+            }
+            return 0;
+        }, ct);
+        return (await ShiftViews([UseCase.Found(await store.Find<ShiftAssignment>(shiftAssignmentId, ct))], ct)).Single();
+    }
+
     public async Task<EligibilityView> Eligibility(CancellationToken ct)
     {
         UseCase.Staff(current);

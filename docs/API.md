@@ -269,6 +269,7 @@ Event `CLEARED` (tạm theo open point 5): task chưa ai nhận → offer `CANCE
 |---|---|---|
 | STAFF | `GET /me/shifts?from=&to=` | Mặc định hôm qua → +7 ngày, tối đa 62 ngày. Giờ ca là giờ cửa hàng (`Store:TimeZone`, mặc định Asia/Ho_Chi_Minh), trả về UTC; ca qua đêm kết thúc ngày hôm sau. |
 | STAFF | `POST /me/shifts/{shiftAssignmentId}/check-in` | Mở trước giờ bắt đầu 15 phút. 422 `CHECK_IN_TOO_EARLY`, 409 `SHIFT_ENDED`, 409 `SHIFT_CANCELLED`; check-in lại trả kết quả cũ. |
+| STAFF | `POST /me/shifts/{shiftAssignmentId}/check-out` | Lưu `checkOutAt`. Mở từ lúc ca kết thúc. 409 `NOT_CHECKED_IN`, 422 `CHECK_OUT_TOO_EARLY`; check-out lại trả giờ đã lưu. |
 | STAFF | `GET /me/eligibility` | `checkedIn` chỉ true khi đang trong giờ ca. |
 | STAFF | `GET /me/task-offers?status=ALL` | Mặc định chỉ offer đang mở; `ALL` thêm offer 24 giờ qua kèm `status` và `closedReason`. |
 | STAFF | `GET /task-offers/{offerId}` | Một offer của chính mình. |

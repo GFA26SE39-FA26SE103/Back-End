@@ -377,6 +377,28 @@ public sealed class StaffTaskTests
     }
 
     [Fact]
+    public async Task CheckOutOpensAtTheShiftEndAndKeepsTheFirstTime()
+    {
+        var w = new World(); var a = w.Staff("An", checkedIn: false); var other = w.Staff("Binh", checkedIn: false);
+        var assignment = w.Store.Values.OfType<ShiftAssignment>().Single(s => s.UserId == a);
+        var staff = w.StaffTasks(a);
+        w.Clock.UtcNow = Now;
+        Assert.Equal("NOT_CHECKED_IN", (await Assert.ThrowsAsync<AppError>(() => staff.CheckOut(assignment.ShiftAssignmentId, default))).Code);
+        await staff.CheckIn(assignment.ShiftAssignmentId, default);
+        w.Clock.UtcNow = new DateTime(2026, 10, 11, 8, 59, 0, DateTimeKind.Utc); // 15:59 local, shift ends 16:00
+        Assert.Equal("CHECK_OUT_TOO_EARLY", (await Assert.ThrowsAsync<AppError>(() => staff.CheckOut(assignment.ShiftAssignmentId, default))).Code);
+        Assert.Null(assignment.CheckOutAt);
+
+        var endsAt = new DateTime(2026, 10, 11, 9, 0, 0, DateTimeKind.Utc);
+        w.Clock.UtcNow = endsAt;
+        var shift = await staff.CheckOut(assignment.ShiftAssignmentId, default);
+        Assert.Equal((endsAt, endsAt), (shift.CheckOutAt!.Value, assignment.CheckOutAt!.Value));
+        w.Clock.UtcNow = endsAt.AddMinutes(30);
+        Assert.Equal(endsAt, (await staff.CheckOut(assignment.ShiftAssignmentId, default)).CheckOutAt);
+        Assert.Equal("NOT_FOUND", (await Assert.ThrowsAsync<AppError>(() => staff.CheckOut(w.Store.Values.OfType<ShiftAssignment>().Single(s => s.UserId == other).ShiftAssignmentId, default))).Code);
+    }
+
+    [Fact]
     public void OvernightShiftEndsTheNextDay()
     {
         var calendar = new StoreCalendar(StoreCalendar.Zone(null));
