@@ -6,10 +6,10 @@ namespace Supermarket.Infrastructure.Persistence;
 
 public sealed class EfNotificationInboxStore(AppDbContext db) : INotificationInboxStore
 {
-    public Task<NotificationView[]> Latest(Guid userId, int limit, CancellationToken ct)
+    public async Task<NotificationView[]> Latest(Guid userId, int limit, CancellationToken ct)
     {
         limit = Math.Clamp(limit, 1, 100);
-        return db.NotificationRecipients.AsNoTracking()
+        var rows = await db.NotificationRecipients.AsNoTracking()
             .Where(recipient => recipient.UserId == userId && recipient.DeliveryChannel == "IN_APP")
             .Join(db.Notifications.AsNoTracking(), recipient => recipient.NotificationId, notification => notification.NotificationId,
                 (recipient, notification) => new { recipient, notification })
@@ -20,7 +20,16 @@ public sealed class EfNotificationInboxStore(AppDbContext db) : INotificationInb
                 row.notification.Title, row.notification.Message, row.notification.Severity, row.notification.TaskId,
                 row.notification.EventId, row.notification.CreatedAt, row.recipient.ReadAt))
             .ToArrayAsync(ct);
+        return rows.Select(Utc).ToArray();
     }
+
+    // SQL datetime2 stores UTC clock values without DateTime.Kind. Tag them on read;
+    // never shift the stored ticks or rely on the API server's local time zone.
+    internal static NotificationView Utc(NotificationView row) => row with
+    {
+        CreatedAt = DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc),
+        ReadAt = row.ReadAt is { } readAt ? DateTime.SpecifyKind(readAt, DateTimeKind.Utc) : null
+    };
 
     public Task<int> MarkAllRead(Guid userId, DateTime readAt, CancellationToken ct)
         => db.NotificationRecipients
