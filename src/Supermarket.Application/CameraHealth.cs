@@ -64,11 +64,11 @@ public sealed class CameraHealth(ISetupStore store, ICurrentUser current, ICamer
                     {
                         foreach (var eventType in transition.OpenIssues)
                             await notifier.Broadcast("CAMERA_HEALTH_OPENED", $"Camera {camera.Code} needs attention",
-                                eventType.Replace('_', ' ').ToLowerInvariant() + ".", admins, eventType, ct,
+                                (eventType[..1] + eventType[1..].Replace('_', ' ').ToLowerInvariant()) + ".", admins, eventType, ct,
                                 severity: "WARNING", cameraId: cameraId);
                         foreach (var eventType in transition.ResolvedIssues)
                             await notifier.Broadcast("CAMERA_HEALTH_RECOVERED", $"Camera {camera.Code}: health issue resolved",
-                                eventType.Replace('_', ' ').ToLowerInvariant() + " resolved.", admins, eventType, ct,
+                                (eventType[..1] + eventType[1..].Replace('_', ' ').ToLowerInvariant()) + " resolved.", admins, eventType, ct,
                                 cameraId: cameraId);
                     }
                 }
