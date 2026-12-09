@@ -77,6 +77,32 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
         }
         return page with { ErrorCode=page.ErrorCode is null?null:Codes.Contains(page.ErrorCode)?page.ErrorCode:"AI_MEASUREMENT_INVALID" };
     }
+    public async Task<byte[]?> EventEvidence(Guid cameraId,Guid ownerId,Guid sessionId,long sequence,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,$"/monitoring/sessions/{cameraId}/events/evidence?session_id={sessionId}&sequence={sequence}");
+        request.Headers.TryAddWithoutValidation("X-AI-Monitoring-Owner",ownerId.ToString());
+        if(!string.IsNullOrEmpty(options.InternalServiceKey)) request.Headers.TryAddWithoutValidation("X-AI-Service-Key",options.InternalServiceKey);
+        try
+        {
+            using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+            if(!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType!="image/jpeg"
+                || response.Content.Headers.ContentLength is > MaxFallEvidenceBytes) return null;
+            await using var stream=await response.Content.ReadAsStreamAsync(ct);
+            using var output=new MemoryStream();
+            var buffer=new byte[8192];
+            int count;
+            while((count=await stream.ReadAsync(buffer,ct))>0)
+            {
+                if(output.Length+count>MaxFallEvidenceBytes) return null;
+                output.Write(buffer,0,count);
+            }
+            var bytes=output.ToArray();
+            return bytes.Length>3 && bytes[0]==0xFF && bytes[1]==0xD8 ? bytes : null;
+        }
+        catch(HttpRequestException) { return null; }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested) { return null; }
+    }
+
     public async Task<byte[]?> FallEvidence(Guid cameraId,Guid ownerId,Guid episodeId,CancellationToken ct)
     {
         using var request=new HttpRequestMessage(HttpMethod.Get,$"/monitoring/sessions/{cameraId}/falls/{episodeId}/evidence");

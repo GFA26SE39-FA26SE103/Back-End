@@ -22,7 +22,7 @@ public sealed record IncidentObservationCommand(MonitoringCameraSnapshot Snapsho
     decimal? MetricOverride=null,object? CheckoutEvidence=null,MonitoringCameraSnapshot[]? AggregateSources=null,
     DateTime? EvidenceValidUntil=null);
 public sealed record IncidentWriteResult(bool Applied,bool Stale,bool Idempotent,Guid? IncidentId,string Reason,
-    decimal CooldownRemainingSec=0,Guid? OperationalEventId=null,string? OperationalEventPriority=null);
+    decimal CooldownRemainingSec=0,Guid? OperationalEventId=null,string? OperationalEventPriority=null,string? EvidencePriority=null,Guid? EvidenceCameraId=null);
 public sealed record IncidentFeedQuery(int Limit=20,DateTime? AfterCreatedAt=null,Guid? AfterIncidentId=null,bool IncludeEnded=false)
 {
     public void Validate()

@@ -6,6 +6,7 @@ public interface IAiMonitoringClient
     Task Stop(Guid cameraId,Guid ownerId,CancellationToken ct);
     /// <summary>JPEG captured when a fall episode opened; null when the AI no longer holds it.</summary>
     Task<byte[]?> FallEvidence(Guid cameraId,Guid ownerId,Guid episodeId,CancellationToken ct)=>Task.FromResult<byte[]?>(null);
+    Task<byte[]?> EventEvidence(Guid cameraId,Guid ownerId,Guid sessionId,long sequence,CancellationToken ct)=>Task.FromResult<byte[]?>(null);
 }
 public interface IMonitoringSessionOwnership { bool IsMonitoringOwned(Guid cameraId); }
 public interface IMonitoringRuntimeState { MonitoringCameraRuntimeView? Get(Guid cameraId); }

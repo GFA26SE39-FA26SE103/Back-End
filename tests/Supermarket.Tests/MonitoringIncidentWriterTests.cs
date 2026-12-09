@@ -21,23 +21,36 @@ public sealed class MonitoringIncidentWriterTests
 
         var first=Command(1,1,"WARNING");
         var opened=await writer.Apply(first,default);
+        Assert.Equal("WARNING",opened.EvidencePriority);
         var episode=Assert.Single(store.Values.OfType<OperationalEvent>());
         Assert.Equal(opened.OperationalEventId,episode.EventId); Assert.Equal("ACTIVE",episode.Status); Assert.Equal("WARNING",episode.Priority);
         Assert.Equal(eventTypeId,episode.EventTypeId); Assert.Null(episode.ClearedAt);
-        Assert.True((await writer.Apply(first,default)).Idempotent); Assert.Single(store.Values.OfType<OperationalEvent>());
+        var replay=await writer.Apply(first,default);
+        Assert.True(replay.Idempotent); Assert.Null(replay.EvidencePriority); Assert.Single(store.Values.OfType<OperationalEvent>());
+        var evidence=new OperationalEventEvidence(store,new MonitoringSetupTests.User("OPERATOR"),new NoFiles());
+        Assert.True(await evidence.Attach(episode.EventId,new("WARNING",snapshot.CameraId,session,1,first.Batch.CapturedAt,"test-token"),default));
 
-        await writer.Apply(Command(2,3,"CRITICAL"),default);
+        Assert.Equal("CRITICAL",(await writer.Apply(Command(2,3,"CRITICAL"),default)).EvidencePriority);
+        Assert.Single(OperationalEventEvidence.Read(episode.MetadataJson));
         episode=Assert.Single(store.Values.OfType<OperationalEvent>()); Assert.Equal("CRITICAL",episode.Priority); Assert.Equal(3,episode.MetricValue);
         await writer.Apply(Command(3,0,null),default);
         episode=Assert.Single(store.Values.OfType<OperationalEvent>()); Assert.Null(episode.ClearedAt); Assert.Equal(0,episode.MetricValue);
         await writer.Apply(Command(4,0,null,true),default);
         episode=Assert.Single(store.Values.OfType<OperationalEvent>()); Assert.Equal("CLEARED",episode.Status); Assert.NotNull(episode.ClearedAt);
+        Assert.Single(OperationalEventEvidence.Read(episode.MetadataJson));
 
         await writer.Apply(Command(5,2,"WARNING"),default);
         Assert.Equal(2,store.Values.OfType<OperationalEvent>().Count()); Assert.Single(store.Values.OfType<OperationalEvent>(),e=>e.ClearedAt is null);
         Assert.Empty(store.Values.OfType<Incident>());
         reader.Valid=false;
         Assert.True((await writer.Apply(Command(6,3,"CRITICAL"),default)).Stale); Assert.Equal(2,store.Values.OfType<OperationalEvent>().Count());
+    }
+
+    private sealed class NoFiles:ITaskEvidenceStorage
+    {
+        public Task<StoredEvidence> Save(Guid id,Stream content,string name,string type,long length,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<EvidenceFile?> Open(Guid id,string token,CancellationToken ct)=>Task.FromResult<EvidenceFile?>(null);
+        public Task Delete(Guid id,string token,CancellationToken ct)=>Task.CompletedTask;
     }
 
     [Fact]

@@ -36,6 +36,7 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
             var metadata=Metadata(command,metric);
 
             var active=(await store.List<OperationalEvent>(e=>e.RuleId==rule.RuleId && e.ZoneId==zone.ZoneId && e.ClearedAt==null,ct)).SingleOrDefault();
+            metadata=OperationalEventEvidence.Preserve(active?.MetadataJson,metadata);
             EnsureEvidenceFresh(command);
             if(active is not null && AlreadyApplied(active,batch))
                 return new(true,false,true,null,"IDEMPOTENT",0,active.EventId,active.Priority);
@@ -58,6 +59,7 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
                 return new(true,false,false,null,evaluation.Reason,0,active.EventId,active.Priority);
             }
 
+            string? evidencePriority=null;
             if(active is null)
             {
                 active=new OperationalEvent { EventId=Guid.NewGuid(),CameraId=command.Snapshot.CameraId,ZoneId=zone.ZoneId,RuleId=rule.RuleId,
@@ -65,6 +67,7 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
                     Priority=evaluation.EligibleSeverity,DetectedAt=batch.CapturedAt,LastObservedAt=batch.CapturedAt,UpdatedAt=clock.UtcNow,
                     CreatedAt=clock.UtcNow,MetadataJson=metadata,Status="ACTIVE" };
                 await store.Add(active,ct);
+                evidencePriority=active.Priority;
                 if(responder is not null) await responder.Raised(active,null,ct);
             }
             else
@@ -73,10 +76,11 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
                 active.UpdatedAt=clock.UtcNow; active.MetadataJson=metadata; active.Status="ACTIVE";
                 var previousPriority=active.Priority;
                 if(Rank(evaluation.EligibleSeverity)>Rank(active.Priority)) active.Priority=evaluation.EligibleSeverity;
+                if(active.Priority!=previousPriority) evidencePriority=active.Priority;
                 await store.Update(active,ct);
                 if(responder is not null && active.Priority!=previousPriority) await responder.Raised(active,previousPriority,ct);
             }
-            return new(true,false,false,null,evaluation.Reason,0,active.EventId,active.Priority);
+            return new(true,false,false,null,evaluation.Reason,0,active.EventId,active.Priority,evidencePriority,active.CameraId);
         },ct);
     }
 

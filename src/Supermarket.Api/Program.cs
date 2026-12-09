@@ -249,6 +249,7 @@ builder.Services.AddHttpClient<IRecommendationModel, OpenAiRecommendationModel>(
     client.BaseAddress = new Uri("https://api.openai.com/v1/"));
 builder.Services.AddScoped<IOperationalEventQueries, EfOperationalEventQueries>();
 builder.Services.AddScoped<OperationalEventHistory>();
+builder.Services.AddScoped<OperationalEventEvidence>();
 builder.Services.AddScoped<CameraHealth>();
 builder.Services.AddSingleton(services =>
 {
