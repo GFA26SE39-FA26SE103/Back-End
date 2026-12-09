@@ -13,3 +13,11 @@ The existing `OperationalEvent.MetadataJson.evidenceFrames` stores up to two pro
 Operator and Manager Event detail show capture times and View evidence buttons. The dialog supports loading, unavailable/retry and close, with object URLs released after use.
 
 Rollout order: AI service, Backend, Frontend. An older AI service returns no evidence; an older Frontend ignores the additive response field. Deploying source alone does not prove live RTSP capture; verify a new Event and escalation after all services are updated. Keep existing SQL data and camera configuration intact.
+
+## Staff mobile
+
+Offer and Task responses add `detectionEvidence: [{ priority, capturedAt, imageUrl }]`, containing only the linked OperationalEvent's snapshots. Non-Event Tasks and older Events return an empty list. The existing storage image is read in place; it is not duplicated or treated as Staff completion evidence.
+
+`GET /api/task-offers/{offerId}/detection-evidence/{priority}` requires that Staff member's unexpired pending offer for an open Task (including a pending manual reassignment), or that they are now the current assignee. Cancelled, expired, foreign and taken offers do not grant access. `GET /api/tasks/{taskId}/detection-evidence/{priority}` permits the current Staff assignee and the existing operational viewer roles. Image requests recheck access and return `private, no-store`; the general Event image endpoint still denies Staff.
+
+Android shows detection snapshots with the Event alert level and capture time in the offer sheet and Task detail. Tap to zoom; loading, missing or corrupt images allow retry without disabling Task actions. Mobile accepts only same-API image paths belonging to that offer/Task. The push notification payload is unchanged. No APK or iOS build is required for the source change; release verification needs the updated Backend and an Android build with these changes.

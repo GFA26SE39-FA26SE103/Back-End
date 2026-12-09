@@ -250,6 +250,7 @@ builder.Services.AddHttpClient<IRecommendationModel, OpenAiRecommendationModel>(
 builder.Services.AddScoped<IOperationalEventQueries, EfOperationalEventQueries>();
 builder.Services.AddScoped<OperationalEventHistory>();
 builder.Services.AddScoped<OperationalEventEvidence>();
+builder.Services.AddScoped<TaskDetectionEvidence>();
 builder.Services.AddScoped<CameraHealth>();
 builder.Services.AddSingleton(services =>
 {
