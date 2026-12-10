@@ -28,7 +28,7 @@ public sealed record IncidentListView(Guid IncidentId, string Title, string? Des
 public sealed class IncidentActions(ISetupStore store, ICurrentUser current, IClock clock, ITaskEvidenceStorage? evidence = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED", "CANCELLED"];
+    private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED"];
     public const int ListLimit = 200;
 
     /// <summary>state = open (default) | ended | all; newest first, at most <see cref="ListLimit"/> rows.</summary>

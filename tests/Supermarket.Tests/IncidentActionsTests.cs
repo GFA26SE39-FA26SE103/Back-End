@@ -137,22 +137,44 @@ public sealed class IncidentActionsTests
     }
 
     [Theory]
-    [InlineData("CLOSED")]
-    [InlineData("DISMISSED")]
-    [InlineData("CANCELLED")]
-    public async Task EndedIncidentCannotBeDismissedAgain(string status)
+    [InlineData("CLOSED", true)]
+    [InlineData("CLOSED", false)]
+    [InlineData("DISMISSED", true)]
+    [InlineData("DISMISSED", false)]
+    public async Task EndedIncidentCannotBeDismissedAgain(string status, bool hasClosedAt)
     {
         var world = new World("OPERATOR");
         world.Incident.Status = status;
-        world.Incident.ClosedAt = Now.AddMinutes(-5);
+        world.Incident.ClosedAt = hasClosedAt ? Now.AddMinutes(-5) : null;
 
         var error = await Assert.ThrowsAsync<AppError>(() => world.Actions.Dismiss(world.Incident.IncidentId, new("Try again."), default));
 
         Assert.Equal("INCIDENT_ALREADY_ENDED", error.Code);
         Assert.Equal(409, error.Status);
         Assert.Equal(status, world.Incident.Status);
-        Assert.Equal(Now.AddMinutes(-5), world.Incident.ClosedAt);
+        Assert.Equal(hasClosedAt ? Now.AddMinutes(-5) : (DateTime?)null, world.Incident.ClosedAt);
         Assert.Empty(world.Store.Values.OfType<AuditLog>());
+    }
+
+    [Theory]
+    [InlineData("DETECTED", true)]
+    [InlineData("DISPATCHED", true)]
+    [InlineData("IN_HANDLING", true)]
+    [InlineData("PENDING_VERIFICATION", true)]
+    [InlineData("CLOSED", false)]
+    [InlineData("DISMISSED", false)]
+    public async Task IncidentFiltersAndDetailAgreeOnSupportedLifecycle(string status, bool isOpen)
+    {
+        var world = new World("OPERATOR");
+        world.Incident.Status = status;
+        world.Incident.ClosedAt = isOpen ? null : Now;
+
+        var row = Assert.Single(await world.Actions.List(isOpen ? "open" : "ended", default));
+
+        Assert.Equal(status, row.Status);
+        Assert.Equal(isOpen, row.IsOpen);
+        Assert.Equal(isOpen, (await world.Actions.Get(row.IncidentId, default)).IsOpen);
+        Assert.Empty(await world.Actions.List(isOpen ? "ended" : "open", default));
     }
 
     [Theory]

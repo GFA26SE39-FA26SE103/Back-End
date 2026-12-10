@@ -9,7 +9,8 @@ public sealed record RecommendationDecision(string Decision, string? Reason = nu
 public sealed record RecommendationView(Guid RecommendationId, Guid? ZoneId, Guid? EventId, string RecommendationType,
     string Title, string Description, string Status, DateTime GeneratedAt, DateTime? ExpiresAt,
     Guid? ReviewedByUserId, DateTime? ReviewedAt, RecommendationDisplayEvidence? Evidence = null,
-    RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null, string? DecisionReason = null, string? ReviewedByName = null);
+    RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null,
+    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null);
 public sealed record RecommendationPage(RecommendationView[] Items, int Page, int PageSize, bool HasMore);
 public sealed record RecommendationEventEvidence(Guid EventId, DateTime ObservedAt, DateTime UpdatedAt, DateTime ValidUntil,
     RecommendationRuleEvidence? RuleBasis = null);
@@ -26,47 +27,65 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v1";
+    private const string AdviceVersion = "manager-prevention-v4";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public async Task<HistoricalRecommendationResult> GenerateHistorical(HistoricalRecommendationQuery query, CancellationToken ct)
+    public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>
+        GenerateHistoricalCore(query with { Source = query.Source ?? HistoricalRecommendationReader.Both }, ct, true);
+
+    public Task<HistoricalRecommendationResult> GenerateHistorical(HistoricalRecommendationQuery query, CancellationToken ct) =>
+        GenerateHistoricalCore(query, ct, false);
+
+    private async Task<HistoricalRecommendationResult> GenerateHistoricalCore(HistoricalRecommendationQuery query, CancellationToken ct, bool analysisMode)
     {
         UseCase.Manager(user);
         var source = query.Source?.Trim().ToUpperInvariant() ?? HistoricalRecommendationReader.Events;
-        if (source is not (HistoricalRecommendationReader.Events or HistoricalRecommendationReader.Incidents))
-            throw new ApplicationException("INVALID_RECOMMENDATION_SOURCE", "Choose Events or Incidents.", 400);
+        if (source is not (HistoricalRecommendationReader.Events or HistoricalRecommendationReader.Incidents or HistoricalRecommendationReader.Both))
+            throw new ApplicationException("INVALID_RECOMMENDATION_SOURCE", "Choose Events, Incidents or both.", 400);
+        var dataScope = query.DataScope?.Trim().ToUpperInvariant() ?? "LIVE";
+        if (dataScope is not ("LIVE" or "RECORDED"))
+            throw new ApplicationException("INVALID_RECOMMENDATION_SCOPE", "Choose operational data or recorded demo video.", 400);
         var window = await AnalyticsWindowResolver.Resolve(new(query.From, query.To, query.ZoneId), store, clock, calendar, ct);
         var supermarketId = await StoreId(ct);
-        if (window.DayStartsUtc.Length < HistoricalRecommendationReader.MinimumDistinctDays)
-            return new([], "PERIOD_TOO_SHORT");
-
-        var patterns = await ReadTopPatterns(supermarketId, window, source, ct);
+        var analysis = await historical.Analyze(supermarketId, window, source, dataScope, ct);
+        var summary = analysis.Summary;
+        if (analysisMode && summary.Events.Total + summary.Incidents.Total == 0)
+            return new([], "NO_DATA", summary);
+        var patterns = analysis.Groups.Where(group => group.Recurring).Take(8).Select(group => group.Evidence).ToArray();
         if (patterns.Length == 0)
-            return new([], "NO_RECURRING_PATTERN");
+            return new([], "NO_RECURRING_PATTERN", summary);
 
         var now = clock.UtcNow;
         var existing = await ReadAiHistory(supermarketId, patterns, ct);
         var missing = patterns.Where(pattern => !existing.ContainsKey(pattern)).ToArray();
         if (missing.Length == 0)
-            return new(patterns.Select(pattern => View(existing[pattern], now)).ToArray(), null);
+            return new(patterns.Select(pattern => View(existing[pattern], now)).ToArray(), null, summary);
 
         var signals = missing.Select((pattern, index) => new HistoricalRecommendationSignal(index, pattern.Source, pattern.EventType,
             HistoricalRecommendationReader.ActionFor(pattern), pattern.LocalHour, pattern.EventCount,
             pattern.DaysWithEvents, pattern.PeriodDays)).ToArray();
-        var drafts = await model.DraftHistorical(signals, ct);
+        HistoricalRecommendationDrafts drafts;
+        try { drafts = await model.DraftHistorical(signals, ct); }
+        catch (ApplicationException error) when (analysisMode && error.Status == 503 && error.Code.StartsWith("RECOMMENDATION_AI_", StringComparison.Ordinal))
+        {
+            return new(patterns.Where(existing.ContainsKey).Select(pattern => View(existing[pattern], now)).ToArray(), "AI_UNAVAILABLE", summary);
+        }
         if (string.IsNullOrWhiteSpace(drafts.Model)
             || drafts.Recommendations.Select(draft => draft.CandidateIndex).Distinct().Count() != drafts.Recommendations.Length
             || drafts.Recommendations.Any(draft => draft.CandidateIndex < 0 || draft.CandidateIndex >= missing.Length
                 || draft.Title?.Trim() is not { Length: > 0 and <= 120 }
                 || draft.Description?.Trim() is not { Length: > 0 and <= 600 }))
+        {
+            if (analysisMode) return new(patterns.Where(existing.ContainsKey).Select(pattern => View(existing[pattern], now)).ToArray(), "AI_UNAVAILABLE", summary);
             throw new ApplicationException("RECOMMENDATION_AI_INVALID_RESPONSE", "The recommendation model returned invalid historical advice.", 503);
+        }
         var generated = drafts.Recommendations.ToDictionary(draft => missing[draft.CandidateIndex]);
 
         return await store.Transaction<HistoricalRecommendationResult>(async () =>
         {
-            var currentPatterns = await ReadTopPatterns(supermarketId, window, source, ct);
+            var currentPatterns = await ReadTopPatterns(supermarketId, window, source, dataScope, ct);
             if (!patterns.SequenceEqual(currentPatterns))
-                return new([], "EVIDENCE_CHANGED");
+                return new([], "EVIDENCE_CHANGED", summary);
 
             var savedAt = clock.UtcNow;
             var persisted = await ReadAiHistory(supermarketId, patterns, ct);
@@ -82,18 +101,20 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                         RecommendationType = HistoricalRecommendationReader.ActionFor(pattern),
                         GeneratedAt = savedAt, ExpiresAt = null,
                         Title = draft.Title.Trim(), Description = draft.Description.Trim(),
-                        SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern, HistoricalModel = drafts.Model, AdviceVersion }, Json)
+                        SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern,
+                            HistoricalRecords = analysis.Groups.Single(group => group.Evidence == pattern).Records,
+                            HistoricalModel = drafts.Model, AdviceVersion }, Json)
                     };
                     await store.Add(row, ct);
                 }
                 result.Add(View(row, savedAt));
             }
-            return new(result.ToArray(), result.Count == 0 ? "NO_SUPPORTED_RECOMMENDATION" : null);
+            return new(result.ToArray(), result.Count == 0 ? "NO_SUPPORTED_RECOMMENDATION" : null, summary);
         }, ct);
     }
 
-    private async Task<HistoricalRecommendationEvidence[]> ReadTopPatterns(Guid supermarketId, AnalyticsWindow window, string source, CancellationToken ct) =>
-        (await historical.Read(supermarketId, window, source, ct)).DistinctBy(pattern => pattern.EventType).Take(4).ToArray();
+    private async Task<HistoricalRecommendationEvidence[]> ReadTopPatterns(Guid supermarketId, AnalyticsWindow window, string source, string dataScope, CancellationToken ct) =>
+        (await historical.Read(supermarketId, window, source, ct, dataScope)).Take(8).ToArray();
 
     private async Task<Dictionary<HistoricalRecommendationEvidence, Recommendation>> ReadAiHistory(Guid supermarketId,
         HistoricalRecommendationEvidence[] patterns, CancellationToken ct)
@@ -186,7 +207,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                     var pattern = history.Evidence;
                     var window = await AnalyticsWindowResolver.Resolve(new(pattern.From, pattern.To, pattern.FilterZoneId),
                         store, clock, calendar, ct);
-                    if (!(await historical.Read(supermarketId, window with { ZoneId = pattern.ZoneId }, pattern.Source, ct))
+                    if (!(await historical.Read(supermarketId, window with { ZoneId = pattern.ZoneId }, pattern.Source, ct, pattern.DataScope, pattern.EvidenceVersion))
                         .Any(current => (current with { FilterZoneId = pattern.FilterZoneId }) == pattern))
                         throw EvidenceUnavailable();
                 }
@@ -306,9 +327,13 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                 || pattern.ZoneId != row.ZoneId)
                 return null;
             // Existing event-only rows predate the source field.
-            pattern = pattern with { Source = pattern.Source ?? HistoricalRecommendationReader.Events };
+            pattern = pattern with { Source = pattern.Source ?? HistoricalRecommendationReader.Events, DataScope = pattern.DataScope ?? "LEGACY" };
             if (pattern.Source is not (HistoricalRecommendationReader.Events or HistoricalRecommendationReader.Incidents)
-                || (pattern.Source == HistoricalRecommendationReader.Incidents ? pattern.LocalHour is not null : pattern.LocalHour is not (>= 0 and < 24))
+                || pattern.DataScope is not ("LIVE" or "RECORDED" or "LEGACY")
+                || pattern.RuleVersion is not (null or HistoricalRecommendationReader.IndependentEpisodesVersion)
+                || pattern.LocalHour is < 0 or > 23
+                || (pattern.Source == HistoricalRecommendationReader.Incidents && pattern.LocalHour is not null)
+                || (pattern.RuleVersion is null && pattern.Source == HistoricalRecommendationReader.Events && pattern.LocalHour is null)
                 || HistoricalRecommendationReader.ActionFor(pattern) != row.RecommendationType)
                 return null;
             var model = root.TryGetProperty("historicalModel", out var value) && value.ValueKind == JsonValueKind.String
@@ -361,7 +386,19 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         return new(row.RecommendationId, row.ZoneId, row.EventId, row.RecommendationType, row.Title, row.Description,
             RecommendationLifecycle.EffectiveStatus(ReviewStatus(row), ReviewExpiry(row), now), DateTime.SpecifyKind(row.GeneratedAt, DateTimeKind.Utc),
             Utc(ReviewExpiry(row)), row.ReviewedByUserId, Utc(row.ReviewedAt), DisplayEvidence(row.SupportingDataJson),
-            DisplayGuidance(row.SupportingDataJson), history?.Evidence, history?.Model);
+            DisplayGuidance(row.SupportingDataJson), history?.Evidence, history?.Model, HistoricalRecords: ReadHistoricalRecords(row.SupportingDataJson));
+    }
+
+    private static HistoricalSourceRecord[]? ReadHistoricalRecords(string? json)
+    {
+        if (json is null) return null;
+        try
+        {
+            using var data = JsonDocument.Parse(json);
+            return data.RootElement.TryGetProperty("historicalRecords", out var records)
+                ? records.Deserialize<HistoricalSourceRecord[]>(Json)?.Take(100).ToArray() : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static DateTime? Utc(DateTime? value) => value is { } date ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : null;

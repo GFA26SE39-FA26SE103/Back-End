@@ -122,6 +122,7 @@ public sealed class MonitoringWorkerTests
     private static ServiceCollection Services(ISetupStore store,IClock clock,IAiMonitoringClient ai,IMonitoringIncidentQueries queries)
     {
         var services=new ServiceCollection(); services.AddSingleton(store); services.AddSingleton(clock); services.AddSingleton(ai); services.AddSingleton(queries);
+        services.AddSingleton<ICheckoutEventHistory>(new MonitoringIncidentWriterTests.EventHistory(store));
         services.AddScoped<IMonitoringSnapshotReader,MonitoringSnapshotReader>(); services.AddScoped<MonitoringIncidentWriter>(); return services;
     }
     [Fact]
@@ -144,7 +145,7 @@ public sealed class MonitoringWorkerTests
     public async Task HighFrameRateMaintainsOperationalEventEpisodeTransitions()
     {
         var h=new MonitoringSetupTests.Harness(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE");
-        var r=h.Store.Values.OfType<MonitoringRule>().Single(); r.ParametersJson="{\"measurementMode\":\"PEOPLE_COUNT\"}"; r.SustainSec=0; r.ClearDurationSec=1; r.WarningThreshold=1; r.CriticalThreshold=4; h.Configuration.Status="ACTIVE";
+        var r=h.Store.Values.OfType<MonitoringRule>().Single(); r.ParametersJson="{\"measurementMode\":\"PEOPLE_COUNT\"}"; r.SustainSec=0; r.ClearDurationSec=1; r.CooldownSec=2; r.WarningThreshold=1; r.CriticalThreshold=4; h.Configuration.Status="ACTIVE";
         var counted=new CountingStore(h.Store); var clock=new Clock(); var ai=new AiFake();
         using var provider=Services(counted,clock,ai,new Queries()).BuildServiceProvider();
         var coordinator=new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(),Options.Create(new MonitoringWorkerOptions()),clock);
@@ -158,7 +159,12 @@ public sealed class MonitoringWorkerTests
         Assert.Null(coordinator.Get(h.Camera.CameraId)!.Zones[0].Rules[0].IncidentId);
         Assert.Equal(2,counted.Transactions); Assert.NotNull(Assert.Single(h.Store.Values.OfType<OperationalEvent>()).ClearedAt);
         ai.Batches.Add(Batch(6,1066,5)); await coordinator.Tick(default);
-        Assert.Equal(3,counted.Transactions); Assert.Equal(2,h.Store.Values.OfType<OperationalEvent>().Count());
+        Assert.Equal(3,counted.Transactions); Assert.Single(h.Store.Values.OfType<OperationalEvent>());
+        var cooling=Assert.Single(coordinator.Get(h.Camera.CameraId)!.Zones[0].Rules);
+        Assert.Equal("COOLDOWN",cooling.Reason); Assert.Equal(2m,cooling.CooldownRemainingSec);
+        clock.UtcNow=clock.UtcNow.AddSeconds(2);
+        ai.Batches.Add(Batch(7,2066,5)); await coordinator.Tick(default);
+        Assert.Equal(4,counted.Transactions); Assert.Equal(2,h.Store.Values.OfType<OperationalEvent>().Count());
         Assert.Empty(h.Store.Values.OfType<Incident>()); await coordinator.Shutdown(default);
     }
     private sealed class CountingStore(ISetupStore inner):ISetupStore {

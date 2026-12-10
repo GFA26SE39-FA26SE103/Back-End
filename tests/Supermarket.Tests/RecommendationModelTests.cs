@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
 using Supermarket.Application;
 using Supermarket.Infrastructure.Ai;
 using Xunit;
@@ -31,7 +32,7 @@ public sealed class RecommendationModelTests
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { status, output = new[]
             { new { type = "message", content = new[] { new { type = "output_text", text } } } } }) };
         })) { BaseAddress = new Uri("https://unit-test.invalid/v1/") };
-        var model = new OpenAiRecommendationModel(http, Options.Create(new RecommendationAiOptions { ApiKey = "test-key", Model = "test-model" }));
+        var model = new OpenAiRecommendationModel(http, Options.Create(new RecommendationAiOptions { ApiKey = "test-key", Model = "test-model" }), NullLogger<OpenAiRecommendationModel>.Instance);
         if (valid)
             Assert.Equal(new RecommendationChoice("MONITOR_CONDITION", "HIGH", "test-model"), await model.Choose(Signal, ["MONITOR_CONDITION", "NONE"], default));
         else
@@ -54,6 +55,9 @@ public sealed class RecommendationModelTests
             Assert.Contains("for the Manager", instructions);
             Assert.Contains("Never infer staff shortages from queue events alone", instructions);
             Assert.Contains("does not hand off work", instructions);
+            Assert.Contains("at least two independent cleared Event episodes", instructions);
+            Assert.Contains("DaysWithRecords may be 1", instructions);
+            Assert.Contains("null means no single shared hour", instructions);
             using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
             var signal = input.RootElement[0];
             Assert.Equal(19, signal.GetProperty("localHour").GetInt32());
@@ -70,7 +74,7 @@ public sealed class RecommendationModelTests
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { status = "completed", output = new[]
                 { new { type = "message", content = new[] { new { type = "output_text", text } } } } }) };
         })) { BaseAddress = new Uri("https://unit-test.invalid/v1/") };
-        var model = new OpenAiRecommendationModel(http, Options.Create(new RecommendationAiOptions { ApiKey = "test-key", Model = "test-model" }));
+        var model = new OpenAiRecommendationModel(http, Options.Create(new RecommendationAiOptions { ApiKey = "test-key", Model = "test-model" }), NullLogger<OpenAiRecommendationModel>.Instance);
         var result = await model.DraftHistorical([new(0, "EVENTS", "LONG_QUEUE", "REVIEW_HISTORICAL_CHECKOUT_COVERAGE", 19, 5, 3, 7),
             new(1, "INCIDENTS", "SPILL", "REVIEW_HISTORICAL_INCIDENT_PREVENTION", null, 3, 2, 7)], default);
 

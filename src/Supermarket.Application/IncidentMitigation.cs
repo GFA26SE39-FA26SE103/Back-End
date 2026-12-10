@@ -22,7 +22,7 @@ public sealed class IncidentMitigation(ISetupStore store)
         if (!IsMitigation(taskTypeCode)) return;
         var incident = await store.Find<Incident>(incidentId, ct);
         if (incident is null || incident.ZoneId != task.ZoneId || incident.MitigatedAt is not null
-            || incident.ClosedAt is not null || incident.Status is "CLOSED" or "DISMISSED" or "CANCELLED") return;
+            || incident.ClosedAt is not null || incident.Status is "CLOSED" or "DISMISSED") return;
 
         // The caller's verification transaction owns both writes and the audit. Keep resolution/SLA independent.
         incident.MitigatedAt = verifiedAt;

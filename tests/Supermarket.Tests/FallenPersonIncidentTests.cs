@@ -10,6 +10,22 @@ public sealed class FallenPersonIncidentTests
     private static readonly DateTime Now = new(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime ConfigVersion = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
 
+    [Theory]
+    [InlineData("LIVE")]
+    [InlineData("RECORDED")]
+    public async Task DetectionSavesOriginalVideoSourceForHistoricalAnalysis(string source)
+    {
+        var w = new World();
+        w.Camera.Connection.SourceType = source;
+        await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+        var detection = Assert.Single(w.Store.Values.OfType<IncidentDetection>());
+        using var json = System.Text.Json.JsonDocument.Parse(detection.MetadataJson!);
+        Assert.Equal(source, json.RootElement.GetProperty("videoSourceType").GetString());
+        w.Camera.Connection.SourceType = source == "LIVE" ? "RECORDED" : "LIVE";
+        Assert.Equal(source, HistoricalRecommendationReader.Origin(new(w.ZoneId, "Aisle", "FALLEN_PERSON", "Fallen person", Now,
+            SourceKind: "UNKNOWN", SourceMetadata: detection.MetadataJson)));
+    }
+
     [Fact]
     public async Task AFallEpisodeCreatesOneAiIncidentAndDispatchesTt16WithoutAStaffReport()
     {
@@ -59,8 +75,10 @@ public sealed class FallenPersonIncidentTests
         Assert.Equal(("DETECTED", (DateTime?)null), (incident.Status, incident.ClosedAt));
     }
 
-    [Fact]
-    public async Task AnOpenFallIncidentInTheSameCameraAndZoneBlocksAnotherUntilItEnds()
+    [Theory]
+    [InlineData("CLOSED")]
+    [InlineData("DISMISSED")]
+    public async Task AnOpenFallIncidentInTheSameCameraAndZoneBlocksAnotherUntilItEnds(string endedStatus)
     {
         var w = new World(); var writer = w.Writer();
         var first = await writer.Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
@@ -68,7 +86,7 @@ public sealed class FallenPersonIncidentTests
         Assert.Equal((FallIncidentOutcome.Duplicate, first.IncidentId), (other.Outcome, other.IncidentId));
         Assert.Single(w.Store.Values.OfType<Incident>());
 
-        w.Store.Values.OfType<Incident>().Single().Status = "CLOSED";
+        w.Store.Values.OfType<Incident>().Single().Status = endedStatus;
         w.Store.Values.OfType<Incident>().Single().ClosedAt = Now.AddMinutes(5);
         var later = await writer.Observe(w.Camera, w.Batch(5), w.Fall("FALLEN", Guid.NewGuid()), default);
         Assert.Equal(FallIncidentOutcome.Created, later.Outcome);

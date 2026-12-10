@@ -2,7 +2,7 @@ using System.Text.Json;
 using Supermarket.Domain;
 namespace Supermarket.Application;
 
-public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapshotReader snapshots,IClock clock,
+public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapshotReader snapshots,IClock clock,ICheckoutEventHistory history,
     IOperationalEventResponder? responder=null)
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
@@ -62,6 +62,14 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
             string? evidencePriority=null;
             if(active is null)
             {
+                // Checkout owns its aggregate cooldown gate. Ordinary Zone episodes use persisted history
+                // inside this transaction, so a process/session restart cannot bypass the cooldown.
+                if(!MonitoringPolicy.IsCheckoutMode(rule.Mode) && rule.CooldownSec>0)
+                {
+                    var cleared=await history.LatestClearedAt(rule.RuleId,zone.ZoneId,ct);
+                    var remaining=cleared is null?0m:Math.Max(0m,rule.CooldownSec-(decimal)(clock.UtcNow-cleared.Value).TotalSeconds);
+                    if(remaining>0) return new(true,false,false,null,"COOLDOWN",remaining);
+                }
                 active=new OperationalEvent { EventId=Guid.NewGuid(),CameraId=command.Snapshot.CameraId,ZoneId=zone.ZoneId,RuleId=rule.RuleId,
                     EventTypeId=rule.EventTypeId!.Value,MetricValue=metric,
                     Priority=evaluation.EligibleSeverity,DetectedAt=batch.CapturedAt,LastObservedAt=batch.CapturedAt,UpdatedAt=clock.UtcNow,

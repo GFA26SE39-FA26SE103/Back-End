@@ -242,7 +242,7 @@ await using (var transaction = await db.Database.BeginTransactionAsync(Isolation
         Require(readySnapshot.IssueCode is null, "Fixture monitoring snapshot is ready.");
         var zone = readySnapshot.Zones.Single(row => row.ZoneId == zoneId);
         var rule = zone.Rules.Single();
-        var writer = new MonitoringIncidentWriter(store, snapshots, queries, clock);
+        var writer = new MonitoringIncidentWriter(store, snapshots, clock, new EfCheckoutEventHistory(db));
         var sessionId = Guid.NewGuid();
         var continuityId = Guid.NewGuid();
         var state = new D.RuleEvaluationState();
@@ -274,7 +274,7 @@ await using (var transaction = await db.Database.BeginTransactionAsync(Isolation
 
         var recoveryStart = criticalStart + rule.SustainSec * 1000L + 1001;
         await Observe(0, recoveryStart);
-        await Observe(0, recoveryStart + (rule.RecoverySec ?? rule.SustainSec) * 1000L + 1);
+        await Observe(0, recoveryStart + (rule.ClearDurationSec ?? rule.SustainSec) * 1000L + 1);
         var cleared = await db.OperationalEvents.AsNoTracking().SingleAsync(row => row.EventId == eventId);
         Require(cleared.Status == "CLEARED" && cleared.ClearedAt is not null,
             "Sustained valid recovery clears the OperationalEvent.");

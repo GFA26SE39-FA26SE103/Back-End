@@ -102,6 +102,49 @@ public sealed class GmailOAuthTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tokens.Get(cancelled.Token));
     }
 
+    [Theory]
+    [InlineData("ADMIN", "Administrator")]
+    [InlineData("MANAGER", "Manager")]
+    [InlineData("OPERATOR", "Operator")]
+    [InlineData("STAFF", "Staff")]
+    public async Task InvitationExplainsOnlyTheRecipientsPlatformInBothMailFormats(string role, string label)
+    {
+        var calls = 0;
+        const string loginUrl = "https://example.test/login";
+        using var http = new HttpClient(new Handler(async (request, ct) =>
+        {
+            calls++;
+            Assert.Equal("test-access", request.Headers.Authorization!.Parameter);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var raw = json.RootElement.GetProperty("raw").GetString()!.Replace('-', '+').Replace('_', '/');
+            raw = raw.PadRight((raw.Length + 3) / 4 * 4, '=');
+            using var bytes = new MemoryStream(Convert.FromBase64String(raw));
+            using var message = await MimeMessage.LoadAsync(bytes, ct);
+            Assert.Contains("&lt;Recipient&gt;", message.HtmlBody);
+            foreach (var body in new[] { message.TextBody, message.HtmlBody })
+            {
+                Assert.Contains($"Role: {label}", body);
+                Assert.Contains("24 hours", body);
+                if (role == "STAFF")
+                {
+                    Assert.Contains("Android app on your phone", body);
+                    Assert.DoesNotContain(loginUrl, body);
+                    Assert.DoesNotContain("website", body);
+                }
+                else
+                {
+                    Assert.Contains("Supermarket Ops website", body);
+                    Assert.Contains(loginUrl, body);
+                    Assert.DoesNotContain("Android", body);
+                }
+            }
+            return Json(HttpStatusCode.OK, """{"id":"sent-message"}""");
+        }));
+        var sender = new GmailRecoveryMail(Options(), new Tokens(), http);
+        await sender.Send("recipient@example.test", "<Recipient>", "temporary-password!", loginUrl, role, default);
+        Assert.Equal(1, calls);
+    }
+
     [Theory, InlineData(false), InlineData(true)]
     public async Task SendsOAuthAuthorizedMimeForResetAndChangedNotice(bool changed)
     {

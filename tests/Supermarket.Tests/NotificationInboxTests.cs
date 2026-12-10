@@ -113,7 +113,7 @@ public sealed class NotificationInboxTests
             var notifications = await store.List<Notification>(x => ids.Contains(x.NotificationId), ct);
             return notifications.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.NotificationId).Take(limit)
                 .Select(x => new NotificationView(x.NotificationId, x.NotificationType, x.Title, x.Message, x.Severity,
-                    x.TaskId, x.EventId, x.CreatedAt, recipients.Single(r => r.NotificationId == x.NotificationId).ReadAt)).ToArray();
+                    x.TaskId, x.EventId, x.CreatedAt, recipients.Single(r => r.NotificationId == x.NotificationId).ReadAt, x.IncidentId)).ToArray();
         }
 
         public async Task<int> MarkAllRead(Guid userId, DateTime readAt, CancellationToken ct)

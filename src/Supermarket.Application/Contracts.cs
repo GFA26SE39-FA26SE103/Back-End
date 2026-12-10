@@ -3,12 +3,14 @@ using Supermarket.Domain;
 namespace Supermarket.Application;
 
 public sealed record LoginRequest([Required, EmailAddress, MaxLength(255)] string Email, [Required, MaxLength(128)] string Password);
-public sealed record LoginResponse(string AccessToken, DateTime ExpiresAt, UserView User);
+public sealed record LoginResponse(string AccessToken, DateTime ExpiresAt, UserView User,
+    bool PasswordChangeRequired = false, string? PasswordChangeToken = null);
 public sealed record UserView(Guid UserId, string Email, string FullName, Guid RoleId, string Role, string Status,
-    Guid? SpecialtyId = null, string? SpecialtyCode = null, string? SpecialtyName = null);
+    Guid? SpecialtyId = null, string? SpecialtyCode = null, string? SpecialtyName = null,
+    bool MustChangePassword = false, DateTime? TemporaryPasswordExpiresAt = null, string? InvitationEmailStatus = null);
 public sealed record CreateUserRequest([Required, EmailAddress, MaxLength(255)] string Email,
-    [Required(ErrorMessage = Rules.PasswordRequirement), MinLength(8, ErrorMessage = Rules.PasswordRequirement),
-     MaxLength(128, ErrorMessage = "Password is too long. Please use a shorter password.")] string Password,
+    [MinLength(8, ErrorMessage = Rules.PasswordRequirement),
+     MaxLength(128, ErrorMessage = "Password is too long. Please use a shorter password.")] string? Password,
     [Required, MaxLength(150)] string FullName, Guid RoleId, Guid? SpecialtyId = null);
 public sealed record UpdateUserRequest([Required, MaxLength(150)] string FullName, Guid RoleId, Guid? SpecialtyId = null);
 public sealed record StaffSpecialtyView(Guid SpecialtyId, string Code, string Name, string? Description);

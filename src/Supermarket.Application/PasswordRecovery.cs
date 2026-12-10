@@ -54,7 +54,8 @@ public static class PasswordCredentialStamp
 }
 
 public sealed class PasswordRecovery(ISetupStore store, IAtomicPasswordResetStore writer, IPasswordService passwords,
-    IPasswordResetTokens tokens, IPasswordRecoveryQueue queue, IPasswordRecoveryMail mail, IClock clock, PasswordRecoveryOptions options)
+    IPasswordResetTokens tokens, IPasswordRecoveryQueue queue, IPasswordRecoveryMail mail, IClock clock, PasswordRecoveryOptions options,
+    AccountOnboardingOptions? onboardingOptions = null)
 {
     public void Request(ForgotPasswordRequest request)
     {
@@ -90,15 +91,16 @@ public sealed class PasswordRecovery(ISetupStore store, IAtomicPasswordResetStor
 
     public async Task Deliver(RecoveryMailJob job, CancellationToken ct)
     {
-        if (!options.Enabled) return;
         if (job.ChangedUserId is { } id)
         {
+            if (!options.Enabled && onboardingOptions?.Enabled != true) return;
             var changed = await store.Find<UserAccount>(id, ct);
             if (changed?.Status == "ACTIVE") await mail.SendPasswordChanged(changed.Email, ct);
             return;
         }
+        if (!options.Enabled) return;
         var account = (await store.List<UserAccount>(u => u.Email == job.Email, ct)).SingleOrDefault();
-        if (account?.Status != "ACTIVE") return;
+        if (account?.Status is not ("ACTIVE" or AccountOnboarding.PendingActivation)) return;
         var ticket = new PasswordResetTicket(account.UserId, account.Email,
             PasswordCredentialStamp.FromHash(account.PasswordHash), clock.UtcNow.AddMinutes(options.TokenLifetimeMinutes));
         var token = tokens.Create(ticket);
@@ -113,7 +115,7 @@ public sealed class PasswordRecovery(ISetupStore store, IAtomicPasswordResetStor
         var ticket = string.IsNullOrWhiteSpace(token) || token.Length > 4096 ? null : tokens.Read(token);
         if (ticket is null || ticket.ExpiresAt <= clock.UtcNow) throw InvalidLink();
         var account = await store.Find<UserAccount>(ticket.UserId, ct);
-        if (account?.Status != "ACTIVE") throw InvalidLink();
+        if (account?.Status is not ("ACTIVE" or AccountOnboarding.PendingActivation)) throw InvalidLink();
         var snapshot = new RecoveryAccount(account.UserId, account.Email, account.PasswordHash);
         if (snapshot.Email != ticket.Email || !PasswordCredentialStamp.Matches(ticket.CredentialStamp, snapshot.PasswordHash)) throw InvalidLink();
         return (ticket, snapshot);

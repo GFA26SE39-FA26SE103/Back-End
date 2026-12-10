@@ -18,7 +18,7 @@ public sealed class EfNotificationInboxStore(AppDbContext db) : INotificationInb
             .Take(limit)
             .Select(row => new NotificationView(row.notification.NotificationId, row.notification.NotificationType,
                 row.notification.Title, row.notification.Message, row.notification.Severity, row.notification.TaskId,
-                row.notification.EventId, row.notification.CreatedAt, row.recipient.ReadAt))
+                row.notification.EventId, row.notification.CreatedAt, row.recipient.ReadAt, row.notification.IncidentId))
             .ToArrayAsync(ct);
         return rows.Select(Utc).ToArray();
     }

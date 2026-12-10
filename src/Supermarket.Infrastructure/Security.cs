@@ -15,7 +15,8 @@ public sealed class PasswordService : IPasswordService
     {
         try
         {
-            return hasher.VerifyHashedPassword(this, hash, password) != PasswordVerificationResult.Failed;
+            var value = AccountOnboarding.IsTemporary(hash) ? hash[AccountOnboarding.TemporaryHashPrefix.Length..] : hash;
+            return hasher.VerifyHashedPassword(this, value, password) != PasswordVerificationResult.Failed;
         }
         catch (FormatException) { return false; }
     }
