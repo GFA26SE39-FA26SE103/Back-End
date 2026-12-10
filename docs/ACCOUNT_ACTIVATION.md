@@ -32,6 +32,15 @@ The script changes no existing account values or passwords. It is transactional 
 
 ## Coordinated rollout
 
+The Database repository's full Demo reset and empty Setup schema include the same
+V23 additions. Use the updated Demo script for repeated practice resets: seeded
+accounts remain ACTIVE with their existing demo passwords and null activation
+metadata, so resets do not require invitation emails or first-password setup.
+New accounts created through Admin use the invitation flow and, like other new
+runtime data, disappear on the next reset. Do not use a destructive reset as an
+upgrade on a database whose data must be retained; apply V23 instead. The reset
+script is not executed against Main/Dev as part of source verification.
+
 1. Confirm target **Main database `FA26SE103`** and obtain a restorable backup through the existing SQL/server backup process. Check available disk space, backup success and the real current status constraint. Do not point this script at an inferred database.
 2. Apply V23 on that explicitly selected database and verify all three columns and the new status check. Existing account counts/statuses/hashes must be unchanged. This source preparation has **not** applied V23 on Main or Dev.
 3. Deploy the new Backend with the feature disabled initially. Existing login/recovery continues working. Keep the persistent Data Protection key volume and existing Gmail OAuth secrets.
@@ -55,8 +64,8 @@ The focused Frontend run covers account creation without a password field, resen
 
 Verified on 10/12/2026:
 
-- Final Backend Release run: **1,290 Passed, 0 Failed, 0 Skipped**, comprising 1,287 non-SQL checks and the three isolated SQL fixtures below. Test process disables Windows Event Log output because the sandbox denies that Windows log; production logging is unchanged. Release publish passed. Final combined evidence: `tmp/account-onboarding-20261210/onboarding-final.trx`.
-- Real SQL Server LocalDB fixtures: **3 Passed, 0 Failed**, each with its own temporary database. Covers repeated V23 application and legacy preservation, stale credential rejection, resend rotation, exact expiry, one-winner concurrent activation, and recovery/audit rollback.
+- Final Backend Release test run after reset-script compatibility changes: **1,292 Passed, 0 Failed, 0 Skipped**, comprising 1,287 non-SQL checks and the five isolated SQL fixtures below. Test process disables Windows Event Log output because the sandbox denies that Windows log; production logging is unchanged. Release publish passed before these SQL/test-only additions. Final combined evidence: `tmp/account-onboarding-20261210/demo-reset-regression.trx`.
+- Real SQL Server LocalDB fixtures: **5 Passed, 0 Failed**, each with its own temporary database. Covers repeated V23 application and legacy preservation, stale credential rejection, resend rotation, exact expiry, one-winner concurrent activation, and recovery/audit rollback. Additional checks execute the complete Demo reset (including real seed hashing) twice, verify every seeded password and ACTIVE/null-metadata state, remove a newly invited account on reset, activate a new account after reset, and verify enabled/trusted constraints on Demo and empty Setup schemas before/after repeat V23 application.
 - Frontend focused auth/account/recovery/access checks: **68 Passed, 0 Failed**. After incorporating the team's newer main-branch test fixes, the **whole Frontend suite passed 538 tests across 55 files** with two workers. Production build passed. Lint passes with six existing warnings outside the changed files. Full-suite evidence: `tmp/onboarding-frontend-regression.log`.
 - Flutter whole suite: **119 Passed, 0 Failed**; analyzer is clean. Includes a router test proving that requesting `/tasks` while pending remains on password setup. No APK or iOS build.
 - Browser review at 1440×1000 and 390×844: password-setup form keeps Login's white/gray layout, eye control and readable inline instructions. Uses only local mock responses, not live users/mail.

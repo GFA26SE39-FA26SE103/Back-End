@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Text.RegularExpressions;
 using Supermarket.Application;
 using Supermarket.Infrastructure;
 using Supermarket.Infrastructure.Persistence;
@@ -19,6 +20,64 @@ public sealed class ActivationLocalDbFactAttribute : FactAttribute
 [Trait("Category", "SqlIntegration")]
 public sealed class AccountActivationSqlTests
 {
+    [ActivationLocalDbFact]
+    public async Task FullDemoResetCanRepeatWithoutGatingSeededLoginsOrLosingActivationSchema()
+    {
+        await using var world = await World.Create(fullDemo: true);
+        using var db = world.Context();
+        var records = new SqlAccountOnboardingStore(db);
+        await AssertDemoAccounts();
+        var (user, state) = world.NewUser();
+        await records.Create(user, state, world.Admin, default);
+        Assert.NotNull(await records.Get(user.UserId, default));
+        await world.RunScript("FreshSchema/FA26SE103_Database_Initial_Schema.sql");
+        db.ChangeTracker.Clear();
+        Assert.False(await db.UserAccounts.AnyAsync(x => x.UserId == user.UserId));
+        await AssertDemoAccounts();
+        // Existing-database upgrade remains harmless after a full current reset.
+        await world.RunScript("account_activation_v23.sql");
+        await world.RunScript("account_activation_v23.sql");
+        await AssertDemoAccounts();
+        world.Role = (await db.Roles.AsNoTracking().SingleAsync(x => x.Name == "ADMIN")).RoleId;
+        world.Admin = (await db.UserAccounts.AsNoTracking().FirstAsync(x => x.RoleId == world.Role)).UserId;
+        var (nextUser, nextState) = world.NewUser();
+        await records.Create(nextUser, nextState, world.Admin, default);
+        Assert.True(await records.Complete(nextUser.UserId, nextState.CredentialStamp, nextUser.PasswordHash,
+            world.Passwords.Hash("private-after-reset!"), nextState.IssuedAt.AddMinutes(1), default));
+        Assert.Equal("ACTIVE", (await db.UserAccounts.AsNoTracking().SingleAsync(x => x.UserId == nextUser.UserId)).Status);
+
+        async Task AssertDemoAccounts()
+        {
+            Assert.True(await records.Available(default));
+            await world.AssertActivationConstraints();
+            Assert.NotEmpty(world.DemoCredentials);
+            var accounts = await db.UserAccounts.AsNoTracking().ToListAsync();
+            Assert.Equal(world.DemoCredentials.Count, accounts.Count);
+            foreach (var credential in world.DemoCredentials)
+            {
+                var account = Assert.Single(accounts, x => x.Email == credential.Email);
+                Assert.Equal("ACTIVE", account.Status);
+                Assert.False(account.PasswordHash.StartsWith(AccountOnboarding.TemporaryHashPrefix, StringComparison.Ordinal));
+                Assert.True(world.Passwords.Verify(account.PasswordHash, credential.Password), "Seeded demo password must still authenticate.");
+                Assert.Null(await records.Get(account.UserId, default));
+            }
+            await world.Sql("IF EXISTS(SELECT 1 FROM dbo.UserAccount WHERE temporary_password_issued_at IS NOT NULL OR temporary_password_expires_at IS NOT NULL OR invitation_email_status IS NOT NULL) THROW 51000, 'Seeded users must have no activation metadata.', 1;");
+        }
+    }
+
+    [ActivationLocalDbFact]
+    public async Task EmptySetupSchemaIncludesActivationAndAcceptsRepeatUpgrade()
+    {
+        await using var world = await World.Create(emptySetup: true);
+        using var db = world.Context();
+        Assert.True(await new SqlAccountOnboardingStore(db).Available(default));
+        Assert.Empty(await db.UserAccounts.ToListAsync());
+        await world.AssertActivationConstraints();
+        await world.RunScript("account_activation_v23.sql");
+        await world.RunScript("account_activation_v23.sql");
+        await world.AssertActivationConstraints();
+    }
+
     [ActivationLocalDbFact]
     public async Task MigrationIsRepeatableAndCredentialTransitionsAreAtomicOnRealSqlServer()
     {
@@ -91,17 +150,29 @@ public sealed class AccountActivationSqlTests
     {
         private readonly string name = "OnboardingTest_" + Guid.NewGuid().ToString("N");
         private const string Server = "Server=(localdb)\\MSSQLLocalDB;Integrated Security=true;Encrypt=false;TrustServerCertificate=true;";
-        public Guid Admin { get; } = Guid.NewGuid();
-        private Guid Role { get; } = Guid.NewGuid();
+        public Guid Admin { get; set; } = Guid.NewGuid();
+        public Guid Role { get; set; } = Guid.NewGuid();
+        public List<(string Email, string Password)> DemoCredentials { get; } = new();
         public PasswordService Passwords { get; } = new();
         public Db.AppDbContext Context() => new(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlServer(Server + "Database=" + name).Options);
-        public static async Task<World> Create()
+        public static async Task<World> Create(bool fullDemo = false, bool emptySetup = false)
         {
             var w = new World();
             try
             {
                 await using var master = new SqlConnection(Server + "Database=master"); await master.OpenAsync();
                 await new SqlCommand($"CREATE DATABASE [{w.name}]", master).ExecuteNonQueryAsync();
+                if (fullDemo || emptySetup)
+                {
+                    await w.RunScript(fullDemo ? "FreshSchema/FA26SE103_Database_Initial_Schema.sql" : "FreshSchema/FA26SE103_Create_Schema.sql");
+                    if (fullDemo)
+                    {
+                        using var db = w.Context();
+                        w.Role = (await db.Roles.SingleAsync(x => x.Name == "ADMIN")).RoleId;
+                        w.Admin = (await db.UserAccounts.FirstAsync(x => x.RoleId == w.Role)).UserId;
+                    }
+                    return w;
+                }
                 await w.Sql("""
                     CREATE TABLE dbo.Role(role_id uniqueidentifier PRIMARY KEY,name nvarchar(50) NOT NULL,description nvarchar(255) NULL);
                     CREATE TABLE dbo.UserAccount(user_id uniqueidentifier PRIMARY KEY,code nvarchar(50) NOT NULL UNIQUE,role_id uniqueidentifier NOT NULL REFERENCES dbo.Role(role_id),
@@ -130,6 +201,26 @@ public sealed class AccountActivationSqlTests
         public async Task Sql(string sql) {
             await using var connection = new SqlConnection(Server + "Database=" + name); await connection.OpenAsync();
             await new SqlCommand(sql, connection) { CommandTimeout = 30 }.ExecuteNonQueryAsync();
+        }
+        public Task AssertActivationConstraints() => Sql("IF (SELECT COUNT(*) FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.UserAccount') AND name IN ('CK_UserAccount_Status','CK_UserAccount_TemporaryPassword','CK_UserAccount_InvitationEmail') AND is_disabled=0 AND is_not_trusted=0) <> 3 THROW 51000, 'Activation constraints must be enabled and trusted.', 1;");
+        public async Task RunScript(string relativePath)
+        {
+            var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, relativePath));
+            await using var connection = new SqlConnection(Server + "Database=" + name);
+            await connection.OpenAsync();
+            foreach (var batch in Regex.Split(script, @"^\s*GO\s*(?:--.*)?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(batch)) continue;
+                await using var command = new SqlCommand(batch, connection) { CommandTimeout = 180 };
+                await using var reader = await command.ExecuteReaderAsync();
+                do
+                {
+                    if (!Enumerable.Range(0, reader.FieldCount).Any(i => reader.GetName(i) == "demo_password")) continue;
+                    DemoCredentials.Clear();
+                    while (await reader.ReadAsync())
+                        DemoCredentials.Add((reader.GetString(reader.GetOrdinal("email")), reader.GetString(reader.GetOrdinal("demo_password"))));
+                } while (await reader.NextResultAsync());
+            }
         }
         public async ValueTask DisposeAsync()
         {
