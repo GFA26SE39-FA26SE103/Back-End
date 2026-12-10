@@ -1,5 +1,15 @@
 # MF-01 API contract
 
+## Manager task oversight — 2026-12-10
+
+`GET /api/manager/tasks` is MANAGER-only, no-store, and returns `{items:[{task,verifiedAt}], total, page, pageSize, asOf, zones:[{zoneId,name}]}`. Optional filters: `status` (default `ACTIVE`, also `ALL` or one Task status), `zoneId`, case-insensitive title `search` (up to 200 characters), `page` (1–100000) and `pageSize` (1–100, default 25). Active means OFFERED, ACCEPTED, IN_PROGRESS and SUBMITTED. Results are scoped to Zones of the configured single supermarket, filtered before totals/pagination, and ordered by creation descending then Task ID. Zone options include historical inactive Zones in that store; selecting an outside-store Zone returns 404. No snapshot, assignment or SLA is changed by reading/filtering.
+
+`GET /api/manager/tasks/{taskId}` is MANAGER-only and sends `Cache-Control: no-store`. It returns `{task, eventId, incidentId, verifiedAt, asOf, assignmentHistory}`. `task` reuses `StaffTaskView`; history contains `{assignmentId, staffName, assignmentType, status, assignedAt, respondedAt, endedAt, reason}` for this Task only, ordered chronologically. UTC timestamps include the server `asOf` for SLA display. A missing Task or Task outside the configured single supermarket returns 404.
+
+This is an oversight endpoint without mutations. Existing authorization for Operator assignment/verification and Staff execution remains unchanged; evidence remains behind the existing authorized Task evidence/image APIs. Notification inbox DTOs additionally expose nullable `incidentId` from the existing Notification FK so Manager clients can open the exact Incident. No database migration is required.
+
+Recommendation advice now uses `manager-prevention-v3`: the provider prompt requests no more than two short sentences / 220 characters. Counts and evidence remain backend-owned. Existing stored advice is not rewritten; clients may show a shorter preview with full historical text expandable.
+
 Base URL local: `http://localhost:5080/api`. JSON dùng camelCase; IDs là UUID; dates/timestamps gửi theo ISO 8601 UTC. Mọi thao tác ghi cấu hình yêu cầu JWT role ADMIN. `POST /auth/login` public; `GET /auth/me` dành cho mọi account ACTIVE đã đăng nhập.
 
 Quyền đọc cho màn vận hành (Operator floor map, camera live):

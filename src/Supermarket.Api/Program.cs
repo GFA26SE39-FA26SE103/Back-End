@@ -210,6 +210,7 @@ builder.Services.AddScoped<IOperationalEventResponder>(s => s.GetRequiredService
 builder.Services.AddScoped<TaskViews>();
 builder.Services.AddScoped<StaffTasks>();
 builder.Services.AddScoped<OperatorTasks>();
+builder.Services.AddScoped<ManagerTasks>();
 builder.Services.AddScoped<IncidentTypeCatalog>();
 builder.Services.AddScoped<OperationalEventTypeCatalog>();
 builder.Services.AddScoped<StaffReportWork>();

@@ -1,3 +1,9 @@
+# Manager task oversight and compact recommendations — 2026-12-10
+
+- Local implementation adds a Manager-only paginated Task list and detail with store scoping, assignment history, server `asOf`, verified time and no-store responses. Fourteen API cases cover authorized reads, unauthorized/other-role denial, missing/foreign-store Tasks, status/Zone/title filtering before pagination and totals, invalid filters, and rejection of Manager assignment, execution and verification. No new schema or shared database writes.
+- Final Backend Release non-SQL suite: **1350 Passed, 0 Failed, 0 Skipped**, command `dotnet test tests/Supermarket.Tests -c Release --no-restore --filter 'Category!=SqlIntegration'`; local EventLog logging disabled as in the run below. TRX: workspace `tmp/manager-task-list-regression.trx`. Focused Manager Task API suite: **14 Passed**.
+- Matching frontend full run: **559 Passed**, production build passed. Playwright/Edge fixture APIs verified a full-width recommendation card above collapsed analysis details, the dedicated Tasks sidebar/list, and read-only Manager Task detail with response Met / resolution overdue. These checks do not claim deployed behavior, live AI output or SQL integration acceptance. Official RP5/Test Report files were not edited.
+
 # Manager recommendation activity analysis — 2026-12-10
 
 - Local implementation adds a Manager-only analyze endpoint, separate authoritative Event/Incident summaries, original LIVE/RECORDED/UNKNOWN source handling, stored supporting-record snapshots and fingerprint revalidation. Advisory decisions retain their existing audit and do not create operational work. See [API.md](API.md#manager-recommendations-wf-05--fe-11).
