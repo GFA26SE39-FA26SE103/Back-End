@@ -58,10 +58,10 @@ public sealed partial class ApiFlowTests(SqlApiFixture fixture)
             Guid.NewGuid().ToString("N"), "Produce", "SALES", Triangle, ColorHex: "#22C55E")));
 
         Assert.Equal("#22C55E", created.ColorHex);
-        Assert.Equal(0, created.MinStaff);
+        Assert.Equal(ShiftRules.MinimumZoneStaff, created.MinStaff);
         var reload = (await client.GetFromJsonAsync<ZoneView>($"/api/zones/{created.ZoneId}"))!;
         Assert.Equal("#22C55E", reload.ColorHex);
-        Assert.Equal(0, reload.MinStaff);
+        Assert.Equal(ShiftRules.MinimumZoneStaff, reload.MinStaff);
 
         var invalidColor = await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(
             Guid.NewGuid().ToString("N"), "Invalid color", null, Triangle, ColorHex: "green"));
@@ -129,7 +129,7 @@ public sealed partial class ApiFlowTests(SqlApiFixture fixture)
         var monitoring = $"/api/zones/{zone.ZoneId}/monitoring";
         var connection = $"/api/cameras/{camera.CameraId}/connection";
         var eventTypes = (await client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!;
-        var congestion = eventTypes.Single(t => t.Code == "OVERCROWDING");
+        var congestion = eventTypes.Single(t => t.Code == "CONGESTION");
         var draft = await Read<MonitoringConfigurationView>(await client.PutAsJsonAsync(monitoring, new MonitoringRequest("Congestion monitoring",
             Rules: [new MonitoringRuleRequest(congestion.EventTypeId, 3, 5, "PEOPLE", 30, 300, WarningExitThreshold: 2, CriticalExitThreshold: 4)])));
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(monitoring + "/activate", new MonitoringActivationRequest(draft.UpdatedAt))).StatusCode);
