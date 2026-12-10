@@ -22,7 +22,7 @@ This is a single-supermarket AI-assisted operations monitoring capstone, not POS
 ~~~text
 Camera/live source → validated AI measurements → enabled MonitoringRule
   → OPERATIONAL_EVENT (EventType only) → sustained OperationalEvent episode
-  → episode-bound SLAPolicy and SLAPolicyAction
+  → current enabled EventType-matched SLAPolicy and SLAPolicyAction at response execution
   → WARNING alert: Operator notification; CRITICAL alert: policy-bound Task
   → normal valid measurements over ClearDuration: clear event episode.
 
@@ -130,7 +130,9 @@ Authorized Admin manages single-store structure, Floor/Zone mappings, cameras, s
 
 ## WF-02 — Detect and Route Operational Issues
 
-Validated AI measurements satisfy enabled EventType-bound `MonitoringRule` thresholds/persistence and open/update/clear a uniquely scoped OperationalEvent episode. WARNING notifies; CRITICAL triggers only the configured episode-bound SLAPolicyAction/Task. No duplicate notifications/Tasks from repeated measurements, no Event→Incident conversion (BR-13–44).
+Validated AI measurements satisfy enabled EventType-bound `MonitoringRule` thresholds/persistence and open/update/clear a uniquely scoped OperationalEvent episode. WARNING notifies; CRITICAL resolves the current enabled EventType-matched SLAPolicy/SLAPolicyAction and creates its Task once. No duplicate notifications/Tasks from repeated measurements or policy edits, no Event→Incident conversion (BR-13–44).
+
+**Team decision 10/12/2026 (current Report 3, superseding the older episode-binding statements below):** a policy edit while an Event is WARNING applies when CRITICAL subsequently creates the Task. At creation, the Task snapshots the selected policy version, SLA priority, targets, deadlines and offer timeout; later edits do not rewrite existing Task/Incident snapshots or reset SLA. MonitoringRule threshold/persistence/clearance configuration is separate from this SLA selection rule. TT-16 Respond to Fallen Person is an emergency exception available to every Staff specialty; active Shift, check-in, availability, workload, dispatch rings, single-assignee and MANUAL Incident-task verification requirements still apply.
 
 Separately, Staff reviews/confirms routine requests and potential Incidents, or the **sole** approved Fallen Person AI may directly create an evidence-backed, deduplicated FALLEN_PERSON Incident and dispatch TT-16 (BR-45–53). Operator dismissal/intervention, mitigation, verified Task handling and independent closure follow BR-54–68.
 

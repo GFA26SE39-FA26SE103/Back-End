@@ -418,6 +418,50 @@ public sealed class ShiftSwapTests
     }
 
     [Theory]
+    [InlineData("CREATE", -1, true)]
+    [InlineData("CREATE", 0, false)]
+    [InlineData("CREATE", 1, false)]
+    [InlineData("PEER", -1, true)]
+    [InlineData("PEER", 0, false)]
+    [InlineData("PEER", 1, false)]
+    [InlineData("MANAGER", -1, true)]
+    [InlineData("MANAGER", 0, false)]
+    [InlineData("MANAGER", 1, false)]
+    public async Task EveryStaffSwapDecisionUsesTheEarlierShiftCutoff(string stage, int secondsFromCutoff, bool allowed)
+    {
+        var w = new World(); var a = w.Staff("An"); var b = w.Staff("Binh"); var manager = w.User("MANAGER", "Lan");
+        var mine = w.Assign(a, w.Evening, Fri); var theirs = w.Assign(b, w.Morning, Sat);
+        Guid? requestId = null;
+        if (stage != "CREATE")
+        {
+            requestId = (await w.Swaps(a).Create(new(mine.ShiftAssignmentId, SwapType.Swap, b, theirs.ShiftAssignmentId, null, null), default)).SwapRequestId;
+            if (stage == "MANAGER") await w.Swaps(b).Respond(requestId.Value, new(true), default);
+        }
+        w.Clock.UtcNow = w.Local(Fri, 14).AddHours(-24).AddSeconds(secondsFromCutoff);
+        async Task Decide()
+        {
+            if (stage == "CREATE")
+                requestId = (await w.Swaps(a).Create(new(mine.ShiftAssignmentId, SwapType.Swap, b, theirs.ShiftAssignmentId, null, null), default)).SwapRequestId;
+            else if (stage == "PEER") await w.Swaps(b).Respond(requestId!.Value, new(true), default);
+            else await w.Swaps(manager).Approve(requestId!.Value, new("Approved"), default);
+        }
+        if (allowed)
+        {
+            await Decide();
+            var request = w.Store.Values.OfType<ShiftSwapRequest>().Single(r => r.SwapRequestId == requestId);
+            Assert.Equal(stage == "CREATE" ? SwapStatus.PendingPeer : stage == "PEER" ? SwapStatus.PendingManager : SwapStatus.Approved, request.Status);
+            Assert.Equal(stage == "MANAGER" ? (b, a) : (a, b), (mine.UserId, theirs.UserId));
+        }
+        else
+        {
+            Assert.Equal(stage == "CREATE" ? "SWAP_NOT_ALLOWED" : "SWAP_EXPIRED",
+                (await Assert.ThrowsAsync<AppError>(Decide)).Code);
+            Assert.Equal((a, b), (mine.UserId, theirs.UserId));
+            if (stage == "CREATE") Assert.Empty(w.Store.Values.OfType<ShiftSwapRequest>());
+        }
+    }
+
+    [Theory]
     [InlineData(-1, true)]
     [InlineData(0, false)]
     [InlineData(1, false)]

@@ -80,13 +80,16 @@ public sealed class FallenPersonIncidentTests
     public async Task AnyCheckedInStaffInTheZoneIsOfferedTheFallResponseWhateverTheirSpecialty()
     {
         var w = new World();
-        var floorStaff = w.OnShiftStaff(checkedIn: true);
+        var eligibleStaff = Enumerable.Range(0, 7).Select(_ => w.OnShiftStaff(checkedIn: true)).ToHashSet();
+        Assert.Equal(7, w.Store.Values.OfType<UserAccount>().Where(u => eligibleStaff.Contains(u.UserId))
+            .Select(u => u.SpecialtyId).Distinct().Count());
         var notCheckedIn = w.OnShiftStaff(checkedIn: false);
         await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
 
         var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
-        var offer = Assert.Single(w.Store.Values.OfType<TaskOffer>(), o => o.TaskId == task.TaskId);
-        Assert.Equal(floorStaff, offer.StaffUserId); // a Floor Staff member, not a Security Guard
+        var offers = w.Store.Values.OfType<TaskOffer>().Where(o => o.TaskId == task.TaskId).ToArray();
+        Assert.Equal(7, offers.Length);
+        Assert.True(eligibleStaff.SetEquals(offers.Select(o => o.StaffUserId)));
         Assert.DoesNotContain(w.Store.Values.OfType<TaskOffer>(), o => o.StaffUserId == notCheckedIn);
         Assert.DoesNotContain(w.Store.Values.OfType<Notification>(), n => n.NotificationType == TaskNotifier.NeedsAssignment);
     }

@@ -420,6 +420,54 @@ public sealed class StaffTaskTests
     }
 
     [Fact]
+    public async Task RepeatedCheckInKeepsTheFirstTimestamp()
+    {
+        var w = new World(); var a = w.Staff("An", checkedIn: false);
+        w.Store.Values.OfType<Shift>().Single().EndTime = new(12, 0);
+        var assignment = w.Store.Values.OfType<ShiftAssignment>().Single(s => s.UserId == a);
+        w.Clock.UtcNow = Now;
+        var first = await w.StaffTasks(a).CheckIn(assignment.ShiftAssignmentId, default);
+        w.Clock.UtcNow = Now.AddMinutes(10);
+        var retry = await w.StaffTasks(a).CheckIn(assignment.ShiftAssignmentId, default);
+        Assert.Equal(Now, first.CheckInAt);
+        Assert.Equal(Now, retry.CheckInAt);
+        Assert.Equal(Now, assignment.CheckInAt);
+        Assert.Null(assignment.CheckOutAt);
+    }
+
+    [Fact]
+    public async Task CheckInAtTheExactShiftEndIsRejectedWithoutSavingAttendance()
+    {
+        var w = new World(); var a = w.Staff("An", checkedIn: false);
+        w.Store.Values.OfType<Shift>().Single().EndTime = new(12, 0);
+        var assignment = w.Store.Values.OfType<ShiftAssignment>().Single(s => s.UserId == a);
+        w.Clock.UtcNow = new DateTime(2026, 10, 11, 5, 0, 0, DateTimeKind.Utc); // 12:00 local, four-hour shift
+        var error = await Assert.ThrowsAsync<AppError>(() => w.StaffTasks(a).CheckIn(assignment.ShiftAssignmentId, default));
+        Assert.Equal("SHIFT_ENDED", error.Code);
+        Assert.Null(assignment.CheckInAt);
+        Assert.Null(assignment.CheckOutAt);
+    }
+
+    [Theory]
+    [InlineData(44, false)]
+    [InlineData(45, true)]
+    public async Task FourHourShiftCheckInOpensExactlyFifteenMinutesBeforeStart(int minute, bool allowed)
+    {
+        var w = new World(); var a = w.Staff("An", checkedIn: false);
+        w.Store.Values.OfType<Shift>().Single().EndTime = new(12, 0);
+        var assignment = w.Store.Values.OfType<ShiftAssignment>().Single(s => s.UserId == a);
+        w.Clock.UtcNow = new DateTime(2026, 10, 11, 0, minute, 0, DateTimeKind.Utc); // 07:44 / 07:45 local
+        if (allowed)
+            Assert.Equal(w.Clock.UtcNow, (await w.StaffTasks(a).CheckIn(assignment.ShiftAssignmentId, default)).CheckInAt);
+        else
+        {
+            Assert.Equal("CHECK_IN_TOO_EARLY", (await Assert.ThrowsAsync<AppError>(() => w.StaffTasks(a).CheckIn(assignment.ShiftAssignmentId, default))).Code);
+            Assert.Null(assignment.CheckInAt);
+        }
+        Assert.False((await w.StaffTasks(a).Eligibility(default)).CheckedIn);
+    }
+
+    [Fact]
     public async Task CheckOutOpensAtTheShiftEndAndKeepsTheFirstTime()
     {
         var w = new World(); var a = w.Staff("An", checkedIn: false); var other = w.Staff("Binh", checkedIn: false);

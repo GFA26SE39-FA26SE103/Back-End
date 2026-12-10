@@ -101,6 +101,56 @@ public sealed class TaskEvidenceTests
         Assert.Equal(WorkTaskStatus.Verified, (await w.Evidence(op).Verify(task.TaskId, new(), default)).Status);
     }
 
+    [Theory]
+    [InlineData(WorkTaskStatus.Accepted)]
+    [InlineData(WorkTaskStatus.InProgress)]
+    public async Task ClearedEventNeverAutoVerifiesBeforeCompletionIsSubmitted(string status)
+    {
+        var w = new World(); var a = w.Staff("An");
+        var task = await w.InProgress(a);
+        var ev = w.AutoEvent(task, cleared: true, validMetric: true);
+        task.Status = status;
+        var deadlines = (task.ResponseDeadlineAt, task.ResolutionDeadlineAt, task.SlaSnapshotJson);
+        await w.Dispatch.Cleared(ev, default);
+        Assert.Equal(status, task.Status);
+        Assert.Equal(a, task.CurrentAssigneeUserId);
+        Assert.Null(task.VerifiedAt);
+        Assert.Empty(w.Notifications(task, TaskVerification.AutoVerified));
+        Assert.Equal(deadlines, (task.ResponseDeadlineAt, task.ResolutionDeadlineAt, task.SlaSnapshotJson));
+    }
+
+    [Fact]
+    public async Task StaleRecoveryAfterSubmissionRequiresManualVerification()
+    {
+        var w = new World(); var a = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
+        var task = await w.InProgress(a); var ev = w.AutoEvent(task, cleared: false, validMetric: true);
+        await w.Evidence(a).Submit(task.TaskId, new("Completed"), default);
+        ev.Status = "CLEARED"; ev.ClearedAt = Now.AddMinutes(1); ev.LastObservedAt = Now;
+        ev.MetricValue = 1; ev.MetadataJson = World.MetricJson(1, valid: true);
+        await w.Dispatch.Cleared(ev, default);
+        Assert.Equal((WorkTaskStatus.Submitted, TaskVerificationMode.Manual, TaskVerificationMethod.MetricException),
+            (task.Status, task.VerificationMode, task.VerificationMethod));
+        Assert.Null(task.VerifiedAt);
+        Assert.Empty(w.Notifications(task, TaskVerification.AutoVerified));
+        Assert.Equal([op], w.Recipients(Assert.Single(w.Notifications(task, TaskVerification.VerificationException))));
+    }
+
+    [Fact]
+    public async Task RecoveryWithoutTheStoredCompletionSubmissionRequiresManualVerification()
+    {
+        var w = new World(); var a = w.Staff("An");
+        var task = await w.InProgress(a); var ev = w.AutoEvent(task, cleared: false, validMetric: true);
+        await w.Evidence(a).Submit(task.TaskId, new("Completed"), default);
+        w.Store.Values.RemoveAll(row => row is TaskEvidence evidence && evidence.TaskId == task.TaskId);
+        ev.Status = "CLEARED"; ev.ClearedAt = Now; ev.LastObservedAt = Now;
+        ev.MetricValue = 1; ev.MetadataJson = World.MetricJson(1, valid: true);
+        await w.Dispatch.Cleared(ev, default);
+        Assert.Equal((WorkTaskStatus.Submitted, TaskVerificationMode.Manual), (task.Status, task.VerificationMode));
+        Assert.Null(task.VerifiedAt);
+        Assert.Empty(w.Notifications(task, TaskVerification.AutoVerified));
+        Assert.Single(w.Notifications(task, TaskVerification.VerificationException));
+    }
+
     [Fact]
     public async Task OnlyTheAssigneeAddsEvidenceAndOnlyWhileTheTaskIsInProgress()
     {

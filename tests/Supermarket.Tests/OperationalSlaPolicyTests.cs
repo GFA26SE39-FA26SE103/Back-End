@@ -52,6 +52,46 @@ public sealed class OperationalSlaPolicyTests
         Assert.Equal(45, await w.Dispatch.OfferTimeout(task, default));
     }
 
+    [Fact]
+    public async Task WarningEscalationUsesCurrentPolicyAndLaterEditsKeepTheCreatedTaskSnapshot()
+    {
+        var w = new World();
+        await w.Dispatch.Raised(w.Event, null, default);
+        Assert.Empty(w.Store.Values.OfType<WorkTask>());
+        w.Policy.Version = 2;
+        w.Policy.PriorityCode = "LOW";
+        w.Policy.ResponseTargetSec = 600;
+        w.Policy.ResolutionTargetSec = 3600;
+        w.Policy.OfferTimeoutSec = 90;
+        w.Event.Priority = "CRITICAL";
+        await w.Dispatch.Raised(w.Event, "WARNING", default);
+        var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
+        using var json = JsonDocument.Parse(task.SlaSnapshotJson!);
+        var snapshot = json.RootElement;
+        // Team decision 2026-12-10: WARNING has no Task SLA; select the current policy at Task creation.
+        Assert.Equal(("LOW", 2, 600, 3600, 90),
+            (task.Priority, snapshot.GetProperty("policyVersion").GetInt32(),
+             snapshot.GetProperty("responseTargetSec").GetInt32(), snapshot.GetProperty("resolutionTargetSec").GetInt32(),
+             snapshot.GetProperty("offerTimeoutSec").GetInt32()));
+        Assert.Equal(w.Clock.UtcNow.AddSeconds(600), task.ResponseDeadlineAt);
+        Assert.Equal(w.Clock.UtcNow.AddSeconds(3600), task.ResolutionDeadlineAt);
+
+        var createdSnapshot = task.SlaSnapshotJson;
+        w.Policy.Version = 3;
+        w.Policy.PriorityCode = "CRITICAL";
+        w.Policy.ResponseTargetSec = 30;
+        w.Policy.ResolutionTargetSec = 300;
+        w.Policy.OfferTimeoutSec = 15;
+        await w.Dispatch.Raised(w.Event, "CRITICAL", default);
+
+        Assert.Same(task, Assert.Single(w.Store.Values.OfType<WorkTask>()));
+        Assert.Equal(createdSnapshot, task.SlaSnapshotJson);
+        Assert.Equal("LOW", task.Priority);
+        Assert.Equal(w.Clock.UtcNow.AddSeconds(600), task.ResponseDeadlineAt);
+        Assert.Equal(w.Clock.UtcNow.AddSeconds(3600), task.ResolutionDeadlineAt);
+        Assert.Equal(90, await w.Dispatch.OfferTimeout(task, default));
+    }
+
     [Theory]
     [InlineData("missing")]
     [InlineData("ambiguous")]
