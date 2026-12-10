@@ -862,6 +862,101 @@ public sealed class ManagerRecommendationTests
         accepted.EnsureSuccessStatusCode();
     }
 
+    [Theory]
+    [InlineData("ACCEPTED", null)]
+    [InlineData("DISMISSED", "No preventive change is needed")]
+    public async Task HistoricalDeferredAdviceCanBeFoundReviewedAndFinalized(string decision, string? reason)
+    {
+        var world = new World();
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var item = await HistoricalForReview(world, manager);
+        var before = world.Store.Values.Count;
+        var path = $"{Route}/{item.RecommendationId}";
+        using var defer = await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("DEFERRED", " Review with the team "));
+        defer.EnsureSuccessStatusCode();
+        var pending = (await defer.Content.ReadFromJsonAsync<RecommendationView>())!;
+        Assert.Equal("DEFERRED", pending.Status);
+        Assert.Equal("Review with the team", pending.DecisionReason);
+        Assert.Null(pending.ExpiresAt);
+
+        // This stub supplies the repository page; SQL status filtering has its own translation test.
+        world.Queries.Items = [pending];
+        var history = (await manager.GetFromJsonAsync<RecommendationPage>(Route + "?status=DEFERRED&pageSize=10"))!;
+        Assert.Equal("DEFERRED", world.Queries.Query!.Status);
+        Assert.Equal(item.RecommendationId, Assert.Single(history.Items).RecommendationId);
+        var reopened = (await manager.GetFromJsonAsync<RecommendationView>(path))!;
+        Assert.Equal(("DEFERRED", "Review with the team", pending.ReviewedByUserId),
+            (reopened.Status, reopened.DecisionReason, reopened.ReviewedByUserId));
+
+        using var finalized = await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision(decision, reason));
+        finalized.EnsureSuccessStatusCode();
+        var result = (await finalized.Content.ReadFromJsonAsync<RecommendationView>())!;
+        Assert.Equal(decision, result.Status);
+        Assert.Equal(reason, result.DecisionReason);
+        var audits = world.Store.Values.OfType<AuditLog>().Where(row => row.EntityId == item.RecommendationId).ToArray();
+        Assert.Equal(2, audits.Length);
+        Assert.Equal("Review with the team", audits[0].Reason);
+        Assert.Contains("\"status\":\"DEFERRED\"", audits[1].OldValuesJson);
+        Assert.Contains($"\"status\":\"{decision}\"", audits[1].NewValuesJson);
+        using var repeated = await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("DEFERRED", "Again"));
+        Assert.Equal(HttpStatusCode.Conflict, repeated.StatusCode);
+        Assert.Equal(2, world.Store.Values.OfType<AuditLog>().Count());
+        Assert.Equal(before + 2, world.Store.Values.Count);
+        Assert.Equal("ACTIVE", world.Event.Status);
+        Assert.Empty(world.Store.Values.OfType<WorkTask>());
+        Assert.Empty(world.Store.Values.OfType<Notification>());
+        Assert.Empty(world.Store.Values.OfType<NotificationRecipient>());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task HistoricalDeferralRequiresAReasonWithoutChangingDecisionOrAudit(string? reason)
+    {
+        var world = new World();
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var item = await HistoricalForReview(world, manager);
+        using var invalid = await manager.PostAsJsonAsync($"{Route}/{item.RecommendationId}/decision", new RecommendationDecision("DEFERRED", reason));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        Assert.Contains("INVALID_FIELD", await invalid.Content.ReadAsStringAsync());
+        var current = (await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{item.RecommendationId}"))!;
+        Assert.Equal("AVAILABLE", current.Status);
+        Assert.Null(current.ReviewedAt);
+        Assert.Empty(world.Store.Values.OfType<AuditLog>());
+    }
+
+    [Fact]
+    public async Task DeferredHistoricalAdviceStillRevalidatesEvidenceBeforeAcceptance()
+    {
+        var world = new World();
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var item = await HistoricalForReview(world, manager);
+        var path = $"{Route}/{item.RecommendationId}";
+        using var defer = await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("DEFERRED", "Review later"));
+        defer.EnsureSuccessStatusCode();
+        world.History.Rows.RemoveAt(0);
+        using var accept = await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED"));
+        Assert.Equal(HttpStatusCode.Conflict, accept.StatusCode);
+        Assert.Contains("RECOMMENDATION_EVIDENCE_UNAVAILABLE", await accept.Content.ReadAsStringAsync());
+        var current = (await manager.GetFromJsonAsync<RecommendationView>(path))!;
+        Assert.Equal("DEFERRED", current.Status);
+        Assert.Equal("Review later", current.DecisionReason);
+        Assert.Single(world.Store.Values.OfType<AuditLog>());
+        Assert.Empty(world.Store.Values.OfType<WorkTask>());
+        Assert.Empty(world.Store.Values.OfType<Notification>());
+    }
+
+    private static async Task<RecommendationView> HistoricalForReview(World world, HttpClient manager)
+    {
+        for (var i = 1; i <= 2; i++) world.History.Rows.Add(new(world.Event.ZoneId, "Aisle", "CONGESTION", "Congestion",
+            Now.AddMinutes(-i * 30), Guid.NewGuid()));
+        return Assert.Single((await Analyze(manager, new())).Recommendations);
+    }
+
     private sealed class World
     {
         public readonly MonitoringSetupTests.MemoryStore Store = new();
@@ -958,11 +1053,12 @@ public sealed class ManagerRecommendationTests
     {
         public RecommendationQuery? Query;
         public Guid SupermarketId;
+        public RecommendationView[] Items = [];
         public Task<RecommendationPage> List(Guid supermarketId, RecommendationQuery query, DateTime now, bool forOperator, CancellationToken ct)
         {
             SupermarketId = supermarketId;
             Query = query;
-            return Task.FromResult(new RecommendationPage([], query.Page, query.PageSize, false));
+            return Task.FromResult(new RecommendationPage(Items, query.Page, query.PageSize, false));
         }
     }
 }
