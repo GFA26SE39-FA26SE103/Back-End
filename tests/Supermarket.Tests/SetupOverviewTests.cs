@@ -168,10 +168,13 @@ public sealed class SetupOverviewTests
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Testing").ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
-            { ["Bootstrap:Enabled"] = "false", ["CameraHealth:Enabled"] = "false" }));
+            { ["Bootstrap:Enabled"] = "false", ["CameraHealth:Enabled"] = "false", ["ConnectionStrings:SqlServer"] = "" }));
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<ISetupStore>(); services.AddSingleton<ISetupStore>(store);
+                // Legacy account HTTP tests must not resolve the SQL/mail activation graph.
+                // Activation tests explicitly register it with their own fake store and sender.
+                services.RemoveAll<AccountOnboarding>();
                 services.RemoveAll<ICheckoutSchema>(); services.AddSingleton<ICheckoutSchema,NoCheckoutSchema>();
                 services.RemoveAll<ICheckoutConfigurationQueries>(); services.AddSingleton<ICheckoutConfigurationQueries,NoCheckoutConfigurationQueries>();
                 // This API harness uses an in-memory store, not the SQL runtime repository.

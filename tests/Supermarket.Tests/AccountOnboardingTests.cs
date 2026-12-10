@@ -176,6 +176,7 @@ public sealed class AccountOnboardingTests
         var w = new World();
         await using var baseFactory = new SetupOverviewTests.Factory(w.Users);
         await using var factory = baseFactory.WithWebHostBuilder(b => b.ConfigureTestServices(s => {
+            s.AddScoped<AccountOnboarding>();
             s.PostConfigure<AccountOnboardingOptions>(o => o.Enabled = true);
             s.RemoveAll<IAccountOnboardingStore>(); s.AddSingleton<IAccountOnboardingStore>(w.Records);
             s.RemoveAll<IAccountInvitationMail>(); s.AddSingleton<IAccountInvitationMail>(w.Mail);

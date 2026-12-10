@@ -42,7 +42,7 @@ upgrade on a database whose data must be retained; apply V23 instead. The reset
 script is not executed against Main/Dev as part of source verification.
 
 1. Confirm target **Main database `FA26SE103`** and obtain a restorable backup through the existing SQL/server backup process. Check available disk space, backup success and the real current status constraint. Do not point this script at an inferred database.
-2. Apply V23 on that explicitly selected database and verify all three columns and the new status check. Existing account counts/statuses/hashes must be unchanged. This source preparation has **not** applied V23 on Main or Dev.
+2. Apply V23 on that explicitly selected database and verify all three columns and the new status check. Existing account counts/statuses/hashes must be unchanged. On 10/12/2026, V23 was applied to explicitly authorized Main `FA26SE103`, without backup at the user's request. A surrounding transaction compared all original account columns before/after: all 36 accounts were unchanged. All three new constraints are enabled/trusted. No reset was run and Dev was not changed.
 3. Deploy the new Backend with the feature disabled initially. Existing login/recovery continues working. Keep the persistent Data Protection key volume and existing Gmail OAuth secrets.
 4. Set these private server values and recreate only the API service:
 
@@ -69,3 +69,11 @@ Verified on 10/12/2026:
 - Frontend focused auth/account/recovery/access checks: **68 Passed, 0 Failed**. After incorporating the team's newer main-branch test fixes, the **whole Frontend suite passed 538 tests across 55 files** with two workers. Production build passed. Lint passes with six existing warnings outside the changed files. Full-suite evidence: `tmp/onboarding-frontend-regression.log`.
 - Flutter whole suite: **119 Passed, 0 Failed**; analyzer is clean. Includes a router test proving that requesting `/tasks` while pending remains on password setup. No APK or iOS build.
 - Browser review at 1440×1000 and 390×844: password-setup form keeps Login's white/gray layout, eye control and readable inline instructions. Uses only local mock responses, not live users/mail.
+
+CI follow-up on 10/12/2026: the legacy in-memory HTTP harness was accidentally
+resolving activation's real SQL/mail dependency graph, which failed on a clean
+GitHub runner without local settings. The harness now explicitly clears its SQL
+connection and leaves activation unregistered; the activation HTTP test opts in
+with its own fake store/sender. No production behavior or expected result was
+changed. All 1,287 non-SQL tests pass with this isolation fix; evidence:
+`tmp/account-onboarding-20261210/activation-ci-isolation.trx`.
