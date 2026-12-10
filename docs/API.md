@@ -12,6 +12,8 @@ Quyền đọc cho màn vận hành (Operator floor map, camera live):
 
 Controller và use case cùng kiểm tra quyền; STAFF không đọc được dữ liệu setup.
 
+Account creation (`POST /users`) accepts passwords of 8–128 characters with at least one non-whitespace special character, matching the domain/reset rule. Password validation uses a plain-language prompt (at least 8 characters and 1 special character); the technical maximum stays enforced without appearing in that prompt. Length/required model errors return 400; the domain rejects a missing special character with 422 `INVALID_PASSWORD`.
+
 | Capability | Routes |
 |---|---|
 | Auth | POST /auth/login; GET /auth/me |
