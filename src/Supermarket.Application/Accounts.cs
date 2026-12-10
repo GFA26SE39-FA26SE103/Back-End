@@ -1,15 +1,21 @@
 using Supermarket.Domain;
 namespace Supermarket.Application;
 
-public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordService passwords, ITokenIssuer tokens)
+public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordService passwords, ITokenIssuer tokens, AccountOnboarding? onboarding = null)
 {
     public async Task<LoginResponse> Login(LoginRequest request, CancellationToken ct)
     {
         string email = request.Email.Trim().ToLowerInvariant();
         var user = (await store.List<UserAccount>(u => u.Email == email, ct)).SingleOrDefault();
-        if (user is null || user.Status != "ACTIVE" || !passwords.Verify(user.PasswordHash, request.Password))
+        if (user is null || user.Status is not ("ACTIVE" or AccountOnboarding.PendingActivation) || !passwords.Verify(user.PasswordHash, request.Password))
             throw new ApplicationException("INVALID_CREDENTIALS", "Email or password is invalid.", 401);
-        return tokens.Issue(await View(user, ct), user.PasswordHash);
+        var view = await View(user, ct);
+        if (AccountOnboarding.IsTemporary(user.PasswordHash) || user.Status == AccountOnboarding.PendingActivation)
+        {
+            var challenge = onboarding is null ? null : await onboarding.Challenge(user, view, ct);
+            return challenge ?? throw new ApplicationException("INITIAL_PASSWORD_INVALID", "Ask your administrator to send a new account invitation.", 403);
+        }
+        return tokens.Issue(view, user.PasswordHash);
     }
     public async Task<UserView> Me(CancellationToken ct) => await View(UseCase.Found(await store.Find<UserAccount>(current.UserId, ct)), ct);
     public Task<List<Role>> Roles(CancellationToken ct)
@@ -28,11 +34,15 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
         UseCase.Admin(current);
         var roles = await store.List<Role>(ct: ct);
         var specialties = (await store.List<StaffSpecialty>(ct: ct)).ToDictionary(s => s.SpecialtyId);
-        return (await store.List<UserAccount>(ct: ct)).Select(u => View(u, roles.Single(r => r.RoleId == u.RoleId), specialties.GetValueOrDefault(u.SpecialtyId ?? Guid.Empty))).ToList();
+        var users = await store.List<UserAccount>(ct: ct);
+        var views = users.Select(u => View(u, roles.Single(r => r.RoleId == u.RoleId), specialties.GetValueOrDefault(u.SpecialtyId ?? Guid.Empty))).ToList();
+        return onboarding is null || !onboarding.Enabled && !users.Any(u => AccountOnboarding.IsTemporary(u.PasswordHash)) ? views : await onboarding.Describe(views, ct);
     }
     public Task<UserView> Create(CreateUserRequest request, CancellationToken ct)
     {
         UseCase.Admin(current);
+        if (onboarding?.Enabled == true) return onboarding.Create(request, ct);
+        if (request.Password is null) throw new ApplicationException("ACCOUNT_ONBOARDING_UNAVAILABLE", "Account invitations are not available yet. Contact your administrator.", 503);
         return store.Transaction(async () =>
         {
             var email = Rules.Text(request.Email, 255, "Email").ToLowerInvariant();
@@ -66,7 +76,7 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
                 user.SpecialtyId = (await Specialty(newRole, request.SpecialtyId, ct))?.SpecialtyId;
             else if (newRole.Name != "STAFF")
                 user.SpecialtyId = null;
-            user.Status = status ?? user.Status;
+            user.Status = status == "ACTIVE" && AccountOnboarding.IsTemporary(user.PasswordHash) ? AccountOnboarding.PendingActivation : status ?? user.Status;
             if (request is not null)
                 user.FullName = Rules.Text(request.FullName, 150, "FullName");
             await store.Update(user, ct);
@@ -77,7 +87,8 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
     {
         var role = UseCase.Found(await store.Find<Role>(u.RoleId, ct));
         var specialty = u.SpecialtyId is { } id ? await store.Find<StaffSpecialty>(id, ct) : null;
-        return View(u, role, specialty);
+        var view = View(u, role, specialty);
+        return onboarding is null || !onboarding.Enabled && !AccountOnboarding.IsTemporary(u.PasswordHash) ? view : await onboarding.Describe(view, ct);
     }
     private static UserView View(UserAccount u, Role role, StaffSpecialty? specialty)
         => new(u.UserId, u.Email, u.FullName, u.RoleId, role.Name, u.Status, specialty?.SpecialtyId, specialty?.Code, specialty?.Name);

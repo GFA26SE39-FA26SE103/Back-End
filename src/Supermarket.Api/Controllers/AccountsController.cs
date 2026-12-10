@@ -8,7 +8,11 @@ namespace Supermarket.Api.Controllers;
 public sealed class AuthController(Accounts accounts) : ControllerBase
 {
     [AllowAnonymous, HttpPost("login"), EnableRateLimiting("login")]
-    public Task<LoginResponse> Login(LoginRequest request, CancellationToken ct) => accounts.Login(request, ct);
+    public Task<LoginResponse> Login(LoginRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return accounts.Login(request, ct);
+    }
     [Authorize, HttpGet("me")]
     public Task<UserView> Me(CancellationToken ct) => accounts.Me(ct);
 }

@@ -7,6 +7,7 @@
     <CurrentDatabasePath Condition="'$(CurrentDatabasePath)' == ''">$(MSBuildThisFileDirectory)../../../Database</CurrentDatabasePath>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/Supermarket.Api/Supermarket.Api.csproj"/></ItemGroup>
+  <ItemGroup><None Include="$(CurrentDatabasePath)/FA26SE103_Database_V23_UserAccount_Activation.sql" Link="account_activation_v23.sql" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(CurrentDatabasePath)/FA26SE103_Database_V23_UserAccount_Activation.sql')" /></ItemGroup>
   <ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.13" /></ItemGroup>
   <ItemGroup Condition="Exists('$(Mf01SchemaPath)')"><None Include="$(Mf01SchemaPath)" Link="FA26SE103_Database_V0.1.sql" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
   <Target Name="RemoveUnavailableSchema" BeforeTargets="CopyFilesToOutputDirectory" Condition="!Exists('$(Mf01SchemaPath)')"><Delete Files="$(OutDir)FA26SE103_Database_V0.1.sql"/></Target>

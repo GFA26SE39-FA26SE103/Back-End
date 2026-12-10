@@ -12,13 +12,14 @@ Quyền đọc cho màn vận hành (Operator floor map, camera live):
 
 Controller và use case cùng kiểm tra quyền; STAFF không đọc được dữ liệu setup.
 
-Account creation (`POST /users`) accepts passwords of 8–128 characters with at least one non-whitespace special character, matching the domain/reset rule. Password validation uses a plain-language prompt (at least 8 characters and 1 special character); the technical maximum stays enforced without appearing in that prompt. Length/required model errors return 400; the domain rejects a missing special character with 422 `INVALID_PASSWORD`.
+With `AccountOnboarding:Enabled=true`, Admin creates accounts without entering a password. The server emails a random temporary password valid for 24 hours, and the account stays `PENDING_ACTIVATION` until its owner sets a private password. See [account activation contract and rollout](ACCOUNT_ACTIVATION.md). Existing accounts remain unchanged. The disabled rollout flag retains the legacy password-based create API; the new UI requires onboarding to be enabled before release. Private passwords require 8–128 characters and a non-whitespace special character; the normal user hint mentions only the minimum and special character.
 
 | Capability | Routes |
 |---|---|
 | Auth | POST /auth/login; GET /auth/me |
 | Password recovery | POST /auth/forgot-password; POST /auth/reset-password/validate; POST /auth/reset-password (public, throttled, feature-gated); see [Gmail OAuth setup and contract](PASSWORD_RECOVERY.md) |
 | Accounts | GET/POST /users; PATCH /users/{id}; POST /users/{id}/enable hoặc disable; GET /roles; GET /staff-specialties |
+| Account activation | POST /users/{id}/resend-invitation (Admin); POST /auth/first-password (restricted setup proof, no normal session); see [rollout](ACCOUNT_ACTIVATION.md) |
 | Supermarket | GET/POST /supermarkets; GET/PATCH /supermarkets/{id} |
 | Floors | GET/POST /supermarkets/{id}/floors; GET/PATCH/DELETE /floors/{id}; PATCH /floors/{id}/details; POST/GET /floors/{id}/map |
 | Zones | GET/POST /floors/{id}/zones; GET/PATCH/DELETE /zones/{id}; GET/PUT /zones/{id}/adjacent-zones; normalized axis-aligned rectangle, optional `colorHex`, and Zone-level `minStaff >= 0` configured by Admin for Manager coverage planning. Delete removes adjacency edges but returns `ZONE_IN_USE` while operational/configuration records still reference the Zone. |

@@ -37,7 +37,9 @@ public sealed class AccountPasswordTests
         {
             var account = Assert.Single(store.Values.OfType<UserAccount>());
             Assert.True(factory.Services.GetRequiredService<IPasswordService>().Verify(account.PasswordHash, password));
-            Assert.DoesNotContain("password", body, StringComparison.OrdinalIgnoreCase);
+            using var json = JsonDocument.Parse(body);
+            Assert.False(json.RootElement.TryGetProperty("password", out _));
+            Assert.False(json.RootElement.TryGetProperty("passwordHash", out _));
         }
         else
         {

@@ -53,8 +53,17 @@ builder.Services.AddOptions<PasswordRecoveryOptions>().Bind(builder.Configuratio
         && uri.AbsolutePath == "/reset-password", "PasswordRecovery:ResetPageUrl must be a fixed HTTPS reset-password page (HTTP allowed only for loopback).")
     .ValidateOnStart();
 builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<PasswordRecoveryOptions>>().Value);
+builder.Services.AddOptions<AccountOnboardingOptions>().Bind(builder.Configuration.GetSection("AccountOnboarding"))
+    .Validate(o => Uri.TryCreate(o.LoginPageUrl, UriKind.Absolute, out var uri)
+        && (uri.Scheme == "https" || uri.IsLoopback && uri.Scheme == "http")
+        && uri.AbsolutePath == "/login" && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)
+        && string.IsNullOrEmpty(uri.UserInfo), "AccountOnboarding:LoginPageUrl must be a fixed HTTPS login page.").ValidateOnStart();
+builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<AccountOnboardingOptions>>().Value);
+builder.Services.AddScoped<IAccountOnboardingStore, SqlAccountOnboardingStore>();
+builder.Services.AddScoped<AccountOnboarding>();
+builder.Services.AddSingleton<IInitialPasswordTokens, ProtectedInitialPasswordTokens>();
 builder.Services.AddOptions<GmailOAuthOptions>().Bind(builder.Configuration.GetSection("PasswordRecovery:Gmail"))
-    .Validate(o => !builder.Configuration.GetValue<bool>("PasswordRecovery:Enabled") || o.IsValid(),
+    .Validate(o => !(builder.Configuration.GetValue<bool>("PasswordRecovery:Enabled") || builder.Configuration.GetValue<bool>("AccountOnboarding:Enabled")) || o.IsValid(),
         "Set PasswordRecovery:Gmail:Username, ClientId, ClientSecret and RefreshToken before enabling password recovery.")
     .ValidateOnStart();
 builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<GmailOAuthOptions>>().Value);
@@ -64,6 +73,8 @@ builder.Services.AddSingleton<RecoveryMailQueue>();
 builder.Services.AddSingleton<IPasswordRecoveryQueue>(s => s.GetRequiredService<RecoveryMailQueue>());
 builder.Services.AddScoped<IAtomicPasswordResetStore, EfAtomicPasswordResetStore>();
 builder.Services.AddHttpClient<IPasswordRecoveryMail, GmailRecoveryMail>(client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<IAccountInvitationMail, GmailRecoveryMail>(client => client.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Supermarket.Application.PasswordRecovery>();
 builder.Services.AddHostedService<RecoveryMailWorker>();
@@ -329,6 +340,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
             var role = user is null ? null : await store.Find<Role>(user.RoleId, context.HttpContext.RequestAborted);
             if (user?.Status != "ACTIVE" || role?.Name != context.Principal?.FindFirstValue(ClaimTypes.Role))
                 context.Fail("Account is no longer authorized.");
+            else if (AccountOnboarding.IsTemporary(user.PasswordHash))
+                context.Fail("Choose your own password before accessing the system.");
             else
             {
                 var stamp = context.Principal?.FindFirstValue("credential_stamp");

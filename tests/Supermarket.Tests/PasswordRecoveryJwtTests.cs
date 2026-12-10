@@ -60,6 +60,23 @@ public sealed class PasswordRecoveryJwtTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/auth/me")).StatusCode);
     }
 
+    [Theory, InlineData("PENDING_ACTIVATION"), InlineData("ACTIVE")]
+    public async Task PendingOrTemporaryCredentialsCannotUseEvenAnOtherwiseValidBearerToken(string status)
+    {
+        var w = new PasswordRecoveryTests.World(); w.Clock.UtcNow = DateTime.UtcNow;
+        w.Store.Values.Add(new Role { RoleId = w.Account.RoleId, Name = "ADMIN" });
+        w.Account.Status = status;
+        w.Account.PasswordHash = AccountOnboarding.TemporaryHashPrefix + w.Account.PasswordHash;
+        await using var factory = Factory(w); using var client = factory.CreateClient();
+        var jwt = new JwtSecurityToken("FA26SE103", "FA26SE103.Client",
+            [new Claim(ClaimTypes.NameIdentifier, w.Account.UserId.ToString()), new Claim(ClaimTypes.Role, "ADMIN"),
+             new Claim("credential_stamp", PasswordCredentialStamp.FromHash(w.Account.PasswordHash))],
+            DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5),
+            new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/auth/me")).StatusCode);
+    }
+
     [Fact]
     public async Task AnonymousRequestsAreRateLimitedWithoutChangingTheAccount()
     {
