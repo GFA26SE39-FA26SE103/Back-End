@@ -94,6 +94,44 @@ public sealed class FallenPersonIncidentTests
         Assert.DoesNotContain(w.Store.Values.OfType<Notification>(), n => n.NotificationType == TaskNotifier.NeedsAssignment);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 2)]
+    public async Task SavedTt16SpecialtyRuleIsReadBackAuditedAndAppliedToFallOffers(bool anySpecialty, int expectedOffers)
+    {
+        var w = new World();
+        var selectedStaff = w.OnShiftStaff(checkedIn: true);
+        var otherStaff = w.OnShiftStaff(checkedIn: true);
+        var notCheckedIn = w.OnShiftStaff(checkedIn: false);
+        var selectedSpecialty = w.Store.Values.OfType<UserAccount>().Single(u => u.UserId == selectedStaff).SpecialtyId!.Value;
+        w.Store.Values.Add(new StaffSpecialty { SpecialtyId = selectedSpecialty, Code = "SPC-03", Name = "Janitor" });
+        var adminUser = new MonitoringSetupTests.User("ADMIN");
+        var rules = new TaskTypeSpecialtyRules(w.Store, adminUser, w.Clock);
+
+        await rules.Save(w.Tt16Id, new(anySpecialty, anySpecialty ? [] : [selectedSpecialty]), default);
+
+        var saved = Assert.Single(await rules.List(default));
+        Assert.Equal(("TT-16", anySpecialty, false), (saved.Code, saved.AnySpecialty, saved.UsesDefault));
+        Assert.NotNull(saved.UpdatedAt);
+        Assert.Equal(anySpecialty ? Array.Empty<Guid>() : [selectedSpecialty], saved.SpecialtyIds);
+        var setting = Assert.Single(w.Store.Values.OfType<SystemSetting>());
+        Assert.Equal(TaskSpecialtyRules.Key(w.Tt16Id), setting.SettingKey);
+        Assert.Equal(adminUser.UserId, setting.UpdatedByUserId);
+        Assert.Equal(setting.UpdatedAt, saved.UpdatedAt);
+        var audit = Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "UPDATE_TASK_TYPE_SPECIALTIES");
+        Assert.Equal((w.Tt16Id, adminUser.UserId, "SUCCESS"), (audit.EntityId, audit.UserId, audit.ResultStatus));
+
+        await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
+
+        var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
+        Assert.Equal(TaskVerificationMode.Manual, task.VerificationMode);
+        var offers = w.Store.Values.OfType<TaskOffer>().Where(o => o.TaskId == task.TaskId).ToArray();
+        Assert.Equal(expectedOffers, offers.Length);
+        Assert.Contains(offers, o => o.StaffUserId == selectedStaff);
+        Assert.Equal(anySpecialty, offers.Any(o => o.StaffUserId == otherStaff));
+        Assert.DoesNotContain(offers, o => o.StaffUserId == notCheckedIn);
+    }
+
     [Fact]
     public async Task WithNobodyOnShiftTheOperatorIsToldThatNoOfferWasSent()
     {
