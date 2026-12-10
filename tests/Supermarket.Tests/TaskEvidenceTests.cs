@@ -247,6 +247,34 @@ public sealed class TaskEvidenceTests
     }
 
     [Fact]
+    public async Task FirstIncidentTaskRejectionKeepsItsAssigneeAndRecordsTheReason()
+    {
+        var w = new World(); var staff = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
+        var task = await w.InProgress(staff, incidentRequiresBefore: false);
+        await w.Upload(staff, task, TaskEvidenceType.AfterPhoto);
+        await w.Evidence(staff).Submit(task.TaskId, new("Cleaned"), default);
+        var result = await w.Evidence(op).Reject(task.TaskId, new("Area is still unsafe"), default);
+        Assert.Equal((WorkTaskStatus.InProgress, staff, 1), (result.Status, result.AssigneeUserId, result.RejectionCount));
+        Assert.Equal("Area is still unsafe", Assert.Single(result.Evidence.Submissions).RejectReason);
+    }
+
+    [Fact]
+    public async Task SecondRejectionWithoutAnyReplacementRoutesToTheOperator()
+    {
+        var w = new World(); var staff = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
+        var task = await w.InProgress(staff);
+        var deadlines = (task.ResponseDeadlineAt, task.ResolutionDeadlineAt, task.SlaSnapshotJson);
+        await w.Evidence(staff).Submit(task.TaskId, new("Done"), default);
+        await w.Evidence(op).Reject(task.TaskId, new("Still not resolved"), default);
+        await w.Evidence(staff).Submit(task.TaskId, new("Retried"), default);
+        var result = await w.Evidence(op).Reject(task.TaskId, new("Still not resolved"), default);
+        Assert.Equal(2, result.RejectionCount); Assert.Null(result.AssigneeUserId);
+        Assert.True((await w.Operator(op).Get(task.TaskId, default)).NeedsAssignment);
+        Assert.DoesNotContain(w.Store.Values.OfType<TaskOffer>(), o => o.TaskId == task.TaskId && o.Status == TaskOfferStatus.Pending);
+        Assert.Equal(deadlines, (task.ResponseDeadlineAt, task.ResolutionDeadlineAt, task.SlaSnapshotJson));
+    }
+
+    [Fact]
     public async Task VerifyingTheLastMandatoryTaskClosesItsIncident()
     {
         var w = new World(); var a = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");

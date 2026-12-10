@@ -88,6 +88,24 @@ public sealed class MonitoringWorkerTests
         await coordinator.Tick(default); Assert.Equal(1,ai.Stops); Assert.False(coordinator.IsMonitoringOwned(h.Camera.CameraId));
     }
     [Fact]
+    public async Task MissingMeasurementsNeverClearAnOpenEvent()
+    {
+        var h=new MonitoringSetupTests.Harness();h.AddRule();h.Configuration.Status="ACTIVE";
+        Assert.Single(h.Store.Values.OfType<MonitoringRule>()).SustainSec=1;
+        var clock=new Clock();var ai=new AiFake();using var provider=Services(h.Store,clock,ai,new Queries()).BuildServiceProvider();
+        var coordinator=new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(),Options.Create(new MonitoringWorkerOptions()),clock);
+        var snapshot=Assert.Single(await provider.GetRequiredService<IMonitoringSnapshotReader>().ReadAll(default));var z=snapshot.Zones[0];
+        AiMeasurementBatch Batch(long seq,long ms)=>new(1,ai.Session,ai.Epoch,seq,clock.UtcNow,ms,snapshot.Fingerprint,[new(z.ZoneId,z.ConfigId,z.ConfigVersion,5,5)]);
+        ai.Batches=[Batch(1,0),Batch(2,1000)];await coordinator.Tick(default);
+        var active=Assert.Single(h.Store.Values.OfType<OperationalEvent>());Assert.Equal("ACTIVE",active.Status);
+        clock.UtcNow=clock.UtcNow.AddSeconds(30);ai.Batches=[];await coordinator.Tick(default);
+        Assert.Null(active.ClearedAt);Assert.Equal("ACTIVE",active.Status);
+        ai.FailRead=true;await coordinator.Tick(default);
+        Assert.Single(h.Store.Values.OfType<OperationalEvent>());Assert.Null(active.ClearedAt);
+        await coordinator.Shutdown(default);
+    }
+
+    [Fact]
     public async Task CompletedDrainsOnceAndTransportFailureDoesNotAdvanceCursor()
     {
         var h=new MonitoringSetupTests.Harness(); h.AddRule(); h.Configuration.Status="ACTIVE";

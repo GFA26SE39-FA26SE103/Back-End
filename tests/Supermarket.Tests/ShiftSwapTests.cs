@@ -91,6 +91,9 @@ public sealed class ShiftSwapTests
         Assert.Equal((binh, an), (mine.UserId, theirs.UserId));
         Assert.Equal(new[] { an, binh }.Order(), w.Recipients(ShiftSwaps.Approved).Order());
         Assert.Empty(await w.Swaps(manager).ForManager(null, default));
+        var replay = await Assert.ThrowsAsync<AppError>(() => w.Swaps(manager).Approve(id, new("Repeated"), default));
+        Assert.Equal("SWAP_NOT_PENDING", replay.Code);
+        Assert.Equal((binh, an), (mine.UserId, theirs.UserId));
     }
 
     [Fact]

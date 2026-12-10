@@ -273,6 +273,9 @@ public sealed class StaffTaskTests
     {
         var w = new World(); var a = w.Staff("An", checkedIn: true); w.Policy();
         await w.Raise("CRITICAL");
+        w.ActiveTasks(a, 1);
+        Assert.Equal(1, (await w.StaffTasks(a).Eligibility(default)).ActiveTasks);
+        foreach (var active in w.Store.Values.OfType<WorkTask>().Where(t => t.CurrentAssigneeUserId == a).ToList()) w.Store.Values.Remove(active);
         w.ActiveTasks(a, 2);
         Assert.Equal("WORKLOAD_LIMIT", (await Assert.ThrowsAsync<AppError>(() => w.StaffTasks(a).Respond(w.OfferFor(a).OfferId, new(TaskResponse.HandleNow, null, null), default))).Code);
         foreach (var task in w.Store.Values.OfType<WorkTask>().Where(t => t.CurrentAssigneeUserId == a).ToList())
