@@ -35,6 +35,14 @@ public sealed class SqlApiFixture : IAsyncLifetime
     }
     public async Task InitializeAsync()
     {
+        var freshSchema = Path.Combine(AppContext.BaseDirectory, "FreshSchema", FreshSchemaScript);
+        if (File.Exists(freshSchema))
+        {
+            await CurrentSchemaGate.WaitAsync();
+            try { await InitializeFreshSchema(freshSchema); }
+            finally { CurrentSchemaGate.Release(); }
+            return;
+        }
         var currentSchemaDirectory = Path.Combine(AppContext.BaseDirectory, "CurrentSchema");
         if (CurrentSchemaAvailable(currentSchemaDirectory))
         {
@@ -128,6 +136,39 @@ public sealed class SqlApiFixture : IAsyncLifetime
 
     private static bool CurrentSchemaAvailable(string directory) =>
         CurrentSchemaScripts.All(file => File.Exists(Path.Combine(directory, file)));
+
+    // The Database repository's full current schema (Demo/FA26SE103_Database_Initial_Schema.sql).
+    // It already contains every migration after V16, so a fresh fixture matches deployed databases.
+    private const string FreshSchemaScript = "FA26SE103_Database_Initial_Schema.sql";
+
+    private async Task InitializeFreshSchema(string path)
+    {
+        var server = Environment.GetEnvironmentVariable("MF01_TEST_SERVER") ?? @".\SQLEXPRESS";
+        var configured = Environment.GetEnvironmentVariable("MF01_TEST_CONNECTION");
+        var builder = configured is null
+            ? new SqlConnectionStringBuilder { DataSource = server, IntegratedSecurity = true, TrustServerCertificate = true }
+            : new SqlConnectionStringBuilder(configured);
+        builder.InitialCatalog = "master";
+        master = builder.ConnectionString;
+        builder.InitialCatalog = DatabaseName;
+        ConnectionString = builder.ConnectionString;
+
+        await using (var connection = new SqlConnection(master))
+        {
+            await connection.OpenAsync();
+            await using var create = new SqlCommand($"CREATE DATABASE [{DatabaseName}]", connection) { CommandTimeout = 60 };
+            await create.ExecuteNonQueryAsync();
+        }
+        await using (var testDatabase = new SqlConnection(ConnectionString))
+        {
+            await testDatabase.OpenAsync();
+            // The script resets and recreates every table in the selected (fixture-owned) database.
+            foreach (var batch in Batches(await File.ReadAllTextAsync(path)))
+                await ExecuteBatch(testDatabase, batch);
+            await ResetFixtureData(testDatabase);
+        }
+        ConfigureFactory();
+    }
 
     private async Task InitializeCurrentSchema(string directory)
     {

@@ -29,11 +29,13 @@ public sealed partial class ApiFlowTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.AccessToken);
         var floor = await Floor(client);
         var camera = await Camera(client, floor);
-        var zone = await Zone(client, floor);
+        // Long Queue in a checkout zone needs checkout counters with lane, staff and service ROIs;
+        // this flow checks the generic rule path, so it monitors congestion in an ordinary zone.
+        var zone = await Read<ZoneView>(await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "Aisle", "AISLES", Triangle)));
         var catalog = (await client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!;
         var aiCatalog = catalog;
         Assert.Equal(4, aiCatalog.Length);
-        var queue = aiCatalog.Single(t => t.Code == "LONG_QUEUE");
+        var queue = aiCatalog.Single(t => t.Code == "CONGESTION");
         var checkout = aiCatalog.Single(t => t.Code == "CHECKOUT_CAPACITY");
         Assert.False(checkout.Supported);
         var input = new[] {

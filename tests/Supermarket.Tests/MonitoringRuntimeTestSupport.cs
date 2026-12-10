@@ -22,7 +22,8 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
     public RuntimeAi Ai { get; }=new();
     public RuntimeClock Clock { get; }=new();
     public MonitoringCameraCoordinator Worker=>Factory.Services.GetRequiredService<MonitoringCameraCoordinator>();
-    public static Point[] Roi=>[new(0,0),new(1,0),new(0,1)];
+    // Floor-plan Zones must be axis-aligned rectangles; the same shape is a valid camera ROI.
+    public static Point[] Roi=>[new(0,0),new(1,0),new(1,1),new(0,1)];
     public async Task Initialize()
     {
         await Sql.InitializeAsync();
@@ -49,8 +50,8 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
         // A recorded URI in an isolated fixture, with fake AI; no uploaded/user video is changed.
         await Execute("UPDATE dbo.CameraConnection SET source_type='RECORDED',protocol='FILE',stream_uri='file:///C:/runtime-test/video.mp4' WHERE camera_id=@camera",("@camera",camera.CameraId));
         await Read<MappingView>(await Client.PutAsJsonAsync($"/api/cameras/{camera.CameraId}/zones/{zone.ZoneId}",new MappingRequest(Roi)));
-        var type=(await Client.GetFromJsonAsync<IncidentTypeView[]>("/api/incident-types"))!.Single(t=>t.Code=="OVERCROWDING_CONGESTION");
-        var config=await Read<MonitoringConfigurationView>(await Client.PutAsJsonAsync($"/api/zones/{zone.ZoneId}/monitoring",new MonitoringRequest("Runtime config",.7m,[new(type.IncidentTypeId,2,4,"PEOPLE",1,30,clearDurationSec,WarningExitThreshold:1,CriticalExitThreshold:3)])));
+        var type=(await Client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!.Single(t=>t.Code=="CONGESTION");
+        var config=await Read<MonitoringConfigurationView>(await Client.PutAsJsonAsync($"/api/zones/{zone.ZoneId}/monitoring",new MonitoringRequest("Runtime config",.7m,[new(type.EventTypeId,2,4,"PEOPLE",1,30,clearDurationSec,WarningExitThreshold:1,CriticalExitThreshold:3)])));
         var review=await Read<MonitoringReviewView>(await Client.GetAsync($"/api/zones/{zone.ZoneId}/monitoring/review")); Assert.True(review.CanActivate);
         return(camera,zone,config);
     }

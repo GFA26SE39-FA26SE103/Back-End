@@ -40,9 +40,9 @@ public sealed partial class ApiFlowTests
         try {
             await isolated.InitializeAsync(); using var client=await isolated.AdminClient();
             var floor=await Floor(client); var camera=await Camera(client,floor); var zone=await Zone(client,floor);
-            var queue=(await client.GetFromJsonAsync<IncidentTypeView[]>("/api/incident-types"))!.Single(t=>t.Code=="LONG_QUEUE");
+            var queue=(await client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!.Single(t=>t.Code=="LONG_QUEUE");
             var route=$"/api/zones/{zone.ZoneId}/monitoring";
-            var draft=await Read<MonitoringConfigurationView>(await client.PutAsJsonAsync(route,new MonitoringRequest("Before schema missing",Rules:[new(queue.IncidentTypeId,2,4,"PEOPLE",WarningExitThreshold:1,CriticalExitThreshold:3)])));
+            var draft=await Read<MonitoringConfigurationView>(await client.PutAsJsonAsync(route,new MonitoringRequest("Before schema missing",Rules:[new(queue.EventTypeId,2,4,"PEOPLE",WarningExitThreshold:1,CriticalExitThreshold:3)])));
             await using(var connection=new SqlConnection(isolated.ConnectionString)) {
                 await connection.OpenAsync();
                 // This fixture belongs exclusively to this test, never shared Dev.

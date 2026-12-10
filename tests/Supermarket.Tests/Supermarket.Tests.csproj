@@ -16,6 +16,7 @@
   <ItemGroup Condition="Exists('$(Mf02MonitoringRuntimeMigrationPath)')"><None Include="$(Mf02MonitoringRuntimeMigrationPath)" Link="monitoring_runtime_erd_v3.sql" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
   <Target Name="RemoveUnavailableMonitoringRuntimeMigration" BeforeTargets="CopyFilesToOutputDirectory" Condition="!Exists('$(Mf02MonitoringRuntimeMigrationPath)')"><Delete Files="$(OutDir)monitoring_runtime_erd_v3.sql"/></Target>
   <ItemGroup>
+    <None Include="$(CurrentDatabasePath)/Demo/FA26SE103_Database_Initial_Schema.sql" Link="FreshSchema/FA26SE103_Database_Initial_Schema.sql" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(CurrentDatabasePath)/Demo/FA26SE103_Database_Initial_Schema.sql')" />
     <None Include="$(CurrentDatabasePath)/Backup18102026.sql" Link="CurrentSchema/Backup18102026.sql" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(CurrentDatabasePath)/Backup18102026.sql')" />
     <None Include="$(CurrentDatabasePath)/FA26SE103_Database_V2.sql" Link="CurrentSchema/FA26SE103_Database_V2.sql" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(CurrentDatabasePath)/FA26SE103_Database_V2.sql')" />
     <None Include="$(CurrentDatabasePath)/FA26SE103_Database_V3.sql" Link="CurrentSchema/FA26SE103_Database_V3.sql" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(CurrentDatabasePath)/FA26SE103_Database_V3.sql')" />
