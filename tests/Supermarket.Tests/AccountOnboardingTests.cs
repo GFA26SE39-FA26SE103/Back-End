@@ -23,6 +23,7 @@ public sealed class AccountOnboardingTests
         var view = await w.Create();
         var user = Assert.Single(w.Users.Values.OfType<UserAccount>());
         var mail = Assert.Single(w.Mail.Messages);
+        Assert.Equal(role, mail.Role);
         Assert.True(w.Passwords.Verify(user.PasswordHash, mail.Password));
         Assert.False(w.Passwords.Verify(user.PasswordHash, "ignored-legacy-password!"));
         Assert.True(view.MustChangePassword);
@@ -87,20 +88,32 @@ public sealed class AccountOnboardingTests
         Assert.Equal("INITIAL_PASSWORD_INVALID", (await Assert.ThrowsAsync<AppError>(() => w.Service.Complete(new(proof, "my-new-password!", "my-new-password!"), default))).Code);
         Assert.True((await w.Accounts.Login(new(view.Email, temp), default)).PasswordChangeRequired);
     }
-    [Fact]
-    public async Task ResendRotatesTheCredentialAndRevokesEarlierSetupProofs()
+    [Theory, InlineData("STAFF"), InlineData("ADMIN"), InlineData("OPERATOR"), InlineData("MANAGER")]
+    public async Task ResendRotatesTheCredentialAndRevokesEarlierSetupProofs(string role)
     {
-        var w = new World(); var view = await w.Create(); var old = w.Mail.Messages.Single().Password;
+        var w = new World(role); var view = await w.Create(); var old = w.Mail.Messages.Single().Password;
         var proof = (await w.Accounts.Login(new(view.Email, old), default)).PasswordChangeToken!;
         Assert.Equal(429, (await Assert.ThrowsAsync<AppError>(() => w.Service.Resend(view.UserId, default))).Status);
         w.Clock.UtcNow = w.Clock.UtcNow.AddMinutes(1);
         await w.Service.Resend(view.UserId, default);
         var latest = w.Mail.Messages.Last().Password;
+        Assert.Equal(role, w.Mail.Messages.Last().Role);
         Assert.NotEqual(old, latest);
         await Assert.ThrowsAsync<AppError>(() => w.Accounts.Login(new(view.Email, old), default));
         await Assert.ThrowsAsync<AppError>(() => w.Service.Complete(new(proof, "my-new-password!", "my-new-password!"), default));
         Assert.True((await w.Accounts.Login(new(view.Email, latest), default)).PasswordChangeRequired);
         Assert.Equal(w.Clock.UtcNow.AddHours(24), (await w.Service.Describe(view, default)).TemporaryPasswordExpiresAt);
+    }
+    [Fact]
+    public async Task ResendUsesTheAccountsCurrentRoleAfterAnAdminChangesIt()
+    {
+        var w = new World("STAFF"); var view = await w.Create();
+        var role = new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" };
+        w.Users.Values.Add(role);
+        w.Users.Values.OfType<UserAccount>().Single().RoleId = role.RoleId;
+        w.Clock.UtcNow = w.Clock.UtcNow.AddMinutes(1);
+        await w.Service.Resend(view.UserId, default);
+        Assert.Equal("OPERATOR", w.Mail.Messages.Last().Role);
     }
     [Fact]
     public async Task MailFailureKeepsARecoverableAccountAndDoesNotClaimDelivery()
@@ -231,10 +244,10 @@ public sealed class AccountOnboardingTests
         public LoginResponse Issue(UserView user, string hash) { Calls++; return new("normal-access", DateTime.UtcNow.AddHours(1), user); }
     }
     private sealed class Mail : IAccountInvitationMail {
-        public List<(string Email, string Password)> Messages { get; } = new(); public bool Fail;
-        public Task Send(string email, string name, string password, string url, CancellationToken ct) {
+        public List<(string Email, string Password, string Role)> Messages { get; } = new(); public bool Fail;
+        public Task Send(string email, string name, string password, string url, string roleName, CancellationToken ct) {
             if (Fail) throw new InvalidOperationException("private transport failure");
-            Messages.Add((email, password)); return Task.CompletedTask;
+            Messages.Add((email, password, roleName)); return Task.CompletedTask;
         }
     }
     private sealed class Records(MonitoringSetupTests.MemoryStore users) : IAccountOnboardingStore {

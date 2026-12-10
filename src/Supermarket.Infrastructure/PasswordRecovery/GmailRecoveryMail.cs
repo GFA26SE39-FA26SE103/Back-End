@@ -24,10 +24,19 @@ public sealed class GmailOAuthOptions
 
 public sealed class GmailRecoveryMail(GmailOAuthOptions options, IGmailOAuthTokens tokens, HttpClient client) : IPasswordRecoveryMail, IAccountInvitationMail
 {
-    public Task Send(string email, string fullName, string temporaryPassword, string loginUrl, CancellationToken ct)
-        => SendMessage(email, "Your Supermarket Ops account is ready to set up",
-            $"Hello {fullName},\n\nYour administrator created your Supermarket Ops account.\nEmail: {email}\nTemporary password: {temporaryPassword}\n\nSign in at {loginUrl} or in the Staff Android app. You must choose your own password before accessing the system.\nThis temporary password expires in 24 hours. Only the latest invitation is valid. If it has expired, ask your administrator to resend the invitation or use Forgot password.",
-            $"<p>Hello {WebUtility.HtmlEncode(fullName)},</p><p>Your administrator created your Supermarket Ops account.</p><p>Email: {WebUtility.HtmlEncode(email)}<br>Temporary password: <strong>{WebUtility.HtmlEncode(temporaryPassword)}</strong></p><p><a href=\"{WebUtility.HtmlEncode(loginUrl)}\">Sign in to set your password</a>, or sign in using the Staff Android app.</p><p>You must choose your own password before accessing the system. Your temporary password expires in <strong>24 hours</strong>. Only the latest invitation is valid.</p><p>If it has expired, ask your administrator to resend the invitation or use Forgot password.</p>", ct);
+    public Task Send(string email, string fullName, string temporaryPassword, string loginUrl, string roleName, CancellationToken ct)
+    {
+        var role = roleName switch { "ADMIN" => "Administrator", "MANAGER" => "Manager", "OPERATOR" => "Operator", "STAFF" => "Staff", _ => roleName };
+        var instruction = roleName == "STAFF"
+            ? "Open the Supermarket Ops Android app on your phone and sign in to set your password."
+            : $"Sign in on the Supermarket Ops website to set your password:\n{loginUrl}";
+        var htmlInstruction = roleName == "STAFF"
+            ? "Open the Supermarket Ops Android app on your phone and sign in to set your password."
+            : $"<a href=\"{WebUtility.HtmlEncode(loginUrl)}\">Sign in on the Supermarket Ops website to set your password</a>.";
+        return SendMessage(email, "Your Supermarket Ops account is ready to set up",
+            $"Hello {fullName},\n\nYour administrator created your Supermarket Ops account.\nRole: {role}\nEmail: {email}\nTemporary password: {temporaryPassword}\n\n{instruction}\nYou must choose your own password before accessing the system.\nThis temporary password expires in 24 hours. Only the latest invitation is valid. If it has expired, ask your administrator to resend the invitation or use Forgot password.",
+            $"<p>Hello {WebUtility.HtmlEncode(fullName)},</p><p>Your administrator created your Supermarket Ops account.</p><p>Role: {WebUtility.HtmlEncode(role)}<br>Email: {WebUtility.HtmlEncode(email)}<br>Temporary password: <strong>{WebUtility.HtmlEncode(temporaryPassword)}</strong></p><p>{htmlInstruction}</p><p>You must choose your own password before accessing the system. Your temporary password expires in <strong>24 hours</strong>. Only the latest invitation is valid.</p><p>If it has expired, ask your administrator to resend the invitation or use Forgot password.</p>", ct);
+    }
     public Task SendReset(string email, string link, int lifetimeMinutes, CancellationToken ct)
         => SendMessage(email, "Reset your Supermarket Ops password",
             $"A password reset was requested for your Supermarket Ops account.\n\nOpen this link to choose a new password:\n{link}\n\nThis link expires in {lifetimeMinutes} minutes and can be used only once. If you did not request it, ignore this email.",

@@ -29,7 +29,7 @@ public interface IInitialPasswordTokens
 }
 public interface IAccountInvitationMail
 {
-    Task Send(string email, string fullName, string temporaryPassword, string loginUrl, CancellationToken ct);
+    Task Send(string email, string fullName, string temporaryPassword, string loginUrl, string roleName, CancellationToken ct);
 }
 
 public sealed class AccountOnboarding(ISetupStore users, IAccountOnboardingStore records, ICurrentUser current,
@@ -63,7 +63,7 @@ public sealed class AccountOnboarding(ISetupStore users, IAccountOnboardingStore
             PasswordHash = TemporaryHashPrefix + passwords.Hash(password), Status = PendingActivation, CreatedAt = clock.UtcNow, UpdatedAt = clock.UtcNow };
         var state = NewState(user);
         await records.Create(user, state, current.UserId, ct);
-        await Deliver(user, state, password, ct);
+        await Deliver(user, state, password, role.Name, ct);
         return await Describe(new UserView(user.UserId, user.Email, user.FullName, user.RoleId, role.Name, user.Status,
             specialty?.SpecialtyId, specialty?.Code, specialty?.Name), ct);
     }
@@ -78,6 +78,7 @@ public sealed class AccountOnboarding(ISetupStore users, IAccountOnboardingStore
             throw new ApplicationException("INVITATION_NOT_PENDING", "Only active accounts awaiting their first password change can receive another invitation.");
         if (old.IssuedAt.AddSeconds(60) > clock.UtcNow)
             throw new ApplicationException("INVITATION_COOLDOWN", "Wait one minute before sending another invitation.", 429);
+        var role = UseCase.Found(await users.Find<Role>(user.RoleId, ct));
         var password = TemporaryPassword();
         var expected = user.PasswordHash;
         // Work on a separate snapshot; failed compare-and-replace must not mutate a shared store object.
@@ -86,14 +87,14 @@ public sealed class AccountOnboarding(ISetupStore users, IAccountOnboardingStore
         var next = NewState(replacement);
         if (!await records.Reissue(replacement, expected, next, current.UserId, ct))
             throw new ApplicationException("CONCURRENT_UPDATE", "This account changed. Refresh the list and try again.");
-        await Deliver(replacement, next, password, ct);
+        await Deliver(replacement, next, password, role.Name, ct);
     }
     private OnboardingState NewState(UserAccount user) => new(user.UserId, PasswordCredentialStamp.FromHash(user.PasswordHash),
         clock.UtcNow, clock.UtcNow.AddHours(24), null, "PENDING");
-    private async Task Deliver(UserAccount user, OnboardingState state, string password, CancellationToken ct)
+    private async Task Deliver(UserAccount user, OnboardingState state, string password, string roleName, CancellationToken ct)
     {
         var status = "UNCONFIRMED";
-        try { await mail.Send(user.Email, user.FullName, password, options.LoginPageUrl, ct); status = "SENT"; }
+        try { await mail.Send(user.Email, user.FullName, password, options.LoginPageUrl, roleName, ct); status = "SENT"; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception) { /* Raw mail errors may contain credentials. Admin can explicitly reissue. */ }
         try { await records.EmailStatus(user.UserId, state.CredentialStamp, status, ct); }

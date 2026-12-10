@@ -4,7 +4,7 @@ This is a real backend/web/Android implementation. SQL Main/Dev application, dep
 
 ## Approved behavior
 
-Admin supplies full name, email, role, and Staff specialty; no password input. The server generates a random 96-bit credential plus required special/letter characters, stores only its salted hash, creates the account as `PENDING_ACTIVATION`, then sends its temporary password through the existing Gmail OAuth sender. It expires exactly 24 hours after issuance. The email links to the fixed web login page and also explains Android sign-in.
+Admin supplies full name, email, role, and Staff specialty; no password input. The server generates a random 96-bit credential plus required special/letter characters, stores only its salted hash, creates the account as `PENDING_ACTIVATION`, then sends its temporary password through the existing Gmail OAuth sender. It expires exactly 24 hours after issuance. Both email formats name the recipient's role: Admin, Manager and Operator receive the fixed web login link; Staff receive instructions to sign in using the Supermarket Ops Android app on their phone. Resending uses the account's current role.
 
 Temporary login returns HTTP 200 with `passwordChangeRequired=true`, `passwordChangeToken`, and a ten-minute `expiresAt` capped at the temporary-password deadline. **`accessToken` is empty**. The proof is purpose-isolated, encrypted/authenticated with Data Protection, bound to user/email/current credential hash, and is not a bearer token. Clients keep it only in memory and cannot enter work screens or persist an authenticated session. Reloading/restarting requires signing in again with the latest temporary password.
 
@@ -77,3 +77,8 @@ connection and leaves activation unregistered; the activation HTTP test opts in
 with its own fake store/sender. No production behavior or expected result was
 changed. All 1,287 non-SQL tests pass with this isolation fix; evidence:
 `tmp/account-onboarding-20261210/activation-ci-isolation.trx`.
+
+Role-specific invitation follow-up: **1,295 non-SQL tests passed**, including
+plain-text/HTML MIME assertions for all four roles, correct role delivery during
+creation/resend, and resend after a role change. Gmail HTTP is mocked; these tests
+send no real email. Evidence: `tmp/account-onboarding-20261210/invitation-role-platform.trx`.
