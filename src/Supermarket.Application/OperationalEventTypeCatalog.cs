@@ -24,17 +24,20 @@ public sealed class OperationalEventTypeCatalog(ISetupStore store, ICurrentUser 
     public async Task<OperationalEventTypeAdminView> Create(OperationalEventTypeCreateRequest request, CancellationToken ct)
     {
         UseCase.Admin(current);
-        var code = Rules.Text(request.Code, 100, "Code").ToUpperInvariant();
-        var measurement = Rules.Text(request.MeasurementType, 100, "Measurement type").ToUpperInvariant();
-        Rules.Status(request.Status, "ACTIVE", "INACTIVE");
-        ValidateRuntime(code, measurement, request.Status);
-        UseCase.Unique((await store.List<OperationalEventType>(x => x.Code == code, ct)).Count > 0);
-        Rules.Optional(request.Description, 1000, "Description");
-        var entity = new OperationalEventType { EventTypeId = Guid.NewGuid(), Code = code,
-            Name = Rules.Text(request.Name, 200, "Name"), Description = request.Description?.Trim(),
-            MeasurementType = measurement, Status = request.Status };
-        await store.Add(entity, ct);
-        return View(entity);
+        return await store.Transaction(async () =>
+        {
+            var code = Rules.Text(request.Code, 100, "Code").ToUpperInvariant();
+            var measurement = Rules.Text(request.MeasurementType, 100, "Measurement type").ToUpperInvariant();
+            Rules.Status(request.Status, "ACTIVE", "INACTIVE");
+            ValidateRuntime(code, measurement, request.Status);
+            UseCase.Unique((await store.List<OperationalEventType>(x => x.Code == code, ct)).Count > 0);
+            Rules.Optional(request.Description, 1000, "Description");
+            var entity = new OperationalEventType { EventTypeId = Guid.NewGuid(), Code = code,
+                Name = Rules.Text(request.Name, 200, "Name"), Description = request.Description?.Trim(),
+                MeasurementType = measurement, Status = request.Status };
+            await store.Add(entity, ct);
+            return View(entity);
+        }, ct);
     }
 
     public async Task<OperationalEventTypeAdminView> Update(Guid id, OperationalEventTypeUpdateRequest request, CancellationToken ct)
