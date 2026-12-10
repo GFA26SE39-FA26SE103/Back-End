@@ -21,6 +21,7 @@ using Supermarket.Infrastructure.Persistence.Scaffolded;
 using Supermarket.Infrastructure.Video;
 using Supermarket.Infrastructure.Monitoring;
 using Supermarket.Infrastructure.Notifications;
+using Supermarket.Infrastructure.PasswordRecovery;
 using Supermarket.Infrastructure.Tasks;
 using UserAccount = Supermarket.Domain.UserAccount;
 using Role = Supermarket.Domain.Role;
@@ -44,6 +45,26 @@ if (!string.IsNullOrWhiteSpace(redisConnection))
 }
 builder.Services.AddBackendReverseProxy(builder.Configuration);
 builder.Services.AddOptions<JwtOptions>().Bind(builder.Configuration.GetSection("Jwt")).Validate(o => Encoding.UTF8.GetByteCount(o.Key) >= 32, "Set Jwt:Key to a secret containing at least 32 UTF-8 bytes.").Validate(o => o.LifetimeMinutes is > 0 and <= 1440, "JWT lifetime must be 1 to 1440 minutes.").ValidateOnStart();
+builder.Services.AddOptions<PasswordRecoveryOptions>().Bind(builder.Configuration.GetSection("PasswordRecovery"))
+    .Validate(o => o.TokenLifetimeMinutes is >= 5 and <= 30 && o.RequestCooldownSeconds is >= 30 and <= 3600, "PasswordRecovery timing is invalid.")
+    .Validate(o => Uri.TryCreate(o.ResetPageUrl, UriKind.Absolute, out var uri)
+        && (uri.Scheme == "https" || uri.IsLoopback && uri.Scheme == "http")
+        && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)
+        && uri.AbsolutePath == "/reset-password", "PasswordRecovery:ResetPageUrl must be a fixed HTTPS reset-password page (HTTP allowed only for loopback).")
+    .ValidateOnStart();
+builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<PasswordRecoveryOptions>>().Value);
+builder.Services.AddOptions<GmailSmtpOptions>().Bind(builder.Configuration.GetSection("PasswordRecovery:Gmail"))
+    .Validate(o => !builder.Configuration.GetValue<bool>("PasswordRecovery:Enabled") || o.IsValid(),
+        "Set PasswordRecovery:Gmail:Username and a valid Google App Password before enabling password recovery.")
+    .ValidateOnStart();
+builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<GmailSmtpOptions>>().Value);
+builder.Services.AddSingleton<IPasswordResetTokens, ProtectedResetTokens>();
+builder.Services.AddSingleton<RecoveryMailQueue>();
+builder.Services.AddSingleton<IPasswordRecoveryQueue>(s => s.GetRequiredService<RecoveryMailQueue>());
+builder.Services.AddScoped<IAtomicPasswordResetStore, EfAtomicPasswordResetStore>();
+builder.Services.AddScoped<IPasswordRecoveryMail, GmailRecoveryMail>();
+builder.Services.AddScoped<Supermarket.Application.PasswordRecovery>();
+builder.Services.AddHostedService<RecoveryMailWorker>();
 builder.Services.Configure<VideoOptions>(builder.Configuration.GetSection("Video"));
 builder.Services.AddOptions<PushDeliveryOptions>().Bind(builder.Configuration.GetSection("Notifications:Push"))
     .Validate(o => o.PollSeconds is >= 1 and <= 300 && o.BatchSize is >= 1 and <= 200 && o.MaxAttempts is >= 1 and <= 10
@@ -306,6 +327,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
             var role = user is null ? null : await store.Find<Role>(user.RoleId, context.HttpContext.RequestAborted);
             if (user?.Status != "ACTIVE" || role?.Name != context.Principal?.FindFirstValue(ClaimTypes.Role))
                 context.Fail("Account is no longer authorized.");
+            else
+            {
+                var stamp = context.Principal?.FindFirstValue("credential_stamp");
+                var recovery = context.HttpContext.RequestServices.GetRequiredService<PasswordRecoveryOptions>();
+                if (stamp is not null ? !PasswordCredentialStamp.Matches(stamp, user.PasswordHash) : recovery.Enabled)
+                    context.Fail("The credentials have changed. Sign in again.");
+            }
         }
     };
 });
@@ -315,6 +343,15 @@ builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiErrors>();
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173"]).AllowAnyHeader().AllowAnyMethod().WithExposedHeaders("X-Frame-Sequence", "X-Session-Id")));
 builder.Services.AddRateLimiter(o => { o.RejectionStatusCode = 429; o.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })); });
+builder.Services.AddRateLimiter(o =>
+{
+    o.AddPolicy("password-recovery-request", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(5), QueueLimit = 0 }));
+    o.AddPolicy("password-recovery-token", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(o =>
 {

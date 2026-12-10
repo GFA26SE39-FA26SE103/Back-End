@@ -9,7 +9,7 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
         var user = (await store.List<UserAccount>(u => u.Email == email, ct)).SingleOrDefault();
         if (user is null || user.Status != "ACTIVE" || !passwords.Verify(user.PasswordHash, request.Password))
             throw new ApplicationException("INVALID_CREDENTIALS", "Email or password is invalid.", 401);
-        return tokens.Issue(await View(user, ct));
+        return tokens.Issue(await View(user, ct), user.PasswordHash);
     }
     public async Task<UserView> Me(CancellationToken ct) => await View(UseCase.Found(await store.Find<UserAccount>(current.UserId, ct)), ct);
     public Task<List<Role>> Roles(CancellationToken ct)

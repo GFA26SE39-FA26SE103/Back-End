@@ -37,7 +37,7 @@ public interface IPasswordService
 }
 public interface ITokenIssuer
 {
-    LoginResponse Issue(UserView user);
+    LoginResponse Issue(UserView user, string passwordHash);
 }
 public interface ICredentialProtector
 {

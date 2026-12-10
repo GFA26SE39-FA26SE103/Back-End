@@ -15,6 +15,7 @@ Controller và use case cùng kiểm tra quyền; STAFF không đọc được d
 | Capability | Routes |
 |---|---|
 | Auth | POST /auth/login; GET /auth/me |
+| Password recovery | POST /auth/forgot-password; POST /auth/reset-password/validate; POST /auth/reset-password (public, throttled, feature-gated); see [Gmail setup and contract](PASSWORD_RECOVERY.md) |
 | Accounts | GET/POST /users; PATCH /users/{id}; POST /users/{id}/enable hoặc disable; GET /roles; GET /staff-specialties |
 | Supermarket | GET/POST /supermarkets; GET/PATCH /supermarkets/{id} |
 | Floors | GET/POST /supermarkets/{id}/floors; GET/PATCH/DELETE /floors/{id}; PATCH /floors/{id}/details; POST/GET /floors/{id}/map |

@@ -44,5 +44,5 @@ public sealed class AccountCodeTests
 
     private sealed class Admin : ICurrentUser { public Guid UserId { get; } = Guid.NewGuid(); public string Role => "ADMIN"; }
     private sealed class Passwords : IPasswordService { public string Hash(string password) => "hash"; public bool Verify(string hash, string password) => false; }
-    private sealed class Tokens : ITokenIssuer { public LoginResponse Issue(UserView user) => throw new NotSupportedException(); }
+    private sealed class Tokens : ITokenIssuer { public LoginResponse Issue(UserView user, string passwordHash) => throw new NotSupportedException(); }
 }

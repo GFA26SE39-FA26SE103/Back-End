@@ -149,6 +149,6 @@ public sealed class Report5UnitCoverageTests
     private sealed class Tokens : ITokenIssuer
     {
         public int Calls { get; private set; }
-        public LoginResponse Issue(UserView user) { Calls++; throw new InvalidOperationException("A disabled account must never get a token."); }
+        public LoginResponse Issue(UserView user, string passwordHash) { Calls++; throw new InvalidOperationException("A disabled account must never get a token."); }
     }
 }

@@ -35,11 +35,14 @@ public sealed class CurrentUser(IHttpContextAccessor accessor) : ICurrentUser
 }
 public sealed class TokenIssuer(IOptions<JwtOptions> options, IClock clock) : ITokenIssuer
 {
-    public LoginResponse Issue(UserView user)
+    public LoginResponse Issue(UserView user, string passwordHash)
     {
         var o = options.Value;
         var expires = clock.UtcNow.AddMinutes(o.LifetimeMinutes);
-        var token = new JwtSecurityToken(o.Issuer, o.Audience, [new Claim(ClaimTypes.NameIdentifier, user.UserId.ToString()), new Claim(ClaimTypes.Role, user.Role)], clock.UtcNow, expires, new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(o.Key)), SecurityAlgorithms.HmacSha256));
+        var token = new JwtSecurityToken(o.Issuer, o.Audience,
+            [new Claim(ClaimTypes.NameIdentifier, user.UserId.ToString()), new Claim(ClaimTypes.Role, user.Role),
+             new Claim("credential_stamp", PasswordCredentialStamp.FromHash(passwordHash))],
+            clock.UtcNow, expires, new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(o.Key)), SecurityAlgorithms.HmacSha256));
         return new(new JwtSecurityTokenHandler().WriteToken(token), expires, user);
     }
 }
