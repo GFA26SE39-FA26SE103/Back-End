@@ -216,6 +216,74 @@ public sealed class AccountOnboardingTests
         client.DefaultRequestHeaders.Remove("X-Test-Role"); client.DefaultRequestHeaders.Add("X-Test-Role", "STAFF");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/users/{view.UserId}/resend-invitation", null)).StatusCode);
     }
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task PendingAdminDoesNotAllowDisablingOrDemotingTheLastActiveAdmin(bool demote)
+    {
+        var w = new World("ADMIN"); var pending = await w.Create();
+        var active = new UserAccount { UserId = Guid.NewGuid(), Email = "active@example.test", FullName = "Active admin",
+            RoleId = w.Role.RoleId, Status = "ACTIVE", PasswordHash = w.Passwords.Hash("active-admin!") };
+        var otherRole = new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" };
+        w.Users.Values.Add(active); w.Users.Values.Add(otherRole);
+        var error = await Assert.ThrowsAsync<DomainException>(() => demote
+            ? w.Accounts.Update(active.UserId, new(active.FullName, otherRole.RoleId), default)
+            : w.Accounts.Status(active.UserId, false, default));
+        Assert.Equal("LAST_ACTIVE_ADMIN", error.Code);
+        Assert.Equal("ACTIVE", active.Status); Assert.Equal(w.Role.RoleId, active.RoleId);
+        Assert.Equal(AccountOnboarding.PendingActivation, w.Users.Values.OfType<UserAccount>().Single(x => x.UserId == pending.UserId).Status);
+    }
+
+    [Theory, InlineData(59999, false), InlineData(60000, true), InlineData(60001, true)]
+    public async Task InvitationResendOpensAtExactlySixtySeconds(int milliseconds, bool allowed)
+    {
+        var w = new World(); var view = await w.Create();
+        var user = w.Users.Values.OfType<UserAccount>().Single(); var originalHash = user.PasswordHash;
+        w.Clock.UtcNow = w.Clock.UtcNow.AddMilliseconds(milliseconds);
+        if (allowed)
+        {
+            await w.Service.Resend(view.UserId, default);
+            Assert.Equal(2, w.Mail.Messages.Count); Assert.NotEqual(originalHash, user.PasswordHash);
+            Assert.Equal(w.Clock.UtcNow.AddHours(24), (await w.Service.Describe(view, default)).TemporaryPasswordExpiresAt);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<AppError>(() => w.Service.Resend(view.UserId, default));
+            Assert.Equal(("INVITATION_COOLDOWN", 429), (error.Code, error.Status));
+            Assert.Single(w.Mail.Messages); Assert.Equal(originalHash, user.PasswordHash);
+            Assert.Equal(view.TemporaryPasswordExpiresAt, (await w.Service.Describe(view, default)).TemporaryPasswordExpiresAt);
+        }
+    }
+
+    [Theory, InlineData(7, 400), InlineData(8, 204), InlineData(128, 204), InlineData(129, 400)]
+    public async Task FirstPasswordHttpEnforcesLengthBoundariesWithoutConsumingARejectedProof(int length, int expectedStatus)
+    {
+        var w = new World();
+        await using var baseFactory = new SetupOverviewTests.Factory(w.Users);
+        await using var factory = baseFactory.WithWebHostBuilder(b => b.ConfigureTestServices(s => {
+            s.AddScoped<AccountOnboarding>(); s.PostConfigure<AccountOnboardingOptions>(o => o.Enabled = true);
+            s.RemoveAll<IAccountOnboardingStore>(); s.AddSingleton<IAccountOnboardingStore>(w.Records);
+            s.RemoveAll<IAccountInvitationMail>(); s.AddSingleton<IAccountInvitationMail>(w.Mail);
+            s.RemoveAll<IClock>(); s.AddSingleton<IClock>(w.Clock);
+        }));
+        var view = await w.Create();
+        using var client = factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = view.Email, password = w.Mail.Messages.Single().Password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var challenge = (await login.Content.ReadFromJsonAsync<LoginResponse>())!;
+        Assert.True(challenge.PasswordChangeRequired); Assert.Empty(challenge.AccessToken);
+        var password = new string('a', length - 1) + "!";
+        var response = await client.PostAsJsonAsync("/api/auth/first-password", new { token = challenge.PasswordChangeToken, password, confirmPassword = password });
+        Assert.Equal((HttpStatusCode)expectedStatus, response.StatusCode);
+        if (expectedStatus != 204)
+        {
+            Assert.True(await w.Service.Pending(view.UserId, default));
+            Assert.Equal(AccountOnboarding.PendingActivation, w.Users.Values.OfType<UserAccount>().Single().Status);
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("/api/auth/first-password", new {
+                token = challenge.PasswordChangeToken, password = "valid-private-password!", confirmPassword = "valid-private-password!" })).StatusCode);
+        }
+        else Assert.True(w.Passwords.Verify(w.Users.Values.OfType<UserAccount>().Single().PasswordHash, password));
+        Assert.Equal("ACTIVE", w.Users.Values.OfType<UserAccount>().Single().Status);
+    }
+
     private sealed class World
     {
         public MonitoringSetupTests.MemoryStore Users { get; } = new();

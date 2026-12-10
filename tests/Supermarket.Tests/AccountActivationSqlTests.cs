@@ -108,6 +108,7 @@ public sealed class AccountActivationSqlTests
         Assert.Null(await records.Get(user.UserId, default));
         var saved = await db.UserAccounts.AsNoTracking().SingleAsync(x => x.UserId == user.UserId);
         Assert.Equal("ACTIVE", saved.Status);
+        await world.Sql($"IF EXISTS(SELECT 1 FROM dbo.UserAccount WHERE user_id='{user.UserId}' AND (temporary_password_issued_at IS NOT NULL OR temporary_password_expires_at IS NOT NULL OR invitation_email_status IS NOT NULL)) THROW 51000, 'Completed activation must clear all temporary fields.', 1;");
         Assert.True(saved.UpdatedAt > next.IssuedAt.AddMinutes(1));
         Assert.True(world.Passwords.Verify(saved.PasswordHash, "private-new-password!"));
         Assert.Equal(1, await db.AuditLogs.CountAsync(x => x.EntityId == user.UserId && x.Action == "SET_INITIAL_PASSWORD"));
