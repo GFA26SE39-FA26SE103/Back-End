@@ -1,3 +1,13 @@
+# Manager recommendation activity analysis — 2026-12-10
+
+- Local implementation adds a Manager-only analyze endpoint, separate authoritative Event/Incident summaries, original LIVE/RECORDED/UNKNOWN source handling, stored supporting-record snapshots and fingerprint revalidation. Advisory decisions retain their existing audit and do not create operational work. See [API.md](API.md#manager-recommendations-wf-05--fe-11).
+- Final Backend Release run: `dotnet test tests/Supermarket.Tests -c Release --no-restore --filter 'Category!=SqlIntegration'` — **1320 Passed, 0 Failed, 0 Skipped**. Windows EventLog logging was disabled for the local test process (`Logging__EventLog__LogLevel__Default=None`); the first broad run encountered sandbox EventLog permissions, not assertion failures in the new flow. No production logging configuration changed. The related recommendation/model/Fallen Person subset also passed 66 cases before the final full rerun.
+- Matching Frontend final full Vitest run (`--maxWorkers=2`): **544 Passed, 0 Failed**; focused recommendation/Manager Incident tests: **21 Passed**; TypeScript/Vite production build passed. Changed-file lint completed with only the three existing set-state-in-effect warnings in ManagerIncidents. New coverage includes daily and empty summaries, excluded sources, preservation on provider failures, same-count record replacement, multiple zones, uncapped counts with a capped preview, snapshot links and explicit decisions.
+- Playwright/Edge checked the local frontend with intercepted fixture APIs: activity analysis, supporting-record expansion, explicit acceptance, Schedule link and review audit display, light/dark desktop views at 1500/1280 px. Browser console had no runtime errors. The existing Manager shell's 1280 px minimum width is retained; no phone-web layout is claimed.
+- Evidence: workspace `tmp/recommendation-ux-20261210/recommendation-regression.trx`, `frontend-regression.json`, `frontend-targeted.json`, and `output/playwright/recommendation-*.png`. Fixtures are not live store evidence. No real provider request, shared SQL integration, migration, historical backfill, Main write/reset, deployment, official RP5 or Figma update was performed for this change.
+
+---
+
 # Manager analytics export audit — 2026-11-17
 
 - Report 5 case AT-FE10-006 reproduced 0 audit rows after 3 successful downloads on `dev` at `7587d9d`. The local fix commits each audit row before completing the export response.

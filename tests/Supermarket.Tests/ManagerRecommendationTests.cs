@@ -294,6 +294,196 @@ public sealed class ManagerRecommendationTests
         Assert.DoesNotContain("reported_by_user_id", sql, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task AnalysisCombinesSourcesButKeepsTotalsAndAllRecurringZonesSeparate()
+    {
+        var world = new World();
+        var zone = world.Event.ZoneId;
+        var secondZone = Guid.NewGuid();
+        foreach (var id in new[] { zone, secondZone })
+            for (var day = 1; day <= 2; day++)
+                world.History.Rows.Add(new(id, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
+        world.History.Rows.Add(new(zone, "Checkout", "LONG_QUEUE", "Long queue", Now.AddMinutes(-1), Guid.NewGuid(), "ACTIVE", false));
+        world.History.Incidents.Add(new(zone, "Checkout", "SPILL", "Spill", Now.AddDays(-1), Guid.NewGuid(), "DETECTED", true, "STAFF_REPORT"));
+        world.History.Incidents.Add(new(zone, "Checkout", "SPILL", "Spill", Now.AddDays(-2), Guid.NewGuid(), "DISMISSED", false, "STAFF_REPORT"));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new());
+        Assert.Equal("BOTH", result.Summary!.Source);
+        Assert.Equal(new HistoricalSourceTotals(5, 4), result.Summary.Events);
+        Assert.Equal(new HistoricalSourceTotals(2, 1), result.Summary.Incidents);
+        Assert.Equal(2, result.Summary.RecurringPatterns);
+        Assert.Equal(3, result.Summary.Groups.Length);
+        Assert.Equal(2, result.Recommendations.Length);
+        Assert.All(result.Recommendations, row => Assert.Equal(2, row.HistoricalRecords!.Length));
+        Assert.Empty(world.Store.Values.OfType<WorkTask>());
+        Assert.Empty(world.Store.Values.OfType<AuditLog>());
+    }
+
+    [Theory]
+    [InlineData("LIVE", 2, 1)]
+    [InlineData("RECORDED", 1, 0)]
+    public async Task AnalysisSeparatesLiveRecordedAndUnknownHistoricalSources(string scope, int events, int incidents)
+    {
+        var world = new World();
+        HistoricalRecordSample Sample(string origin, string? metadata = null) => new(world.Event.ZoneId, "Checkout", "LONG_QUEUE",
+            "Long queue", Now.AddDays(-1), Guid.NewGuid(), SourceKind: origin, SourceMetadata: metadata);
+        world.History.Rows.AddRange([Sample("UNKNOWN", "{\"videoSourceType\":\"LIVE\"}"), Sample("LIVE"),
+            Sample("UNKNOWN", "{\"videoSourceType\":\"RECORDED\"}"), Sample("UNKNOWN"), Sample("UNKNOWN", "not json")]);
+        world.History.Incidents.Add(Sample("STAFF_REPORT"));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new(DataScope: scope));
+        Assert.Equal(events, result.Summary!.Events.Total);
+        Assert.Equal(incidents, result.Summary.Incidents.Total);
+        Assert.Equal(2, result.Summary.ExcludedUnknown);
+        Assert.Equal(scope == "LIVE" ? 1 : 0, result.Summary.ExcludedRecorded);
+        Assert.Empty(result.Recommendations);
+        Assert.Equal(0, world.Model.HistoricalCalls);
+    }
+
+    [Fact]
+    public async Task OneDayStillReturnsSummaryAndNoDataIsDifferentFromNoRecurrence()
+    {
+        var world = new World();
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        Assert.Equal("NO_DATA", (await Analyze(manager, new())).Reason);
+        Assert.Equal("NO_DATA", (await Analyze(manager, new(new(2026, 11, 12), new(2026, 11, 12)))).Reason);
+        world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddMinutes(-1), Guid.NewGuid()));
+        var daily = await Analyze(manager, new(new(2026, 11, 12), new(2026, 11, 12)));
+        Assert.Equal("PERIOD_TOO_SHORT", daily.Reason);
+        Assert.Equal(1, daily.Summary!.Events.Total);
+        Assert.True(daily.Summary.IncludesToday);
+        Assert.Single(daily.Summary.Groups);
+        Assert.Equal("NO_RECURRING_PATTERN", (await Analyze(manager, new())).Reason);
+        Assert.Equal(0, world.Model.HistoricalCalls);
+    }
+
+    [Theory]
+    [InlineData("RECOMMENDATION_AI_UNAVAILABLE")]
+    [InlineData("RECOMMENDATION_AI_INVALID_RESPONSE")]
+    [InlineData("RECOMMENDATION_AI_NOT_CONFIGURED")]
+    public async Task ProviderFailureKeepsTheAuthoritativeSummaryWithoutSavingAdvice(string code)
+    {
+        var world = new World();
+        for (var day = 1; day <= 2; day++)
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
+        world.Model.OnDraft = _ => throw new Supermarket.Application.ApplicationException(code, "private provider detail", 503);
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new());
+        Assert.Equal("AI_UNAVAILABLE", result.Reason);
+        Assert.Equal(2, result.Summary!.Events.Eligible);
+        Assert.Single(result.Summary.Groups);
+        Assert.Equal(2, result.Summary.Groups[0].Records.Length);
+        Assert.Empty(result.Recommendations);
+        Assert.Equal(world.SeededCount, world.Store.Values.Count);
+        Assert.DoesNotContain("private provider detail", JsonSerializer.Serialize(result));
+    }
+
+    [Fact]
+    public async Task InvalidAdviceKeepsSummaryAndChangesDuringGenerationAreExplicit()
+    {
+        var world = new World();
+        for (var day = 1; day <= 2; day++)
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
+        world.Model.OnDraft = _ => new("test-model", [new(99, "invalid", "invalid")]);
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        Assert.Equal("AI_UNAVAILABLE", (await Analyze(manager, new())).Reason);
+        world.Model.OnDraft = _ =>
+        {
+            world.History.Rows[0] = world.History.Rows[0] with { RecordId = Guid.NewGuid() };
+            return new("test-model", [new(0, "Review queue", "Check staffed capacity.")]);
+        };
+        var changed = await Analyze(manager, new());
+        Assert.Equal("EVIDENCE_CHANGED", changed.Reason);
+        Assert.NotNull(changed.Summary);
+        Assert.Equal(world.SeededCount, world.Store.Values.Count);
+    }
+
+    [Fact]
+    public async Task SavedEvidenceLinksAreSnapshotsAndReplacementOfSameCountRecordsBlocksAcceptance()
+    {
+        var world = new World();
+        for (var day = 1; day <= 2; day++)
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new());
+        var row = Assert.Single(result.Recommendations);
+        var original = world.History.Rows[0].RecordId;
+        Assert.Contains(row.HistoricalRecords!, record => record.RecordId == original);
+        Assert.Equal("LIVE", row.HistoricalEvidence!.DataScope);
+        Assert.NotNull(row.HistoricalEvidence.RecordFingerprint);
+        world.History.Rows[0] = world.History.Rows[0] with { RecordId = Guid.NewGuid() };
+        var detail = await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{row.RecommendationId}");
+        Assert.Contains(detail!.HistoricalRecords!, record => record.RecordId == original);
+        using var rejected = await manager.PostAsJsonAsync($"{Route}/{row.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        Assert.Empty(world.Store.Values.OfType<AuditLog>());
+        Assert.Empty(world.Store.Values.OfType<WorkTask>());
+    }
+
+    [Fact]
+    public async Task RecordPreviewLimitNeverTruncatesCountsAndDemoAdviceIsExplicit()
+    {
+        var world = new World();
+        for (var i = 0; i < 105; i++)
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue",
+                Now.AddDays(-1 - i % 2).AddMinutes(15).AddSeconds(-i), Guid.NewGuid(), SourceKind: "RECORDED"));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new(DataScope: "RECORDED"));
+        var row = Assert.Single(result.Recommendations);
+        Assert.Equal(105, result.Summary!.Events.Total);
+        Assert.Equal(105, row.HistoricalEvidence!.EventCount);
+        Assert.Equal(100, row.HistoricalRecords!.Length);
+        Assert.Equal("RECORDED", row.HistoricalEvidence.DataScope);
+        Assert.All(row.HistoricalRecords, record => Assert.Equal("RECORDED", record.SourceKind));
+    }
+
+    [Theory]
+    [InlineData("LEGACY", "BOTH")]
+    [InlineData("ALL", "BOTH")]
+    [InlineData("LIVE", "UNKNOWN")]
+    public async Task AnalysisRejectsUnapprovedSourceScopes(string scope, string source)
+    {
+        var world = new World();
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        using var response = await manager.PostAsJsonAsync(Route + "/analyze", new HistoricalRecommendationQuery(Source: source, DataScope: scope));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, world.Model.HistoricalCalls);
+    }
+
+    [Fact]
+    public void FullAnalysisQueriesTranslateStoreZoneTimeAndProvenanceWithoutUserText()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer("Server=localhost;Database=TranslationOnly;Integrated Security=true;TrustServerCertificate=true").Options);
+        var window = new AnalyticsWindow(new(2026, 11, 6), new(2026, 11, 12), "Asia/Ho_Chi_Minh", Now.AddDays(-7), Now.AddDays(1), Now, Guid.NewGuid(), []);
+        var queries = new EfHistoricalRecommendationQueries(db);
+        foreach (var query in new[] { queries.EventRecords(Guid.NewGuid(), window, true), queries.IncidentRecords(Guid.NewGuid(), window, true) })
+        {
+            var sql = query.ToQueryString();
+            Assert.Contains("supermarket_id", sql);
+            Assert.Contains("zone_id", sql);
+            Assert.Contains("metadata_json", sql);
+            Assert.DoesNotContain("description", sql);
+            Assert.DoesNotContain("reported_by_user_id", sql);
+            Assert.DoesNotContain("stream_uri", sql);
+        }
+    }
+
+    private static async Task<HistoricalRecommendationResult> Analyze(HttpClient client, HistoricalRecommendationQuery query)
+    {
+        using var response = await client.PostAsJsonAsync(Route + "/analyze", query);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<HistoricalRecommendationResult>())!;
+    }
+
     private static async Task<HistoricalRecommendationResult> GenerateHistory(HttpClient client, HistoricalRecommendationQuery query)
     {
         using var response = await client.PostAsJsonAsync(Route + "/generate-historical", query);
@@ -330,6 +520,7 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(expected, (await client.GetAsync(world.DetailPath)).StatusCode);
         Assert.Equal(expected, (await client.PostAsJsonAsync(world.DecisionPath, new RecommendationDecision("ACCEPTED"))).StatusCode);
         Assert.Equal(expected, (await client.PostAsJsonAsync(Route + "/generate", new GenerateRecommendationRequest(world.Event.EventId))).StatusCode);
+        Assert.Equal(expected, (await client.PostAsJsonAsync(Route + "/analyze", new HistoricalRecommendationQuery())).StatusCode);
         Assert.Empty(world.Store.Values.OfType<AuditLog>());
     }
 

@@ -16,6 +16,10 @@ public sealed class ManagerRecommendationsController(RecommendationWork recommen
     public Task<HistoricalRecommendationResult> GenerateHistorical(HistoricalRecommendationQuery query, CancellationToken ct)
         => recommendations.GenerateHistorical(query, ct);
 
+    [HttpPost("analyze")]
+    public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct)
+        => recommendations.Analyze(query, ct);
+
     [HttpGet]
     public Task<RecommendationPage> List([FromQuery] RecommendationQuery query, CancellationToken ct) => recommendations.List(query, ct);
 

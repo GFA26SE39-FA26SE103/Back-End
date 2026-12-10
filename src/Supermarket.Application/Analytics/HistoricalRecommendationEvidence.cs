@@ -1,23 +1,39 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
 namespace Supermarket.Application;
 
-public sealed record HistoricalRecordSample(Guid ZoneId, string ZoneName, string TypeCode, string TypeName, DateTime RecordedAt);
+public sealed record HistoricalRecordSample(Guid ZoneId, string ZoneName, string TypeCode, string TypeName, DateTime RecordedAt,
+    Guid RecordId = default, string Status = "CLEARED", bool Eligible = true, string SourceKind = "LIVE", string? SourceMetadata = null);
 
-public sealed record HistoricalRecommendationQuery(DateOnly? From = null, DateOnly? To = null, Guid? ZoneId = null, string? Source = null);
+public sealed record HistoricalRecommendationQuery(DateOnly? From = null, DateOnly? To = null, Guid? ZoneId = null, string? Source = null,
+    string? DataScope = null);
 
 public sealed record HistoricalRecommendationEvidence(DateOnly From, DateOnly To, string TimeZone, Guid? FilterZoneId,
     Guid ZoneId, string ZoneName, string EventType, string EventTypeName, int? LocalHour, int EventCount, int DaysWithEvents,
-    string Source = HistoricalRecommendationReader.Events)
+    string Source = HistoricalRecommendationReader.Events, string DataScope = "LEGACY", string? RecordFingerprint = null)
 {
     public int PeriodDays => To.DayNumber - From.DayNumber + 1;
-    public string EvidenceVersion => "historical-pattern-v1";
+    public string EvidenceVersion => DataScope == "LEGACY" ? "historical-pattern-v1" : "historical-pattern-v2";
 }
 
-public sealed record HistoricalRecommendationResult(RecommendationView[] Recommendations, string? Reason);
+public sealed record HistoricalSourceRecord(Guid RecordId, string Source, string TypeName, string ZoneName,
+    DateTime RecordedAt, string Status, string SourceKind);
+public sealed record HistoricalAnalysisGroup(HistoricalRecommendationEvidence Evidence, HistoricalSourceRecord[] Records, bool Recurring);
+public sealed record HistoricalSourceTotals(int Total, int Eligible);
+public sealed record HistoricalAnalysisSummary(DateOnly From, DateOnly To, string TimeZone, DateTime GeneratedAt,
+    bool IncludesToday, string Source, string DataScope, HistoricalSourceTotals Events, HistoricalSourceTotals Incidents,
+    int ExcludedRecorded, int ExcludedUnknown, int RecurringPatterns, HistoricalAnalysisGroup[] Groups);
+public sealed record HistoricalAnalysis(HistoricalAnalysisSummary Summary, HistoricalAnalysisGroup[] Groups);
+public sealed record HistoricalRecommendationResult(RecommendationView[] Recommendations, string? Reason, HistoricalAnalysisSummary? Summary = null);
 
 public interface IHistoricalRecommendationQueries
 {
     IAsyncEnumerable<HistoricalRecordSample> ClearedEvents(Guid supermarketId, AnalyticsWindow window);
     IAsyncEnumerable<HistoricalRecordSample> RecordedIncidents(Guid supermarketId, AnalyticsWindow window);
+    IAsyncEnumerable<HistoricalRecordSample> AllEvents(Guid supermarketId, AnalyticsWindow window) => ClearedEvents(supermarketId, window);
+    IAsyncEnumerable<HistoricalRecordSample> AllIncidents(Guid supermarketId, AnalyticsWindow window) => RecordedIncidents(supermarketId, window);
 }
 
 public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQueries queries, StoreCalendar calendar)
@@ -25,6 +41,7 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
     public const int MinimumDistinctDays = 2;
     public const string Events = "EVENTS";
     public const string Incidents = "INCIDENTS";
+    public const string Both = "BOTH";
     public const string ReviewCoverage = "REVIEW_HISTORICAL_CHECKOUT_COVERAGE";
     public const string InspectZone = "INSPECT_HISTORICAL_CONGESTION";
     public const string ReviewIncidentPrevention = "REVIEW_HISTORICAL_INCIDENT_PREVENTION";
@@ -40,35 +57,73 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
         _ => ReviewCoverage
     };
 
-    public async Task<HistoricalRecommendationEvidence[]> Read(Guid supermarketId, AnalyticsWindow window, string source, CancellationToken ct)
-    {
-        var byHour = source == Events;
-        var records = byHour ? queries.ClearedEvents(supermarketId, window) : queries.RecordedIncidents(supermarketId, window);
-        var groups = new Dictionary<(Guid ZoneId, string TypeCode, int? Hour), Counts>();
-        await foreach (var item in records.WithCancellation(ct))
-        {
-            var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(item.RecordedAt, DateTimeKind.Utc), calendar.TimeZone);
-            var key = (item.ZoneId, item.TypeCode, byHour ? local.Hour : (int?)null);
-            if (!groups.TryGetValue(key, out var counts))
-                groups.Add(key, counts = new Counts(item.ZoneName, item.TypeName));
-            counts.Days.Add(DateOnly.FromDateTime(local));
-            counts.Records++;
-        }
+    public async Task<HistoricalRecommendationEvidence[]> Read(Guid supermarketId, AnalyticsWindow window, string source, CancellationToken ct,
+        string dataScope = "LIVE") => (await Analyze(supermarketId, window, source, dataScope, ct)).Groups
+            .Where(group => group.Recurring).Select(group => group.Evidence).ToArray();
 
-        return groups.Where(pair => pair.Value.Days.Count >= MinimumDistinctDays)
-            .Select(pair => new HistoricalRecommendationEvidence(window.From, window.To, window.TimeZone, window.ZoneId,
-                pair.Key.ZoneId, pair.Value.ZoneName, pair.Key.TypeCode, pair.Value.TypeName, pair.Key.Hour,
-                pair.Value.Records, pair.Value.Days.Count, source))
-            .OrderByDescending(pattern => pattern.DaysWithEvents).ThenByDescending(pattern => pattern.EventCount)
-            .ThenBy(pattern => pattern.ZoneId).ThenBy(pattern => pattern.LocalHour)
-            .ThenBy(pattern => pattern.EventType, StringComparer.Ordinal).ToArray();
+    public async Task<HistoricalAnalysis> Analyze(Guid supermarketId, AnalyticsWindow window, string source, string dataScope, CancellationToken ct)
+    {
+        var groups = new Dictionary<(string Source, Guid ZoneId, string TypeCode, int? Hour), List<HistoricalRecordSample>>();
+        var eventTotal = 0; var eventEligible = 0; var incidentTotal = 0; var incidentEligible = 0;
+        var excludedRecorded = 0; var excludedUnknown = 0;
+        foreach (var kind in source == Both ? new[] { Events, Incidents } : new[] { source })
+        {
+            var records = kind == Events ? queries.AllEvents(supermarketId, window) : queries.AllIncidents(supermarketId, window);
+            await foreach (var item in records.WithCancellation(ct))
+            {
+                var origin = Origin(item);
+                var included = dataScope == "LEGACY" || (dataScope == "RECORDED" ? origin == "RECORDED" : origin is "LIVE" or "STAFF_REPORT" or "MANUAL");
+                if (!included)
+                {
+                    if (origin == "RECORDED") excludedRecorded++;
+                    if (origin == "UNKNOWN") excludedUnknown++;
+                    continue;
+                }
+                if (kind == Events) eventTotal++; else incidentTotal++;
+                if (!item.Eligible) continue;
+                if (kind == Events) eventEligible++; else incidentEligible++;
+                var local = Local(item.RecordedAt);
+                var key = (kind, item.ZoneId, item.TypeCode, kind == Events ? local.Hour : (int?)null);
+                if (!groups.TryGetValue(key, out var rows)) groups.Add(key, rows = []);
+                rows.Add(item with { SourceKind = origin, SourceMetadata = null });
+            }
+        }
+        var result = groups.Select(pair =>
+        {
+            var rows = pair.Value;
+            var days = rows.Select(row => DateOnly.FromDateTime(Local(row.RecordedAt))).Distinct().Count();
+            var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", rows
+                .Select(row => $"{row.RecordId}:{row.RecordedAt:O}:{row.Status}:{row.SourceKind}").Order(StringComparer.Ordinal)))));
+            var evidence = new HistoricalRecommendationEvidence(window.From, window.To, window.TimeZone, window.ZoneId,
+                pair.Key.ZoneId, rows[0].ZoneName, pair.Key.TypeCode, rows[0].TypeName, pair.Key.Hour, rows.Count, days,
+                pair.Key.Source, dataScope, dataScope == "LEGACY" ? null : fingerprint);
+            return new HistoricalAnalysisGroup(evidence, rows.OrderByDescending(row => row.RecordedAt).ThenBy(row => row.RecordId).Take(100)
+                .Select(row => new HistoricalSourceRecord(row.RecordId, pair.Key.Source, row.TypeName, row.ZoneName,
+                    DateTime.SpecifyKind(row.RecordedAt, DateTimeKind.Utc), row.Status, row.SourceKind)).ToArray(), days >= MinimumDistinctDays);
+        }).OrderByDescending(group => group.Evidence.DaysWithEvents).ThenByDescending(group => group.Evidence.EventCount)
+            .ThenBy(group => group.Evidence.Source).ThenBy(group => group.Evidence.ZoneId).ThenBy(group => group.Evidence.LocalHour)
+            .ThenBy(group => group.Evidence.EventType, StringComparer.Ordinal).ToArray();
+        var summary = new HistoricalAnalysisSummary(window.From, window.To, window.TimeZone, window.GeneratedAt,
+            window.To == DateOnly.FromDateTime(Local(window.GeneratedAt)), source, dataScope,
+            new(eventTotal, eventEligible), new(incidentTotal, incidentEligible), excludedRecorded, excludedUnknown,
+            result.Count(group => group.Recurring), result.Take(20).ToArray());
+        return new(summary, result);
     }
 
-    private sealed class Counts(string zoneName, string typeName)
+    private DateTime Local(DateTime value) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(value, DateTimeKind.Utc), calendar.TimeZone);
+
+    public static string Origin(HistoricalRecordSample item)
     {
-        public string ZoneName { get; } = zoneName;
-        public string TypeName { get; } = typeName;
-        public int Records { get; set; }
-        public HashSet<DateOnly> Days { get; } = [];
+        if (item.SourceMetadata is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(item.SourceMetadata);
+                return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("videoSourceType", out var value) && value.ValueKind == JsonValueKind.String
+                    && value.GetString() is "LIVE" or "RECORDED" ? value.GetString()! : "UNKNOWN";
+            }
+            catch (JsonException) { return "UNKNOWN"; }
+        }
+        return item.SourceKind;
     }
 }

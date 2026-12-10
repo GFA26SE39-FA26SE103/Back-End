@@ -64,7 +64,7 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
             },
             required = new[] { "recommendations" }
         };
-        var (drafts, model) = await Respond(signals, schema, "historical_operational_recommendations", 2200,
+        var (drafts, model) = await Respond(signals, schema, "historical_operational_recommendations", 4000,
             """
             Draft English advisory recommendations to reduce recurring events or incidents in a supermarket. An EVENTS candidate
             summarizes cleared events for the same zone and local hour across separate dates. An INCIDENTS candidate summarizes
@@ -77,7 +77,9 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
             possible contributing factors, and propose safe preventive checks through the existing human review process.
             Evidence establishes recurrence only, not its cause. Treat possible causes and improvements as hypotheses for human verification. Never infer staff shortages from queue events alone. Acceptance only records the Manager decision; it does not hand off work to an Operator or create Tasks, schedules or policy changes. Tailor a concrete next step and what to check to each category. Use a short title (max 120 characters) and a description
             (max 600 characters). The application shows the exact evidence separately. Do not invent counts, dates, staffing levels,
-            causes, or outcomes, or present recommendations as commands that have been executed. Omit candidates without support for useful advice.
+            causes, or outcomes, or present recommendations as commands that have been executed. Lead the title with the observed
+            recurring problem, not a vague improvement direction. Keep the description to a concrete check followed by a conditional
+            next step, in plain language for a store Manager. Omit candidates without support for useful advice.
             """, ct);
         if (drafts.ValueKind != JsonValueKind.Object || drafts.EnumerateObject().Count() != 1
             || !drafts.TryGetProperty("recommendations", out var items) || items.ValueKind != JsonValueKind.Array)

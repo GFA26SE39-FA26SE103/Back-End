@@ -216,7 +216,8 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
                 DetectionMethod = fall.Method, Confidence = Math.Round((decimal)Math.Clamp(fall.Confidence, 0, 1), 4),
                 DetectedAt = detectedAt, LastObservedAt = observedAt,
                 MetadataJson = JsonSerializer.Serialize(new { batch.ContinuityId, batch.Sequence, batch.SourceElapsedMs, fall.StartedElapsedMs,
-                    fall.Bbox, batch.ConfigurationFingerprint, zone.ConfigId, configurationVersion = zone.ConfigVersion }, Json) }, ct);
+                    fall.Bbox, batch.ConfigurationFingerprint, zone.ConfigId, configurationVersion = zone.ConfigVersion,
+                    videoSourceType = camera.Connection.SourceType }, Json) }, ct);
             await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), Action = "CREATE_AI_INCIDENT", EntityType = "Incident",
                 EntityId = incident.IncidentId, Reason = DetectorCode, CreatedAt = now, ResultStatus = policyError is null ? "SUCCESS" : policyError,
                 NewValuesJson = JsonSerializer.Serialize(new { incidentTypeCode = IncidentTypeCode, camera.CameraId, zone.ZoneId, fall.EpisodeId }, Json) }, ct);
