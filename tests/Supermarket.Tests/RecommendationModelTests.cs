@@ -54,6 +54,9 @@ public sealed class RecommendationModelTests
             Assert.Contains("for the Manager", instructions);
             Assert.Contains("Never infer staff shortages from queue events alone", instructions);
             Assert.Contains("does not hand off work", instructions);
+            Assert.Contains("at least two independent cleared Event episodes", instructions);
+            Assert.Contains("DaysWithRecords may be 1", instructions);
+            Assert.Contains("null means no single shared hour", instructions);
             using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
             var signal = input.RootElement[0];
             Assert.Equal(19, signal.GetProperty("localHour").GetInt32());

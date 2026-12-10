@@ -27,7 +27,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v3";
+    private const string AdviceVersion = "manager-prevention-v4";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>
@@ -51,9 +51,6 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         var summary = analysis.Summary;
         if (analysisMode && summary.Events.Total + summary.Incidents.Total == 0)
             return new([], "NO_DATA", summary);
-        if (window.DayStartsUtc.Length < HistoricalRecommendationReader.MinimumDistinctDays)
-            return new([], "PERIOD_TOO_SHORT", summary);
-
         var patterns = analysis.Groups.Where(group => group.Recurring).Take(8).Select(group => group.Evidence).ToArray();
         if (patterns.Length == 0)
             return new([], "NO_RECURRING_PATTERN", summary);
@@ -210,7 +207,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                     var pattern = history.Evidence;
                     var window = await AnalyticsWindowResolver.Resolve(new(pattern.From, pattern.To, pattern.FilterZoneId),
                         store, clock, calendar, ct);
-                    if (!(await historical.Read(supermarketId, window with { ZoneId = pattern.ZoneId }, pattern.Source, ct, pattern.DataScope))
+                    if (!(await historical.Read(supermarketId, window with { ZoneId = pattern.ZoneId }, pattern.Source, ct, pattern.DataScope, pattern.EvidenceVersion))
                         .Any(current => (current with { FilterZoneId = pattern.FilterZoneId }) == pattern))
                         throw EvidenceUnavailable();
                 }
@@ -333,7 +330,10 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
             pattern = pattern with { Source = pattern.Source ?? HistoricalRecommendationReader.Events, DataScope = pattern.DataScope ?? "LEGACY" };
             if (pattern.Source is not (HistoricalRecommendationReader.Events or HistoricalRecommendationReader.Incidents)
                 || pattern.DataScope is not ("LIVE" or "RECORDED" or "LEGACY")
-                || (pattern.Source == HistoricalRecommendationReader.Incidents ? pattern.LocalHour is not null : pattern.LocalHour is not (>= 0 and < 24))
+                || pattern.RuleVersion is not (null or HistoricalRecommendationReader.IndependentEpisodesVersion)
+                || pattern.LocalHour is < 0 or > 23
+                || (pattern.Source == HistoricalRecommendationReader.Incidents && pattern.LocalHour is not null)
+                || (pattern.RuleVersion is null && pattern.Source == HistoricalRecommendationReader.Events && pattern.LocalHour is null)
                 || HistoricalRecommendationReader.ActionFor(pattern) != row.RecommendationType)
                 return null;
             var model = root.TryGetProperty("historicalModel", out var value) && value.ValueKind == JsonValueKind.String
