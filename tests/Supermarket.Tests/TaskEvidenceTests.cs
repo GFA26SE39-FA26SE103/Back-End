@@ -343,15 +343,17 @@ public sealed class TaskEvidenceTests
         Assert.Equal([op], w.Recipients(Assert.Single(w.Notifications(task, IncidentClosure.Closed))));
     }
 
-    [Fact]
-    public async Task AnIncidentStaysOpenWhileAnotherMandatoryTaskIsNotVerifiedOrTheVerifiedTaskIsOptional()
+    [Theory]
+    [InlineData(WorkTaskStatus.Offered)]
+    [InlineData(WorkTaskStatus.Cancelled)]
+    public async Task AnIncidentStaysOpenWhileAnotherMandatoryTaskIsNotVerifiedOrTheVerifiedTaskIsOptional(string otherStatus)
     {
         var w = new World(); var a = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
         var task = await w.InProgress(a, incidentRequiresBefore: false);
         task.IsMandatory = true;
         var incident = w.Store.Values.OfType<Incident>().Single(i => i.IncidentId == task.IncidentId);
         var other = new WorkTask { TaskId = Guid.NewGuid(), IncidentId = incident.IncidentId, ZoneId = task.ZoneId, Title = "Fix the leaking pipe", Priority = "WARNING",
-            Status = WorkTaskStatus.Offered, OriginType = TaskOrigin.Incident, IsMandatory = true, CreatedAt = Now.AddMinutes(-11) };
+            Status = otherStatus, OriginType = TaskOrigin.Incident, IsMandatory = true, CreatedAt = Now.AddMinutes(-11) };
         w.Store.Values.Add(other);
         await w.Upload(a, task, TaskEvidenceType.AfterPhoto);
         await w.Evidence(a).Submit(task.TaskId, new("Mopped"), default);

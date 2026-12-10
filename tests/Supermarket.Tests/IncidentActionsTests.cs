@@ -100,7 +100,6 @@ public sealed class IncidentActionsTests
     [Theory]
     [InlineData("CLOSED")]
     [InlineData("DISMISSED")]
-    [InlineData("CANCELLED")]
     public async Task EndedIncidentCannotBeDismissedAgain(string status)
     {
         var world = new World("OPERATOR");
@@ -114,6 +113,27 @@ public sealed class IncidentActionsTests
         Assert.Equal(status, world.Incident.Status);
         Assert.Equal(Now.AddMinutes(-5), world.Incident.ClosedAt);
         Assert.Empty(world.Store.Values.OfType<AuditLog>());
+    }
+
+    [Theory]
+    [InlineData("DETECTED", true)]
+    [InlineData("DISPATCHED", true)]
+    [InlineData("IN_HANDLING", true)]
+    [InlineData("PENDING_VERIFICATION", true)]
+    [InlineData("CLOSED", false)]
+    [InlineData("DISMISSED", false)]
+    public async Task IncidentFiltersAndDetailAgreeOnSupportedLifecycle(string status, bool isOpen)
+    {
+        var world = new World("OPERATOR");
+        world.Incident.Status = status;
+        world.Incident.ClosedAt = isOpen ? null : Now;
+
+        var row = Assert.Single(await world.Actions.List(isOpen ? "open" : "ended", default));
+
+        Assert.Equal(status, row.Status);
+        Assert.Equal(isOpen, row.IsOpen);
+        Assert.Equal(isOpen, (await world.Actions.Get(row.IncidentId, default)).IsOpen);
+        Assert.Empty(await world.Actions.List(isOpen ? "ended" : "open", default));
     }
 
     [Theory]
