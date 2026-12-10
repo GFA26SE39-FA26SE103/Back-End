@@ -282,7 +282,10 @@ builder.Services.AddOptions<RecommendationAiOptions>().Bind(builder.Configuratio
     .Validate(o => o.TimeoutSeconds is > 0 and <= 120, "OperationalRecommendationAi timeout must be 1 to 120 seconds.")
     .ValidateOnStart();
 builder.Services.AddHttpClient<IRecommendationModel, OpenAiRecommendationModel>(client =>
-    client.BaseAddress = new Uri("https://api.openai.com/v1/"));
+{
+    client.BaseAddress = new Uri("https://api.openai.com/v1/");
+    client.Timeout = Timeout.InfiniteTimeSpan; // The configured linked token owns the full send/read deadline.
+});
 builder.Services.AddScoped<IOperationalEventQueries, EfOperationalEventQueries>();
 builder.Services.AddScoped<OperationalEventHistory>();
 builder.Services.AddScoped<OperationalEventEvidence>();
