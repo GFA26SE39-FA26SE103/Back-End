@@ -172,7 +172,7 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
 {
     public const string IncidentTypeCode = "FALLEN_PERSON", ResponseTaskTypeCode = "TT-16", SourceType = "AI_DETECTION",
         DetectorCode = "FALLEN_PERSON_POSE_V1", DetectedNotice = "FALLEN_PERSON_DETECTED";
-    private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED", "CANCELLED"];
+    private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public async Task<FallIncidentResult> Observe(MonitoringCameraSnapshot camera, AiMeasurementBatch batch, AiFallObservation fall, CancellationToken ct)

@@ -13,7 +13,7 @@ public sealed class IncidentClosure(ISetupStore store, IClock clock, TaskNotifie
     public const string Closed = "INCIDENT_CLOSED";
     public const string ClosedStatus = "CLOSED";
     public const string AllMandatoryVerified = "ALL_MANDATORY_TASKS_VERIFIED";
-    private static readonly string[] EndedStatuses = [ClosedStatus, "DISMISSED", "CANCELLED"];
+    private static readonly string[] EndedStatuses = [ClosedStatus, "DISMISSED"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>

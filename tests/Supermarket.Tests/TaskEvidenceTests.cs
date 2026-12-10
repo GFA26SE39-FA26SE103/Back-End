@@ -343,6 +343,37 @@ public sealed class TaskEvidenceTests
         Assert.Equal([op], w.Recipients(Assert.Single(w.Notifications(task, IncidentClosure.Closed))));
     }
 
+    [Theory]
+    [InlineData("CLOSED", true)]
+    [InlineData("CLOSED", false)]
+    [InlineData("DISMISSED", true)]
+    [InlineData("DISMISSED", false)]
+    public async Task VerifiedMitigationTaskDoesNotOverwriteAnEndedIncident(string status, bool hasClosedAt)
+    {
+        var store = new MonitoringSetupTests.MemoryStore();
+        var clock = new StaffTaskTests.Clock { UtcNow = Now };
+        var actor = Guid.NewGuid();
+        var type = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-12" };
+        var incident = new Incident { IncidentId = Guid.NewGuid(), ZoneId = Guid.NewGuid(), Status = status,
+            StatusReason = "Existing decision", ClosedAt = hasClosedAt ? Now.AddMinutes(-5) : null };
+        var task = new WorkTask { TaskId = Guid.NewGuid(), IncidentId = incident.IncidentId, ZoneId = incident.ZoneId,
+            TaskTypeId = type.TaskTypeId, OriginType = TaskOrigin.Incident, IsMandatory = true,
+            Status = WorkTaskStatus.Verified, VerificationMode = TaskVerificationMode.Manual,
+            VerifiedByUserId = actor, VerifiedAt = Now };
+        store.Values.AddRange([type, incident, task]);
+
+        await new IncidentMitigation(store).AfterManualTaskVerified(task, actor, default);
+        Assert.False(await new IncidentClosure(store, clock, new TaskNotifier(store, clock)).AfterTaskVerified(task, actor, default));
+
+        Assert.Equal(status, incident.Status);
+        Assert.Equal("Existing decision", incident.StatusReason);
+        Assert.Equal(hasClosedAt ? Now.AddMinutes(-5) : (DateTime?)null, incident.ClosedAt);
+        Assert.Null(incident.MitigatedAt);
+        Assert.Empty(store.Values.OfType<AuditLog>());
+        Assert.Empty(store.Values.OfType<Notification>());
+        Assert.Empty(store.Values.OfType<NotificationRecipient>());
+    }
+
     [Fact]
     public async Task AnIncidentStaysOpenWhileAnotherMandatoryTaskIsNotVerifiedOrTheVerifiedTaskIsOptional()
     {

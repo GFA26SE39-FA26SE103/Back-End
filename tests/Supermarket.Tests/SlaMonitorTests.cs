@@ -70,12 +70,14 @@ public sealed class SlaMonitorTests
         Assert.Contains(w.Notifications(SlaMonitor.ResolutionBreach), n => n.TaskId == task.TaskId);
     }
 
-    [Fact]
-    public async Task AnOpenIncidentGetsResolutionMilestonesAndAClosedOneDoesNot()
+    [Theory]
+    [InlineData("CLOSED")]
+    [InlineData("DISMISSED")]
+    public async Task AnOpenIncidentGetsResolutionMilestonesAndAClosedOneDoesNot(string endedStatus)
     {
         var w = new World(); var op = w.User("OPERATOR");
         var open = w.Incident(resolution: 3600, status: "DETECTED");
-        w.Incident(resolution: 3600, status: "DISMISSED");
+        w.Incident(resolution: 3600, status: endedStatus);
         w.Clock.UtcNow = Created.AddHours(2);
 
         Assert.Equal(2, await w.Monitor.Tick(default));

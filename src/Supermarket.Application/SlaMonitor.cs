@@ -17,7 +17,7 @@ public sealed class SlaMonitor(ISetupStore store, IClock clock, TaskNotifier not
     public const int DefaultWarningPercent = 80;
     private static readonly string[] TaskTypes = [ResponseWarning, ResponseBreach, ResolutionWarning, ResolutionBreach];
     private static readonly string[] IncidentTypes = [IncidentWarning, IncidentBreach];
-    private static readonly string[] EndedIncident = ["CLOSED", "DISMISSED", "CANCELLED"];
+    private static readonly string[] EndedIncident = ["CLOSED", "DISMISSED"];
 
     /// <summary>Writes the milestones that are due now; returns how many were written.</summary>
     public async Task<int> Tick(CancellationToken ct)
