@@ -183,7 +183,7 @@ public sealed class CheckoutCoordinatorTests
         Assert.Equal("UNKNOWN", counter.Presence);
         Assert.Null(counter.QueueCount);
         Assert.Null(Assert.Single(world.CheckoutView.Rules).MetricValue);
-        Assert.Equal(0, world.History.Calls);
+        Assert.DoesNotContain(world.CheckoutRule.RuleId, world.History.Rules);
         Assert.Equal(0, world.Snapshots.AggregateChecks);
         Assert.True(world.Usability.Calls > 0);
         AssertSharedSession(world);
@@ -494,9 +494,10 @@ public sealed class CheckoutCoordinatorTests
     private sealed class History : ICheckoutEventHistory
     {
         internal int Calls { get; private set; }
+        internal List<Guid> Rules { get; } = [];
         public Task<DateTime?> LatestClearedAt(Guid ruleId, Guid zoneId, CancellationToken ct)
         {
-            Calls++;
+            Calls++; Rules.Add(ruleId);
             return Task.FromResult<DateTime?>(null);
         }
     }

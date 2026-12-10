@@ -9,9 +9,9 @@ public sealed class MonitoringIncidentWriterTests
     public async Task OpensUpdatesEscalatesClearsAndReopensOneEpisodePerKey()
     {
         var store=new MonitoringSetupTests.MemoryStore(); var reader=new Current(); var queries=new Queries(); var clock=new Clock();
-        var writer=new MonitoringIncidentWriter(store,reader,clock);
+        var writer=new MonitoringIncidentWriter(store,reader,clock,new EventHistory(store));
         var eventTypeId=Guid.NewGuid();
-        var rule=new MonitoringRuleSnapshot(Guid.NewGuid(),Guid.NewGuid(),"OVERCROWDING_CONGESTION","Crowding","PEOPLE_COUNT","PEOPLE",1,2,1,10,eventTypeId,"CONGESTION",1);
+        var rule=new MonitoringRuleSnapshot(Guid.NewGuid(),Guid.NewGuid(),"OVERCROWDING_CONGESTION","Crowding","PEOPLE_COUNT","PEOPLE",1,2,1,0,eventTypeId,"CONGESTION",1);
         var zone=new MonitoringZoneSnapshot(Guid.NewGuid(),"ROI",Guid.NewGuid(),clock.UtcNow,[],.5m,[rule]);
         var snapshot=new MonitoringCameraSnapshot(Guid.NewGuid(),new(),"f",[zone]);
         var session=Guid.NewGuid(); var continuity=Guid.NewGuid();
@@ -57,7 +57,7 @@ public sealed class MonitoringIncidentWriterTests
     public async Task OperationalEventOutcomeNeverCreatesIncident()
     {
         var store=new MonitoringSetupTests.MemoryStore(); var clock=new Clock(); var queries=new Queries { Ended=clock.UtcNow.AddSeconds(-5) };
-        var writer=new MonitoringIncidentWriter(store,new Current(),clock); var eventTypeId=Guid.NewGuid();
+        var writer=new MonitoringIncidentWriter(store,new Current(),clock,new EventHistory(store)); var eventTypeId=Guid.NewGuid();
         var zone=new MonitoringZoneSnapshot(Guid.NewGuid(),"ROI",Guid.NewGuid(),clock.UtcNow,[],.5m,[]);
         var rule=new MonitoringRuleSnapshot(Guid.NewGuid(),Guid.NewGuid(),"LONG_QUEUE","Queue","QUEUE_LENGTH","PEOPLE",1,2,1,10,eventTypeId,"LONG_QUEUE",1);
         var snapshot=new MonitoringCameraSnapshot(Guid.NewGuid(),new(),"f",[zone]);
@@ -72,7 +72,7 @@ public sealed class MonitoringIncidentWriterTests
     public async Task LegacyIncidentOutcomeIsRejectedWithoutPersisting()
     {
         var store = new MonitoringSetupTests.MemoryStore(); var clock = new Clock();
-        var writer = new MonitoringIncidentWriter(store, new Current(), clock);
+        var writer = new MonitoringIncidentWriter(store, new Current(), clock,new EventHistory(store));
         var rule = new MonitoringRuleSnapshot(Guid.NewGuid(), Guid.NewGuid(), "SAFETY_HAZARD", "Safety hazard", "HAZARD", "BOOLEAN", 0, 1, 0, 10,
             Guid.Empty, "", 60, "INCIDENT");
         var zone = new MonitoringZoneSnapshot(Guid.NewGuid(), "ROI", Guid.NewGuid(), clock.UtcNow, [], .5m, [rule]);
@@ -89,7 +89,7 @@ public sealed class MonitoringIncidentWriterTests
     [Fact]
     public async Task SameCameraAndTypeInTwoZonesCreateIndependentEpisodes()
     {
-        var store=new MonitoringSetupTests.MemoryStore(); var clock=new Clock(); var writer=new MonitoringIncidentWriter(store,new Current(),clock);
+        var store=new MonitoringSetupTests.MemoryStore(); var clock=new Clock(); var writer=new MonitoringIncidentWriter(store,new Current(),clock,new EventHistory(store));
         var cameraId=Guid.NewGuid(); var eventTypeId=Guid.NewGuid(); var incidentTypeId=Guid.NewGuid();
         var rule=new MonitoringRuleSnapshot(Guid.NewGuid(),incidentTypeId,"OVERCROWDING_CONGESTION","Crowding","PEOPLE_COUNT","PEOPLE",1,2,0,10,eventTypeId,"CONGESTION",1);
         var zones=new[] { Zone("A"),Zone("B") }; var snapshot=new MonitoringCameraSnapshot(cameraId,new(),"f",zones);
@@ -102,6 +102,115 @@ public sealed class MonitoringIncidentWriterTests
         var episodes=store.Values.OfType<OperationalEvent>().ToArray(); Assert.Equal(2,episodes.Length); Assert.Equal(2,episodes.Select(e=>e.ZoneId).Distinct().Count());
         Assert.All(episodes,e=>Assert.Equal(cameraId,e.CameraId)); Assert.All(episodes,e=>Assert.Equal(eventTypeId,e.EventTypeId));
         MonitoringZoneSnapshot Zone(string name)=>new(Guid.NewGuid(),name,Guid.NewGuid(),clock.UtcNow,[],.5m,[rule]);
+    }
+
+    [Theory]
+    [InlineData(9_999, true)]
+    [InlineData(10_000, false)]
+    public async Task CooldownSurvivesWriterRestartAndExpiresAtExactBoundary(int elapsedMs, bool suppressed)
+    {
+        var w = new CooldownWorld();
+        w.Store.Values.Add(w.Ended(w.Rule.RuleId, w.Zone.ZoneId));
+        w.Clock.UtcNow = w.EndedAt.AddMilliseconds(elapsedMs);
+        var result = await w.Writer().Apply(w.Command(1, "CRITICAL"), default);
+        Assert.Equal(suppressed ? "COOLDOWN" : "THRESHOLD_SUSTAINED", result.Reason);
+        Assert.Equal(suppressed ? .001m : 0m, result.CooldownRemainingSec);
+        Assert.Equal(suppressed ? 1 : 2, w.Store.Values.OfType<OperationalEvent>().Count());
+        Assert.Equal(suppressed ? 0 : 1, w.Responder.RaisedCount);
+        if (suppressed)
+        {
+            Assert.Null(result.OperationalEventId);
+            Assert.Null(result.EvidencePriority);
+            w.Clock.UtcNow = w.EndedAt.AddSeconds(10);
+            // A new writer still consults persisted episode history, not a process-local timer.
+            var reopened = await w.Writer().Apply(w.Command(2, "CRITICAL"), default);
+            Assert.NotNull(reopened.OperationalEventId);
+            Assert.Equal(2, w.Store.Values.OfType<OperationalEvent>().Count());
+            Assert.Equal(1, w.Responder.RaisedCount);
+        }
+    }
+
+    [Fact]
+    public async Task CooldownUsesLatestClearOnlyForTheSameRuleAndZone()
+    {
+        var w = new CooldownWorld();
+        w.Store.Values.Add(w.Ended(w.Rule.RuleId, w.Zone.ZoneId, w.EndedAt.AddSeconds(-20)));
+        w.Store.Values.Add(w.Ended(w.Rule.RuleId, Guid.NewGuid()));
+        w.Store.Values.Add(w.Ended(Guid.NewGuid(), w.Zone.ZoneId));
+        var result = await w.Writer().Apply(w.Command(1, "WARNING"), default);
+        Assert.NotNull(result.OperationalEventId);
+        Assert.Equal(1, w.Responder.RaisedCount);
+    }
+
+    [Fact]
+    public async Task CooldownDoesNotBlockOpenEpisodeEscalationOrDisabledCooldown()
+    {
+        var w = new CooldownWorld();
+        var cleared = w.Ended(w.Rule.RuleId, w.Zone.ZoneId);
+        w.Store.Values.Add(cleared);
+        var initial = w.Command(1, "WARNING");
+        await w.Writer().Apply(initial with { Rule = w.Rule with { CooldownSec = 0 } }, default);
+        var active = Assert.Single(w.Store.Values.OfType<OperationalEvent>(), e => e.ClearedAt is null);
+        var escalated = await w.Writer().Apply(w.Command(2, "CRITICAL"), default);
+        Assert.Equal(active.EventId, escalated.OperationalEventId);
+        Assert.Equal("CRITICAL", active.Priority);
+        Assert.Equal(2, w.Store.Values.OfType<OperationalEvent>().Count());
+        Assert.Equal(2, w.Responder.RaisedCount);
+    }
+
+    [Fact]
+    public async Task ExpiredCooldownStillRequiresAQualifiedObservation()
+    {
+        var w = new CooldownWorld();
+        w.Store.Values.Add(w.Ended(w.Rule.RuleId, w.Zone.ZoneId));
+        w.Clock.UtcNow = w.EndedAt.AddSeconds(10);
+        var command = w.Command(1, "WARNING");
+        await w.Writer().Apply(command with { Evaluation = command.Evaluation with { EligibleSeverity = null } }, default);
+        Assert.Single(w.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal(0, w.Responder.RaisedCount);
+    }
+
+    private sealed class MutableClock : IClock { public DateTime UtcNow { get; set; } }
+    private sealed class RecordingResponder : IOperationalEventResponder
+    {
+        public int RaisedCount;
+        public Task Raised(OperationalEvent ev, string? previousPriority, CancellationToken ct) { RaisedCount++; return Task.CompletedTask; }
+        public Task Cleared(OperationalEvent ev, CancellationToken ct) => Task.CompletedTask;
+    }
+    private sealed class CooldownWorld
+    {
+        public readonly MonitoringSetupTests.MemoryStore Store = new();
+        public readonly DateTime EndedAt = new(2026, 12, 10, 0, 0, 0, DateTimeKind.Utc);
+        public readonly MutableClock Clock = new();
+        public readonly RecordingResponder Responder = new();
+        public readonly MonitoringRuleSnapshot Rule = new(Guid.NewGuid(), null, "CONGESTION", "Congestion", "PEOPLE_COUNT", "PEOPLE", 1, 2, 1, 10, Guid.NewGuid(), "CONGESTION", 1);
+        public readonly MonitoringZoneSnapshot Zone;
+        private readonly Guid session = Guid.NewGuid();
+        public CooldownWorld()
+        {
+            Clock.UtcNow = EndedAt;
+            Zone = new(Guid.NewGuid(), "Beverage", Guid.NewGuid(), EndedAt, [], .5m, [Rule]);
+        }
+        public MonitoringIncidentWriter Writer() => new(Store, new Current(), Clock, new EventHistory(Store), Responder);
+        public OperationalEvent Ended(Guid rule, Guid zone, DateTime? at = null) => new()
+        {
+            EventId = Guid.NewGuid(), RuleId = rule, ZoneId = zone, EventTypeId = Rule.EventTypeId!.Value,
+            Status = "CLEARED", Priority = "WARNING", ClearedAt = at ?? EndedAt
+        };
+        public IncidentObservationCommand Command(long sequence, string severity)
+        {
+            var m = new AiZoneMeasurement(Zone.ZoneId, Zone.ConfigId, Zone.ConfigVersion, 3, 0);
+            return new(new(Guid.NewGuid(), new(), "f", [Zone]), Zone, Rule,
+                new(1, session, session, sequence, Clock.UtcNow, sequence * 1000, "f", [m]), m,
+                new(new(), severity, 1000, 1000, "THRESHOLD_SUSTAINED"), true);
+        }
+    }
+
+    internal sealed class EventHistory(ISetupStore store) : ICheckoutEventHistory
+    {
+        public async Task<DateTime?> LatestClearedAt(Guid ruleId, Guid zoneId, CancellationToken ct)
+            => (await store.List<OperationalEvent>(e => e.RuleId == ruleId && e.ZoneId == zoneId && e.ClearedAt != null, ct))
+                .Select(e => e.ClearedAt).Max();
     }
 
     private sealed class Clock:IClock { public DateTime UtcNow=>new(2026,10,3,0,0,0,DateTimeKind.Utc); }

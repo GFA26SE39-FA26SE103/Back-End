@@ -677,7 +677,7 @@ public sealed class StaffTaskTests
         w.Store.Values.Add(new MonitoringRule { RuleId = rule.RuleId, ConfigId = configId, EventTypeId = eventTypeId, OutcomeType = "OPERATIONAL_EVENT", Enabled = true });
         w.Store.Values.Add(new OperationalEventType { EventTypeId = eventTypeId, Code = "LONG_QUEUE", Name = "Long queue", MeasurementType = "QUEUE_LENGTH" });
         w.Policy(rule.RuleId);
-        var writer = new MonitoringIncidentWriter(w.Store, new Snapshots(), w.Clock, w.Dispatch);
+        var writer = new MonitoringIncidentWriter(w.Store, new Snapshots(), w.Clock, new MonitoringIncidentWriterTests.EventHistory(w.Store), w.Dispatch);
         var zone = new MonitoringZoneSnapshot(w.Zone.ZoneId, w.Zone.Name, configId, Now, [], .5m, [rule]);
         var snapshot = new MonitoringCameraSnapshot(w.Camera.CameraId, new(), "f", [zone]);
         var session = Guid.NewGuid();
