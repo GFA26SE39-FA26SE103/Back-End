@@ -98,20 +98,22 @@ public sealed class IncidentActionsTests
     }
 
     [Theory]
-    [InlineData("CLOSED")]
-    [InlineData("DISMISSED")]
-    public async Task EndedIncidentCannotBeDismissedAgain(string status)
+    [InlineData("CLOSED", true)]
+    [InlineData("CLOSED", false)]
+    [InlineData("DISMISSED", true)]
+    [InlineData("DISMISSED", false)]
+    public async Task EndedIncidentCannotBeDismissedAgain(string status, bool hasClosedAt)
     {
         var world = new World("OPERATOR");
         world.Incident.Status = status;
-        world.Incident.ClosedAt = Now.AddMinutes(-5);
+        world.Incident.ClosedAt = hasClosedAt ? Now.AddMinutes(-5) : null;
 
         var error = await Assert.ThrowsAsync<AppError>(() => world.Actions.Dismiss(world.Incident.IncidentId, new("Try again."), default));
 
         Assert.Equal("INCIDENT_ALREADY_ENDED", error.Code);
         Assert.Equal(409, error.Status);
         Assert.Equal(status, world.Incident.Status);
-        Assert.Equal(Now.AddMinutes(-5), world.Incident.ClosedAt);
+        Assert.Equal(hasClosedAt ? Now.AddMinutes(-5) : (DateTime?)null, world.Incident.ClosedAt);
         Assert.Empty(world.Store.Values.OfType<AuditLog>());
     }
 
