@@ -49,7 +49,7 @@ public sealed class RecoveryMailWorker(RecoveryMailQueue queue, IServiceScopeFac
                 await scope.ServiceProvider.GetRequiredService<Supermarket.Application.PasswordRecovery>().Deliver(job, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            // SMTP/SQL exception messages may contain addresses, credentials or links. Log only the error type.
+            // Mail/SQL exception messages may contain addresses, credentials or links. Log only the error type.
             catch (Exception e) { logger.LogWarning("Recovery email delivery failed ({ErrorType}); the user may request another link.", e.GetType().Name); }
         }
     }

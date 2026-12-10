@@ -53,16 +53,18 @@ builder.Services.AddOptions<PasswordRecoveryOptions>().Bind(builder.Configuratio
         && uri.AbsolutePath == "/reset-password", "PasswordRecovery:ResetPageUrl must be a fixed HTTPS reset-password page (HTTP allowed only for loopback).")
     .ValidateOnStart();
 builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<PasswordRecoveryOptions>>().Value);
-builder.Services.AddOptions<GmailSmtpOptions>().Bind(builder.Configuration.GetSection("PasswordRecovery:Gmail"))
+builder.Services.AddOptions<GmailOAuthOptions>().Bind(builder.Configuration.GetSection("PasswordRecovery:Gmail"))
     .Validate(o => !builder.Configuration.GetValue<bool>("PasswordRecovery:Enabled") || o.IsValid(),
-        "Set PasswordRecovery:Gmail:Username and a valid Google App Password before enabling password recovery.")
+        "Set PasswordRecovery:Gmail:Username, ClientId, ClientSecret and RefreshToken before enabling password recovery.")
     .ValidateOnStart();
-builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<GmailSmtpOptions>>().Value);
+builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<GmailOAuthOptions>>().Value);
+builder.Services.AddSingleton<IGmailOAuthTokens>(s => new GmailOAuthTokens(s.GetRequiredService<GmailOAuthOptions>()));
 builder.Services.AddSingleton<IPasswordResetTokens, ProtectedResetTokens>();
 builder.Services.AddSingleton<RecoveryMailQueue>();
 builder.Services.AddSingleton<IPasswordRecoveryQueue>(s => s.GetRequiredService<RecoveryMailQueue>());
 builder.Services.AddScoped<IAtomicPasswordResetStore, EfAtomicPasswordResetStore>();
-builder.Services.AddScoped<IPasswordRecoveryMail, GmailRecoveryMail>();
+builder.Services.AddHttpClient<IPasswordRecoveryMail, GmailRecoveryMail>(client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Supermarket.Application.PasswordRecovery>();
 builder.Services.AddHostedService<RecoveryMailWorker>();
 builder.Services.Configure<VideoOptions>(builder.Configuration.GetSection("Video"));

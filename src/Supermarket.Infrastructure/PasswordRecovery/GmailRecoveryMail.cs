@@ -1,24 +1,28 @@
 using System.Net;
-using MailKit.Security;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using MimeKit;
 using Supermarket.Application;
-using SmtpClient = MailKit.Net.Smtp.SmtpClient;
 
 namespace Supermarket.Infrastructure.PasswordRecovery;
 
-public sealed class GmailSmtpOptions
+public sealed class GmailOAuthOptions
 {
     public string Username { get; set; } = "";
-    public string AppPassword { get; set; } = "";
+    public string ClientId { get; set; } = "";
+    public string ClientSecret { get; set; } = "";
+    public string RefreshToken { get; set; } = "";
     public string SenderName { get; set; } = "Supermarket Ops";
     public int TimeoutSeconds { get; set; } = 20;
     public bool IsValid() => MailboxAddress.TryParse(Username, out var parsed) && parsed.Address == Username
         && !Username.Contains('\r') && !Username.Contains('\n')
-        && AppPassword.Replace(" ", "").Length == 16 && SenderName.Length is > 0 and <= 100
+        && Credential(ClientId) && ClientId.EndsWith(".apps.googleusercontent.com", StringComparison.Ordinal)
+        && Credential(ClientSecret) && Credential(RefreshToken) && SenderName.Length is > 0 and <= 100
         && !SenderName.Contains('\r') && !SenderName.Contains('\n') && TimeoutSeconds is >= 5 and <= 60;
+    private static bool Credential(string value) => !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsWhiteSpace);
 }
 
-public sealed class GmailRecoveryMail(GmailSmtpOptions options) : IPasswordRecoveryMail
+public sealed class GmailRecoveryMail(GmailOAuthOptions options, IGmailOAuthTokens tokens, HttpClient client) : IPasswordRecoveryMail
 {
     public Task SendReset(string email, string link, int lifetimeMinutes, CancellationToken ct)
         => Send(email, "Reset your Supermarket Ops password",
@@ -39,10 +43,18 @@ public sealed class GmailRecoveryMail(GmailSmtpOptions options) : IPasswordRecov
         message.Body = new BodyBuilder { TextBody = text, HtmlBody = html }.ToMessageBody();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
-        using var client = new SmtpClient { Timeout = options.TimeoutSeconds * 1000, CheckCertificateRevocation = true };
-        await client.ConnectAsync("smtp.gmail.com", 587, SecureSocketOptions.StartTls, deadline.Token);
-        await client.AuthenticateAsync(options.Username, options.AppPassword.Replace(" ", ""), deadline.Token);
-        await client.SendAsync(new MailKit.Net.Smtp.SmtpSendRequest(message), deadline.Token);
-        await client.DisconnectAsync(true, deadline.Token);
+        var accessToken = await tokens.Get(deadline.Token);
+        using var mime = new MemoryStream();
+        await message.WriteToAsync(mime, deadline.Token);
+        var raw = Convert.ToBase64String(mime.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        request.Content = JsonContent.Create(new { raw });
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        // Never retry a send automatically: after a timeout it may already have reached Gmail.
+        // Do not retain Google's response body (which may contain mailbox or credential details).
+        if (!response.IsSuccessStatusCode) throw new GmailDeliveryException($"Gmail send failed (HTTP {(int)response.StatusCode}).");
     }
 }
+
+public sealed class GmailDeliveryException(string message) : Exception(message);

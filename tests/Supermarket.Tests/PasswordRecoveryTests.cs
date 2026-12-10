@@ -205,10 +205,6 @@ public sealed class PasswordRecoveryTests
         Assert.Equal(RecoveryQueueResult.Full, queue.Request("full@example.test"));
     }
 
-    [Theory, InlineData("owner@gmail.com", "abcd efgh ijkl mnop", true), InlineData("owner@gmail.com", "normal-password", false), InlineData("not-email", "abcdefghijklmnop", false)]
-    public void GmailOptionsRequireAMailboxAndAnAppPassword(string username, string password, bool valid)
-        => Assert.Equal(valid, new GmailSmtpOptions { Username = username, AppPassword = password }.IsValid());
-
     [Fact]
     public async Task PublicHttpFlowReturnsGenericAcceptanceValidatesAndResetsWithoutAuthentication()
     {

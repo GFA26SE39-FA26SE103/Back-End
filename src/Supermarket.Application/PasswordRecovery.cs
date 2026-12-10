@@ -62,7 +62,7 @@ public sealed class PasswordRecovery(ISetupStore store, IAtomicPasswordResetStor
         var email = request.Email?.Trim().ToLowerInvariant() ?? "";
         if (email.Length > 255 || !new EmailAddressAttribute().IsValid(email))
             throw new ApplicationException("INVALID_EMAIL", "Enter a valid email address.", 400);
-        // No account lookup or SMTP call in the public request: unknown and disabled accounts take the same path.
+        // No account lookup or mail call in the public request: unknown and disabled accounts take the same path.
         if (queue.Request(email) == RecoveryQueueResult.Full)
             throw new ApplicationException("PASSWORD_RECOVERY_BUSY", "Please try again in a few minutes.", 503);
     }
