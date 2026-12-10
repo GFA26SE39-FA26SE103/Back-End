@@ -111,7 +111,7 @@ public sealed class StaffReportsController(StaffReportWork reports, IStaffReport
             return await reports.Submit(new StaffReportInput(form.ReportId, form.ZoneId, form.Title, form.Description, form.LocationDescription,
                 form.IncidentTypeCode, form.DuplicateDecision) { ReportCategory = form.ReportCategory,
                 TaskTypeCodes = form.TaskTypeCodes?.ToArray(), ConfirmedScenarioCode = form.ConfirmedScenarioCode,
-                RoutineTaskDecision = form.RoutineTaskDecision }, photos, voice, ct);
+                RoutineTaskDecision = form.RoutineTaskDecision, HandleMyself = form.HandleMyself }, photos, voice, ct);
         }
         finally { foreach (var stream in streams) await stream.DisposeAsync(); }
     }
@@ -156,6 +156,8 @@ public sealed class StaffReportSubmitForm
     [MaxLength(50)] public string? ConfirmedScenarioCode { get; set; }
     [MaxLength(32)] public string? DuplicateDecision { get; set; }
     [MaxLength(32)] public string? RoutineTaskDecision { get; set; }
+    /// <summary>true: the reporter handles the Task themselves (it starts IN_PROGRESS for them, no offer).</summary>
+    public bool HandleMyself { get; set; }
     public List<IFormFile>? Photos { get; set; }
     /// <summary>Optional recorded voice note (M4A/AAC, MP3, WAV, OGG or WEBM, at most 10 MB).</summary>
     public IFormFile? Voice { get; set; }

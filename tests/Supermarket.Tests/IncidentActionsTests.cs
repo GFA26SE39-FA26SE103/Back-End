@@ -55,6 +55,45 @@ public sealed class IncidentActionsTests
         Assert.False(after.RootElement.TryGetProperty("description", out _));
     }
 
+    [Fact]
+    public async Task DismissCancelsUnresolvedTasksWithdrawsOffersAndKeepsVerifiedOnes()
+    {
+        var world = new World("OPERATOR");
+        var staff = Guid.NewGuid(); var offered = Guid.NewGuid();
+        WorkTask Task(string status, Guid? assignee = null)
+        {
+            var task = new WorkTask { TaskId = Guid.NewGuid(), IncidentId = world.Incident.IncidentId, ZoneId = world.Incident.ZoneId,
+                Title = status, Status = status, CurrentAssigneeUserId = assignee, OriginType = TaskOrigin.Incident, IsMandatory = true };
+            world.Store.Values.Add(task);
+            return task;
+        }
+        var open = Task(WorkTaskStatus.Offered);
+        var accepted = Task(WorkTaskStatus.Accepted, staff);
+        var working = Task(WorkTaskStatus.InProgress, staff);
+        var submitted = Task(WorkTaskStatus.Submitted, staff);
+        var verified = Task(WorkTaskStatus.Verified, staff);
+        var cancelled = Task(WorkTaskStatus.Cancelled);
+        var offer = new TaskOffer { OfferId = Guid.NewGuid(), TaskId = open.TaskId, StaffUserId = offered, Status = TaskOfferStatus.Pending,
+            OfferedAt = Now.AddSeconds(-10), ExpiresAt = Now.AddSeconds(35) };
+        var current = new TaskAssignmentHistory { TaskAssignmentId = Guid.NewGuid(), TaskId = working.TaskId, StaffUserId = staff,
+            Status = OfferStatus.Accepted, AssignedAt = Now.AddMinutes(-5) };
+        world.Store.Values.Add(offer); world.Store.Values.Add(current);
+
+        var result = await world.Actions.Dismiss(world.Incident.IncidentId, new("False alarm."), default);
+
+        foreach (var task in new[] { open, accepted, working, submitted }) Assert.Equal(WorkTaskStatus.Cancelled, task.Status);
+        Assert.Equal(WorkTaskStatus.Verified, verified.Status);
+        Assert.Equal(new[] { open.TaskId, accepted.TaskId, working.TaskId, submitted.TaskId }.Order(), result.CancelledTaskIds.Order());
+        Assert.Equal(TaskOfferStatus.Cancelled, offer.Status);
+        Assert.Equal("INCIDENT_DISMISSED", offer.DeclineReasonCode);
+        Assert.Equal(Now, current.EndedAt);
+        var notifications = world.Store.Values.OfType<Notification>().ToList();
+        Assert.Single(notifications, n => n.NotificationType == TaskNotifier.OfferWithdrawn && n.TaskId == open.TaskId);
+        Assert.Equal(3, notifications.Count(n => n.NotificationType == TaskNotifier.Cancelled));
+        Assert.Contains(world.Store.Values.OfType<NotificationRecipient>(), r => r.UserId == offered);
+        Assert.DoesNotContain(notifications, n => n.TaskId == verified.TaskId || n.TaskId == cancelled.TaskId);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

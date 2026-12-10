@@ -413,6 +413,64 @@ public sealed class StaffReportWorkTests
         Assert.Equal(operatorId, Assert.Single(store.Values.OfType<NotificationRecipient>()).UserId);
     }
 
+    [Fact]
+    public async Task ReporterWithTheRightSpecialtyHandlesTheTaskThemselvesWithoutAnOffer()
+    {
+        var (_, store) = World("ACTIVE");
+        store.Values.Add(Policy());
+        var me = new User("STAFF");
+        CheckedIn(store, me.UserId, store.Values.OfType<TaskType>().Single(t => t.Code == "TT-12").RequiredSpecialtyId);
+
+        var report = await CreateWork(store, me, new Clock()).Submit(Input("SAFETY_HAZARD") with { HandleMyself = true }, [], default);
+
+        var task = Assert.Single(store.Values.OfType<WorkTask>());
+        Assert.Equal(task.TaskId, report.SelfHandledTaskId);
+        Assert.Equal(WorkTaskStatus.InProgress, task.Status);
+        Assert.Equal(me.UserId, task.CurrentAssigneeUserId);
+        Assert.NotNull(task.StartedAt);
+        Assert.Empty(store.Values.OfType<TaskOffer>());
+        Assert.Equal(TaskDispatch.SelfReportedReason, Assert.Single(store.Values.OfType<TaskAssignmentHistory>()).Reason);
+    }
+
+    [Fact]
+    public async Task ReporterWithoutTheRequiredSpecialtyCannotTakeTheTaskAndNothingIsSaved()
+    {
+        var (_, store) = World("ACTIVE");
+        store.Values.Add(Policy());
+        var me = new User("STAFF");
+        CheckedIn(store, me.UserId, Guid.NewGuid());
+
+        var error = await Assert.ThrowsAsync<AppError>(() => CreateWork(store, me, new Clock())
+            .Submit(Input("SAFETY_HAZARD") with { HandleMyself = true }, [], default));
+
+        Assert.Equal("SPECIALTY_MISMATCH", error.Code);
+        Assert.Empty(store.Values.OfType<StaffReport>());
+        Assert.Empty(store.Values.OfType<WorkTask>());
+    }
+
+    [Fact]
+    public async Task ReporterWhoIsNotCheckedInCannotTakeTheTask()
+    {
+        var (staff, store) = World("ACTIVE");
+        store.Values.Add(Policy());
+
+        var error = await Assert.ThrowsAsync<AppError>(() => staff.Submit(Input("SAFETY_HAZARD") with { HandleMyself = true }, [], default));
+
+        Assert.Equal("NOT_ON_SHIFT", error.Code);
+        Assert.Empty(store.Values.OfType<Incident>());
+    }
+
+    /// <summary>Clock is 09:00 UTC = 16:00 store time; the shift runs 14:00-18:00 and the Staff member checked in.</summary>
+    private static void CheckedIn(MonitoringSetupTests.MemoryStore store, Guid userId, Guid specialtyId)
+    {
+        var roleId = Guid.NewGuid(); var shiftId = Guid.NewGuid();
+        store.Values.Add(new Role { RoleId = roleId, Name = "STAFF" });
+        store.Values.Add(new UserAccount { UserId = userId, RoleId = roleId, Status = "ACTIVE", SpecialtyId = specialtyId });
+        store.Values.Add(new Shift { ShiftId = shiftId, Name = "Afternoon", StartTime = new(14, 0), EndTime = new(18, 0) });
+        store.Values.Add(new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = userId, ShiftId = shiftId,
+            WorkDate = new(2026, 11, 9), CheckInAt = new(2026, 11, 9, 7, 5, 0, DateTimeKind.Utc), Status = "SCHEDULED" });
+    }
+
     private static StaffReportInput Input(string? code) => new(Guid.NewGuid(), ZoneId, "Safety report", "Description", "Near aisle", code)
     { ReportCategory = code is null ? "ROUTINE_REQUEST" : "POTENTIAL_INCIDENT", TaskTypeCodes = code is null ? ["TT-11"] : ["TT-12"] };
 

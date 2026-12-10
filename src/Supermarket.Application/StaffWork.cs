@@ -96,7 +96,7 @@ public sealed class TaskNotifier(ISetupStore store, IClock clock)
                 DeliveryStatus = "SENT", RecipientReason = code, DeliveredAt = now }, ct);
     }
     public const string Offer = "TASK_OFFER", DispatchRing = "TASK_DISPATCH_RING", OfferWithdrawn = "TASK_OFFER_WITHDRAWN", Assigned = "TASK_ASSIGNED", NeedsAssignment = "TASK_NEEDS_ASSIGNMENT",
-        PriorityRaised = "TASK_PRIORITY_RAISED", EventCleared = "EVENT_CLEARED";
+        PriorityRaised = "TASK_PRIORITY_RAISED", EventCleared = "EVENT_CLEARED", Cancelled = "TASK_CANCELLED";
     public async Task<Notification> Send(string type, string title, string message, WorkTask task, IEnumerable<Guid> recipients, string reason, CancellationToken ct, Guid? cameraId = null)
     {
         var now = clock.UtcNow;
@@ -172,6 +172,37 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
             throw new ApplicationException("STANDALONE_TASK_INVALID", "Standalone Task requires a TaskType and SLA snapshot.", 422);
         await schema.Require(ct);
         await Advance(task, null, ct);
+    }
+
+    public const string SelfReportedReason = "SELF_REPORTED";
+
+    /// <summary>
+    /// The reporting Staff member may take one corrective/routine Task of their own report straight away
+    /// (no offer round) when they are checked in, below the active-task limit and hold an allowed specialty.
+    /// Returns the first confirmed TaskType they may take, or throws with the reason they cannot.
+    /// </summary>
+    public async Task<Guid> SelfHandleTaskType(Guid staffUserId, IReadOnlyList<TaskType> taskTypes, CancellationToken ct)
+    {
+        await schema.Require(ct);
+        var me = (await roster.OnShift(clock.UtcNow, ct)).SingleOrDefault(s => s.User.UserId == staffUserId)
+            ?? throw new ApplicationException("NOT_ON_SHIFT", "Check in to a current shift before handling the reported task yourself.", 422);
+        if (me.ActiveTasks >= TaskRules.MaxActiveTasks)
+            throw new ApplicationException("WORKLOAD_LIMIT", $"You already have {me.ActiveTasks} active tasks; the limit is {TaskRules.MaxActiveTasks}.", 422);
+        foreach (var type in taskTypes)
+            if (await roster.HasRequiredSpecialty(new WorkTask { TaskTypeId = type.TaskTypeId }, me.User, ct)) return type.TaskTypeId;
+        throw new ApplicationException("SPECIALTY_MISMATCH", "Your specialty does not match the selected corrective task, so it will be offered to eligible Staff instead.", 422);
+    }
+
+    /// <summary>Assigns a just-created report Task to its reporter as IN_PROGRESS, skipping the offer round.</summary>
+    public async Task TakeOwnReportTask(WorkTask task, Guid staffUserId, CancellationToken ct)
+    {
+        var now = clock.UtcNow;
+        TaskRules.Accept(task, now, TaskResponse.HandleNow, null, staffUserId);
+        task.AssignedByUserId = staffUserId;
+        await store.Update(task, ct);
+        await store.Add(new TaskAssignmentHistory { TaskAssignmentId = Guid.NewGuid(), TaskId = task.TaskId, StaffUserId = staffUserId,
+            AssignedByUserId = staffUserId, AssignmentType = TaskAssignmentType.Manual, Status = OfferStatus.Accepted,
+            AssignedAt = now, RespondedAt = now, Reason = SelfReportedReason }, ct);
     }
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private sealed record TaskParameters(string? Title, string? Instructions, string? TaskTypeCode);

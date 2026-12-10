@@ -12,6 +12,8 @@ public sealed record StaffReportInput(Guid ReportId, Guid ZoneId, string Title, 
     public string[]? TaskTypeCodes { get; init; }
     public string? ConfirmedScenarioCode { get; init; }
     public string? RoutineTaskDecision { get; init; }
+    /// <summary>The reporter handles the (first eligible) Task themselves: it starts IN_PROGRESS for them, with no offer round.</summary>
+    public bool HandleMyself { get; init; }
 }
 public sealed record StaffReportDuplicateDecisionRequest(string Decision);
 public sealed record StaffReportPhoto(Stream Content, string FileName, string ContentType, long Length);
@@ -27,6 +29,8 @@ public sealed record StaffReportView(Guid ReportId, Guid ZoneId, Guid? IncidentT
     public string? ConfirmedScenarioCode { get; init; }
     /// <summary>The recorded voice note, if any; download it from <c>ImageUrl</c> (same media route as photos).</summary>
     public StaffReportMediaView? VoiceNote { get; init; }
+    /// <summary>Task the reporter took with "I'll handle it myself"; null when the Tasks were offered as usual.</summary>
+    public Guid? SelfHandledTaskId { get; init; }
 }
 public sealed record StaffReportIncidentView(Guid IncidentId, Guid StaffReportId, Guid IncidentTypeId);
 public sealed record StaffReportDuplicateView(Guid IncidentId, Guid[] TaskIds);
@@ -149,7 +153,8 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 || !ReadTaskCodes(prior.OriginalInputJson).SequenceEqual(NormalizedTaskCodes(input.TaskTypeCodes))
                 || ReadScenarioCode(prior.OriginalInputJson) != input.ConfirmedScenarioCode?.Trim().ToUpperInvariant()
                 || ReadRoutineDecision(prior.OriginalInputJson) != input.RoutineTaskDecision?.Trim().ToUpperInvariant()
-                || ReadDecision(prior.OriginalInputJson) != input.DuplicateDecision)
+                || ReadDecision(prior.OriginalInputJson) != input.DuplicateDecision
+                || ReadHandleMyself(prior.OriginalInputJson) != input.HandleMyself)
                 throw new ApplicationException("REPORT_ID_CONFLICT", "This report ID was used for different content.", 409);
             return await Get(input.ReportId, ct);
         }
@@ -196,6 +201,13 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 throw new ApplicationException("REPORT_VOICE_SIZE", "The voice note must be at most 10 MB.", 422);
             if (audio is null) throw new ApplicationException("REPORT_VOICE_STORAGE_NOT_CONFIGURED", "Voice notes cannot be stored on this server.", 503);
         }
+        Guid? selfTypeId = null;
+        if (input.HandleMyself)
+        {
+            if ((incidentType is not null && decision == AlreadyReported) || (incidentType is null && routineDecision == AlreadyCovered))
+                throw new ApplicationException("SELF_HANDLE_INVALID", "No new task is created for a report marked as already reported or already covered.", 422);
+            selfTypeId = await dispatch.SelfHandleTaskType(current.UserId, taskTypes, ct);
+        }
 
         WorkTask? routineTask = null;
         if (incidentType is null && routineDecision != AlreadyCovered)
@@ -219,7 +231,8 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             var report = new Report { ReportId = id, ReportedByUserId = current.UserId, ZoneId = input.ZoneId,
                 Title = title, Description = input.Description?.Trim(), LocationDescription = input.LocationDescription?.Trim(),
                 OriginalInputJson = JsonSerializer.Serialize(new { duplicateDecision = decision, routineTaskDecision = routineDecision,
-                    confirmedTaskTypeCodes = taskTypes.Select(t => t.Code).ToArray(), confirmedScenarioCode = scenario }),
+                    confirmedTaskTypeCodes = taskTypes.Select(t => t.Code).ToArray(), confirmedScenarioCode = scenario,
+                    handleMyself = input.HandleMyself }),
                 IncidentTypeId = incidentType?.IncidentTypeId, ReportCategory = category, Status = "CONFIRMED", ConfirmedAt = now,
                 ClassifiedAt = incidentType is null ? null : now };
             var rows = uploaded.Select(x => new StaffReportMedium { MediaId = Guid.NewGuid(), ReportId = id,
@@ -229,6 +242,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 rows.Add(new StaffReportMedium { MediaId = Guid.NewGuid(), ReportId = id, UploadedByUserId = current.UserId, MediaType = AudioMedia,
                     StorageKey = voiceAsset.Token, ContentType = voiceAsset.ContentType, SizeBytes = voice!.Length, UploadedAt = now });
             Guid? createdIncidentId = null;
+            Guid? selfTaskId = null;
             await store.Transaction(async () =>
             {
                 if (incidentType is not null)
@@ -245,7 +259,12 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 if (routineTask is not null)
                 {
                     await store.Add(routineTask, ct);
-                    await dispatch.OfferStandaloneTask(routineTask, ct);
+                    if (selfTypeId is not null)
+                    {
+                        await dispatch.TakeOwnReportTask(routineTask, current.UserId, ct);
+                        selfTaskId = routineTask.TaskId;
+                    }
+                    else await dispatch.OfferStandaloneTask(routineTask, ct);
                 }
                 if (incidentType is not null && decision != AlreadyReported)
                 {
@@ -256,12 +275,12 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                     var policyError = await AssignSlaOrException(incident, ct);
                     await store.Add(incident, ct);
                     if (policyError is not null) await notifier.IncidentPolicyException(incident, policyError, ct);
-                    else await CreateCorrectiveTasks(incident, taskTypes, ct);
+                    else selfTaskId = await CreateCorrectiveTasks(incident, taskTypes, selfTypeId, ct);
                     createdIncidentId = incident.IncidentId;
                 }
                 return true;
             }, ct);
-            return View(report, incidentType?.Code, rows, createdIncidentId);
+            return View(report, incidentType?.Code, rows, createdIncidentId) with { SelfHandledTaskId = selfTaskId };
         }
         catch
         {
@@ -287,7 +306,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         var rows = await store.List<StaffReportMedium>(x => x.ReportId == id, ct);
         var incident = (await store.List<Incident>(x => x.StaffReportId == id, ct)).FirstOrDefault();
         var code = report.IncidentTypeId is Guid typeId ? (await store.Find<IncidentType>(typeId, ct))?.Code : null;
-        return View(report, code, rows, incident?.IncidentId);
+        return View(report, code, rows, incident?.IncidentId) with { SelfHandledTaskId = await SelfHandledTask(report, incident?.IncidentId, ct) };
     }
 
     public async Task<StaffReportView> SetDuplicateDecision(Guid id, StaffReportDuplicateDecisionRequest request, CancellationToken ct)
@@ -350,7 +369,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             var policyError = await AssignSlaOrException(incident, ct);
             await store.Add(incident, ct);
             if (policyError is not null) await notifier.IncidentPolicyException(incident, policyError, ct);
-            else await CreateCorrectiveTasks(incident, await ResolveTaskTypes(ReadTaskCodes(report.OriginalInputJson), type.Code, ct), ct);
+            else await CreateCorrectiveTasks(incident, await ResolveTaskTypes(ReadTaskCodes(report.OriginalInputJson), type.Code, ct), null, ct);
             return new StaffReportIncidentView(incident.IncidentId, reportId, typeId);
         }, ct);
     }
@@ -444,8 +463,20 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         return code;
     }
 
-    private async Task CreateCorrectiveTasks(Incident incident, IReadOnlyList<TaskType> taskTypes, CancellationToken ct)
+    private async Task<Guid?> SelfHandledTask(Report report, Guid? incidentId, CancellationToken ct)
     {
+        if (!ReadHandleMyself(report.OriginalInputJson)) return null;
+        var taskIds = (await store.List<WorkTask>(t => t.StaffReportId == report.ReportId || (incidentId != null && t.IncidentId == incidentId), ct))
+            .Select(t => t.TaskId).ToList();
+        if (taskIds.Count == 0) return null;
+        return (await store.List<TaskAssignmentHistory>(a => taskIds.Contains(a.TaskId) && a.StaffUserId == report.ReportedByUserId
+            && a.Reason == TaskDispatch.SelfReportedReason, ct)).Select(a => (Guid?)a.TaskId).FirstOrDefault();
+    }
+
+    /// <summary>Creates the corrective Tasks; the first one of <paramref name="selfTypeId"/> goes to the reporter, the rest are offered.</summary>
+    private async Task<Guid?> CreateCorrectiveTasks(Incident incident, IReadOnlyList<TaskType> taskTypes, Guid? selfTypeId, CancellationToken ct)
+    {
+        Guid? selfTaskId = null;
         var incidentSnapshot = IncidentSlaPolicyService.ReadSnapshot(incident.SlaSnapshotJson)
             ?? throw new ApplicationException("INCIDENT_SLA_POLICY_INVALID", "Incident SLA snapshot is unavailable.", 503);
         foreach (var type in taskTypes)
@@ -461,8 +492,14 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 SlaPolicyId = snapshot.PolicyId, SlaSnapshotJson = JsonSerializer.Serialize(snapshot, IncidentSlaPolicyService.JsonOptions),
                 ResponseDeadlineAt = snapshot.ResponseDeadlineAt, ResolutionDeadlineAt = snapshot.ResolutionDeadlineAt };
             await store.Add(task, ct);
-            await dispatch.OfferIncidentTask(task, ct);
+            if (selfTaskId is null && type.TaskTypeId == selfTypeId)
+            {
+                await dispatch.TakeOwnReportTask(task, current.UserId, ct);
+                selfTaskId = task.TaskId;
+            }
+            else await dispatch.OfferIncidentTask(task, ct);
         }
+        return selfTaskId;
     }
 
     private static string? ValidateDecision(string? decision)
@@ -500,6 +537,17 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             return document.RootElement.TryGetProperty("duplicateDecision", out var value) ? value.GetString() : null;
         }
         catch (JsonException) { return null; }
+    }
+
+    private static bool ReadHandleMyself(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty("handleMyself", out var value) && value.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException) { return false; }
     }
 
     private static string? ReadRoutineDecision(string? json)

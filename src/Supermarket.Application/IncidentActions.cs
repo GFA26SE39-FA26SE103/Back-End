@@ -7,7 +7,11 @@ namespace Supermarket.Application;
 public sealed record IncidentDismissRequest([Required, MaxLength(2000)] string Reason);
 
 public sealed record IncidentActionView(Guid IncidentId, string Status, string? StatusReason,
-    DateTime? ClosedAt, DateTime? MitigatedAt, DateTime UpdatedAt);
+    DateTime? ClosedAt, DateTime? MitigatedAt, DateTime UpdatedAt)
+{
+    /// <summary>Unresolved corrective Tasks cancelled by a dismissal (BR-60).</summary>
+    public Guid[] CancelledTaskIds { get; init; } = [];
+}
 
 /// <summary>L3: one Task of an Incident; closure waits for every mandatory one to be VERIFIED (BR-22).</summary>
 public sealed record IncidentTaskView(Guid TaskId, string Title, string Status, bool IsMandatory, string? VerificationMode, string? AssigneeName, DateTime? VerifiedAt,
@@ -130,16 +134,63 @@ public sealed class IncidentActions(ISetupStore store, ICurrentUser current, ICl
             incident.StatusReason = reason;
             incident.ClosedAt = now;
             await store.Update(incident, ct);
+            var cancelled = await CancelUnresolvedTasks(incident, reason, now, ct);
             await store.Add(new AuditLog
             {
                 AuditLogId = Guid.NewGuid(), UserId = current.UserId, Action = "DISMISS_INCIDENT",
                 EntityType = "Incident", EntityId = incident.IncidentId,
                 OldValuesJson = JsonSerializer.Serialize(before, Json),
-                NewValuesJson = JsonSerializer.Serialize(State(incident), Json),
+                NewValuesJson = JsonSerializer.Serialize(new { incident.Status, incident.StatusReason, incident.ClosedAt, incident.MitigatedAt,
+                    CancelledTaskIds = cancelled }, Json),
                 Reason = reason, CreatedAt = now, ResultStatus = "SUCCESS"
             }, ct);
-            return View(incident);
+            return View(incident) with { CancelledTaskIds = cancelled.ToArray() };
         }, ct);
+    }
+
+    /// <summary>
+    /// BR-60: a dismissed Incident cancels its unresolved corrective Tasks (OFFERED, ACCEPTED, IN_PROGRESS — including
+    /// rework — and SUBMITTED) and withdraws their pending offers, in the dismissal transaction. VERIFIED and CANCELLED
+    /// Tasks, offers, assignment history and evidence stay as they are for audit.
+    /// </summary>
+    private async Task<List<Guid>> CancelUnresolvedTasks(Incident incident, string reason, DateTime now, CancellationToken ct)
+    {
+        const string endReason = "INCIDENT_DISMISSED";
+        var notifier = new TaskNotifier(store, clock);
+        var cancelled = new List<Guid>();
+        var tasks = await store.List<WorkTask>(t => t.IncidentId == incident.IncidentId
+            && t.Status != WorkTaskStatus.Verified && t.Status != WorkTaskStatus.Cancelled, ct);
+        foreach (var task in tasks)
+        {
+            var offerRecipients = new List<Guid>();
+            foreach (var offer in await store.List<TaskOffer>(o => o.TaskId == task.TaskId && o.Status == TaskOfferStatus.Pending, ct))
+            {
+                offer.Status = TaskOfferStatus.Cancelled; offer.RespondedAt = now; offer.DeclineReasonCode = endReason;
+                await store.Update(offer, ct);
+                offerRecipients.Add(offer.StaffUserId);
+            }
+            foreach (var assignment in await store.List<TaskAssignmentHistory>(a => a.TaskId == task.TaskId && a.EndedAt == null, ct))
+            {
+                if (assignment.Status == OfferStatus.Pending) { assignment.Status = OfferStatus.Cancelled; assignment.RespondedAt = now; }
+                assignment.EndedAt = now;
+                assignment.Reason ??= endReason;
+                await store.Update(assignment, ct);
+            }
+            var assignee = task.CurrentAssigneeUserId;
+            var wasSubmitted = task.Status == WorkTaskStatus.Submitted;
+            task.Status = WorkTaskStatus.Cancelled;
+            await store.Update(task, ct);
+            cancelled.Add(task.TaskId);
+            var recipients = offerRecipients.Where(id => id != assignee).Distinct().ToList();
+            if (recipients.Count > 0)
+                await notifier.Send(TaskNotifier.OfferWithdrawn, "No longer needed", $"{task.Title}: the Incident was dismissed.", task, recipients, "OFFER_RECIPIENT", ct);
+            if (assignee is { } staff)
+                await notifier.Send(TaskNotifier.Cancelled, "Task cancelled",
+                    wasSubmitted ? $"{task.Title}: the Incident was dismissed ({reason}). No verification is needed."
+                                 : $"{task.Title}: the Incident was dismissed ({reason}). Stop work on this task.",
+                    task, [staff], "ASSIGNEE", ct);
+        }
+        return cancelled;
     }
 
     private static object State(Incident incident) => new
