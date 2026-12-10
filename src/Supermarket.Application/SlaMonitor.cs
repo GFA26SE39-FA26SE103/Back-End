@@ -23,6 +23,12 @@ public sealed class SlaMonitor(ISetupStore store, IClock clock, TaskNotifier not
     public async Task<int> Tick(CancellationToken ct)
     {
         if (!await schema.Ready(ct)) return 0;
+        // Commit notifications and recipients together; serialize the dedup read with the writes.
+        return await store.Transaction(() => WriteDueMilestones(ct), ct);
+    }
+
+    private async Task<int> WriteDueMilestones(CancellationToken ct)
+    {
         var now = clock.UtcNow;
         var written = 0;
         List<Guid>? operators = null, escalation = null;
