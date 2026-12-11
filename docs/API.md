@@ -1,5 +1,17 @@
 # MF-01 API contract
 
+## Manager current-operations dashboard — 2026-12-11
+
+`GET /api/manager/dashboard` is MANAGER-only and sends `Cache-Control: no-store`. It returns `{asOf,timeZone,summary,cameraSummary,attentionTasks,openIssues,cameraAttention}` for the configured single supermarket. No date filter is applied: older records that remain open are included. Records dated after `asOf`, ended Events/Incidents, and terminal Tasks are excluded. Historical inactive Zones remain in scope for outstanding work; outside-store records are excluded.
+
+- `summary`: all active Events, CRITICAL Event count, open Incidents, active Tasks, Tasks awaiting acceptance, awaiting verification, distinct overdue Tasks, and total Tasks needing attention. Event alert levels remain separate from Task SLA deadlines. Incidents have no invented severity.
+- Task response is overdue only while OFFERED without acceptance; resolution is overdue for an active Task after its resolution deadline. Deadlines equal to `asOf`, absent deadlines, or deadlines before creation do not count as overdue. VERIFIED/CANCELLED Tasks do not count as outstanding. Overdue Tasks are counted once even if both deadlines passed.
+- `attentionTasks`: at most six overdue, offered or submitted Tasks, overdue first then creation time/ID. Each exposes only ID, title, Zone, status, assignee name, creation time and response/resolution overdue flags. Totals are calculated over all matching records before this display limit.
+- `openIssues`: the latest six active Events and open Incidents with distinct kinds, title, Zone, status, Event-only alert level and start time. CLOSED/DISMISSED Incidents and records with a closing timestamp are excluded.
+- `cameraSummary`: active camera counts by latest reported ONLINE/OFFLINE/DEGRADED/UNAVAILABLE state, plus inactive camera count. A missing/disabled connection or ONLINE without last-seen evidence is unavailable, not healthy. `cameraAttention` includes at most six non-online active cameras with Floor, name/code, reported status and last-seen time. It never exposes stream URLs, credentials or secret references. This is reported health, not historical uptime or live video access.
+
+This endpoint performs reads only; no dispatch, verification, health probe, audit mutation, DB migration or new Manager live-camera permission is introduced. Frontend `/manager/dashboard` automatically reloads while visible and hides stale figures on a failed read; `/manager/analytics` remains the date-filtered historical analysis/export page. Manager post-login and generic dashboard notification links now open `/manager/dashboard`.
+
 ## Manager task oversight — 2026-12-10
 
 `GET /api/manager/tasks` is MANAGER-only, no-store, and returns `{items:[{task,verifiedAt}], total, page, pageSize, asOf, zones:[{zoneId,name}]}`. Optional filters: `status` (default `ACTIVE`, also `ALL` or one Task status), `zoneId`, case-insensitive title `search` (up to 200 characters), `page` (1–100000) and `pageSize` (1–100, default 25). Active means OFFERED, ACCEPTED, IN_PROGRESS and SUBMITTED. Results are scoped to Zones of the configured single supermarket, filtered before totals/pagination, and ordered by creation descending then Task ID. Zone options include historical inactive Zones in that store; selecting an outside-store Zone returns 404. No snapshot, assignment or SLA is changed by reading/filtering.
