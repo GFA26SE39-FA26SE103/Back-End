@@ -130,6 +130,8 @@ The SRS has **five** workflows. Legacy MF-01–MF-04 labels elsewhere in this da
 
 Authorized Admin manages single-store structure, Floor/Zone mappings, cameras, stream and frame ROIs, preview/activation, monitoring parameters, health and audit. A Camera belongs to one Floor, may monitor multiple Zones on that Floor, and a Zone may have multiple Cameras; do not overlap counting regions for one operational measurement or re-identify people across cameras (BR-01–12).
 
+The Store is provisioned by the database seed. Runtime Store APIs support reads and updates of that existing record; Store creation is not exposed. Admin can still create Floors and Zones under the seeded Store. SQL fixtures retain or seed their own Store before exercising these APIs.
+
 ## WF-02 — Detect and Route Operational Issues
 
 Validated AI measurements satisfy enabled EventType-bound `MonitoringRule` thresholds/persistence and open/update/clear a uniquely scoped OperationalEvent episode. WARNING notifies; CRITICAL resolves the current enabled EventType-matched SLAPolicy/SLAPolicyAction and creates its Task once. No duplicate notifications/Tasks from repeated measurements or policy edits, no Event→Incident conversion (BR-13–44).

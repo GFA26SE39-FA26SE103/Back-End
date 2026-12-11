@@ -39,8 +39,7 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
     }
     public async Task<(Camera Camera,ZoneView Zone,MonitoringConfigurationView Config)> Configure(int clearDurationSec=60, bool recorded=true)
     {
-        var stores=(await Client.GetFromJsonAsync<JsonElement[]>("/api/supermarkets"))!;
-        var supermarket=stores.Length==0?(await Read<JsonElement>(await Client.PostAsJsonAsync("/api/supermarkets",new StoreRequest("TEST","Runtime test",null)))).GetProperty("supermarketId").GetGuid():stores[0].GetProperty("supermarketId").GetGuid();
+        var supermarket=await SqlApiFixture.SeededStoreId(Client);
         var floor=await Read<Floor>(await Client.PostAsJsonAsync($"/api/supermarkets/{supermarket}/floors",new FloorRequest(Random.Shared.Next(1,1000000),"Runtime floor",null,null,null)));
         var zone=await Read<ZoneView>(await Client.PostAsJsonAsync($"/api/floors/{floor.FloorId}/zones",new ZoneRequest(Guid.NewGuid().ToString("N"),"ROI zone","QUEUE",Roi)));
         var camera=await Read<Camera>(await Client.PostAsJsonAsync($"/api/floors/{floor.FloorId}/cameras",new CameraRequest(Guid.NewGuid().ToString("N"),"Runtime camera",null,null,null,Clock.UtcNow,Clock.UtcNow.AddYears(1),.1m,.2m,0,"ACTIVE")));

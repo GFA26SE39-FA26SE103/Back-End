@@ -11,13 +11,7 @@ public sealed class StoreController(StoreSetup setup, FloorPlanUpload floorPlans
 {
     [Authorize(Roles = AccessRoles.Viewer), HttpGet] public Task<List<Store>> List(CancellationToken ct) => setup.Stores(ct);
     [Authorize(Roles = AccessRoles.Viewer), HttpGet("{id:guid}")] public Task<Store> Get(Guid id, CancellationToken ct) => setup.Get<Store>(id, ct);
-    [Authorize(Roles = AccessRoles.Admin), HttpPost]
-    public async Task<IActionResult> Create(StoreRequest r, CancellationToken ct)
-    {
-        var x = await setup.SaveStore(null, r, ct);
-        return Created($"/api/supermarkets/{x.SupermarketId}", x);
-    }
-    [Authorize(Roles = AccessRoles.Admin), HttpPatch("{id:guid}")] public Task<Store> Update(Guid id, StoreRequest r, CancellationToken ct) => setup.SaveStore(id, r, ct);
+    [Authorize(Roles = AccessRoles.Admin), HttpPatch("{id:guid}")] public Task<Store> Update(Guid id, StoreRequest r, CancellationToken ct) => setup.UpdateStore(id, r, ct);
     [Authorize(Roles = AccessRoles.Viewer), HttpGet("{id:guid}/floors")] public Task<List<Floor>> Floors(Guid id, CancellationToken ct) => setup.Floors(id, ct);
     [Authorize(Roles = AccessRoles.Admin), HttpPost("{id:guid}/floors")]
     public async Task<IActionResult> CreateFloor(Guid id, FloorRequest r, CancellationToken ct)

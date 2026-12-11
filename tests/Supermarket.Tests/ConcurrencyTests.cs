@@ -21,12 +21,7 @@ public sealed class ConcurrencyTests(SqlApiFixture fixture)
         using var client = factory.CreateClient();
         var login = (await (await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(SqlApiFixture.AdminEmail, SqlApiFixture.AdminPassword))).Content.ReadFromJsonAsync<LoginResponse>())!;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.AccessToken);
-        var stores = (await client.GetFromJsonAsync<System.Text.Json.JsonElement[]>("/api/supermarkets"))!;
-        Guid storeId;
-        if (stores.Length == 0)
-            storeId = (await (await client.PostAsJsonAsync("/api/supermarkets", new StoreRequest("STORE", "Demo", null))).Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("supermarketId").GetGuid();
-        else
-            storeId = stores[0].GetProperty("supermarketId").GetGuid();
+        var storeId = await SqlApiFixture.SeededStoreId(client);
         var floor = (await (await client.PostAsJsonAsync($"/api/supermarkets/{storeId}/floors", new FloorRequest(Random.Shared.Next(1000000, 2000000), "Concurrency", null, null, null))).Content.ReadFromJsonAsync<Floor>())!;
         var camera = (await (await client.PostAsJsonAsync($"/api/floors/{floor.FloorId}/cameras", new CameraRequest(Guid.NewGuid().ToString("N"), "Concurrency", null, null, null, DateTime.UtcNow, DateTime.UtcNow.AddYears(1), null, null, null, "ACTIVE"))).Content.ReadFromJsonAsync<Camera>())!;
         var route = $"/api/cameras/{camera.CameraId}/connection";

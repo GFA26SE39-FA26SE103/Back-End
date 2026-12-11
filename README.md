@@ -86,7 +86,7 @@ This is a **status-oriented summary based on repository documentation checked on
 
 | Area | Repository evidence / current boundary |
 | --- | --- |
-| Store, floor, zone and camera configuration | CRUD, floor plans, camera setup, camera/zone mappings and ROI contracts are documented and represented in application source. |
+| Store, floor, zone and camera configuration | The seeded Store supports read/update only. Floor/Zone/Camera CRUD, floor plans, camera/zone mappings and ROI contracts are documented and represented in application source. |
 | Monitoring and OperationalEvents | Monitoring rules, event episodes and event history/drill-down have implementation/validation entries. Health and invalid readings are distinct from valid operational observations. |
 | SLA and operational response | November 6 cutover uses `SLAPolicy`/`SLAPolicyAction` rather than the older physical response-policy tables. WARNING can notify; CRITICAL can trigger configured Task action. Never conflate event alert level with SLA response priority. |
 | Task offers and dispatch | Dated evidence covers specialty-aware five-ring dispatch, offer handling, assignment, rejection/reassignment and evidence/verification increments. Full cross-role staging acceptance remains a separate gate. |

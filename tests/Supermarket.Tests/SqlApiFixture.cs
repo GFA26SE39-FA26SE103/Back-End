@@ -33,6 +33,13 @@ public sealed class SqlApiFixture : IAsyncLifetime
         client.DefaultRequestHeaders.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",adminToken);
         return client;
     }
+    public static async Task<Guid> SeededStoreId(HttpClient client)
+    {
+        var stores = await client.GetFromJsonAsync<Supermarket.Domain.Supermarket[]>("/api/supermarkets");
+        var seeded = Assert.Single(stores!);
+        Assert.Equal("ACTIVE", seeded.Status);
+        return seeded.SupermarketId;
+    }
     public async Task InitializeAsync()
     {
         var freshSchema = Path.Combine(AppContext.BaseDirectory, "FreshSchema", FreshSchemaScript);
@@ -99,6 +106,7 @@ public sealed class SqlApiFixture : IAsyncLifetime
             var runtimeMigration = (await File.ReadAllTextAsync(runtimeMigrationPath)).Replace("DB_NAME() <> N'FA26SE103_Dev'", $"DB_NAME() <> N'{DatabaseName}'");
             await using var runtime = new SqlCommand(runtimeMigration, testDatabase) { CommandTimeout = 60 };
             await runtime.ExecuteNonQueryAsync();
+            await EnsureSeededStore(testDatabase);
         }
         Factory = new ApiFactory(new Dictionary<string, string?>
         {
@@ -287,7 +295,10 @@ public sealed class SqlApiFixture : IAsyncLifetime
         return (bool)(await command.ExecuteScalarAsync())!;
     }
 
-    private static Task ResetFixtureData(SqlConnection connection) => ExecuteBatch(connection, """
+    private static async Task ResetFixtureData(SqlConnection connection)
+    {
+        EnsureFixtureDatabase(connection);
+        await ExecuteBatch(connection, """
         DECLARE @sql nvarchar(max)=N'';
         SELECT @sql += N'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + N'.' + QUOTENAME(name) + N' NOCHECK CONSTRAINT ALL;'
         FROM sys.tables WHERE is_ms_shipped=0;
@@ -297,7 +308,7 @@ public sealed class SqlApiFixture : IAsyncLifetime
         SELECT @sql += N'DELETE FROM ' + QUOTENAME(SCHEMA_NAME(schema_id)) + N'.' + QUOTENAME(name) + N';'
         FROM sys.tables
         WHERE is_ms_shipped=0 AND name NOT IN
-        (N'Role',N'IncidentType',N'OperationalEventType',N'StaffSpecialty',N'TaskType',N'SystemSetting',N'SLAPolicy',N'SLAPolicyAction');
+        (N'Role',N'IncidentType',N'OperationalEventType',N'StaffSpecialty',N'TaskType',N'SystemSetting',N'SLAPolicy',N'SLAPolicyAction',N'Supermarket');
         EXEC sys.sp_executesql @sql;
 
         SET @sql=N'';
@@ -305,6 +316,28 @@ public sealed class SqlApiFixture : IAsyncLifetime
         FROM sys.tables WHERE is_ms_shipped=0;
         EXEC sys.sp_executesql @sql;
         """);
+        await EnsureSeededStore(connection);
+    }
+
+    private static void EnsureFixtureDatabase(SqlConnection connection)
+    {
+        if (!Regex.IsMatch(connection.Database, @"^FA26SE103_MF01_Test_[a-f0-9]{32}$"))
+            throw new InvalidOperationException("Fixture reset/seed requires a fixture-owned database.");
+    }
+
+    private static Task EnsureSeededStore(SqlConnection connection)
+    {
+        EnsureFixtureDatabase(connection);
+        // The current demo schema already seeds its Store. Historical schema-only
+        // fixtures provision the same prerequisite directly, never through an API.
+        return ExecuteBatch(connection, """
+            IF NOT EXISTS (SELECT 1 FROM dbo.Supermarket)
+                INSERT dbo.Supermarket (supermarket_id, code, name, address, status, created_at, updated_at)
+                VALUES (NEWID(), N'DEMO-MAIN', N'Riverside Supermarket', N'Fixture store', N'ACTIVE', SYSUTCDATETIME(), SYSUTCDATETIME());
+            IF (SELECT COUNT(*) FROM dbo.Supermarket) <> 1
+                THROW 51243, 'SQL fixture requires exactly one seeded Store.', 1;
+            """);
+    }
 
     private void ConfigureFactory()
     {

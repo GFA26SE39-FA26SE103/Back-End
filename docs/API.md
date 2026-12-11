@@ -46,7 +46,7 @@ With `AccountOnboarding:Enabled=true`, Admin creates accounts without entering a
 | Password recovery | POST /auth/forgot-password; POST /auth/reset-password/validate; POST /auth/reset-password (public, throttled, feature-gated); see [Gmail OAuth setup and contract](PASSWORD_RECOVERY.md) |
 | Accounts | GET/POST /users; PATCH /users/{id}; POST /users/{id}/enable hoặc disable; GET /roles; GET /staff-specialties |
 | Account activation | POST /users/{id}/resend-invitation (Admin); POST /auth/first-password (restricted setup proof, no normal session); see [rollout](ACCOUNT_ACTIVATION.md) |
-| Supermarket | GET/POST /supermarkets; GET/PATCH /supermarkets/{id} |
+| Supermarket | GET /supermarkets; GET/PATCH /supermarkets/{id}. Store is provisioned by the database seed; POST /supermarkets is not exposed. |
 | Floors | GET/POST /supermarkets/{id}/floors; GET/PATCH/DELETE /floors/{id}; PATCH /floors/{id}/details; POST/GET /floors/{id}/map |
 | Zones | GET/POST /floors/{id}/zones; GET/PATCH/DELETE /zones/{id}; GET/PUT /zones/{id}/adjacent-zones; normalized axis-aligned rectangle, optional `colorHex`, and Zone-level `minStaff >= 0` configured by Admin for Manager coverage planning. Delete removes adjacency edges but returns `ZONE_IN_USE` while operational/configuration records still reference the Zone. |
 | Cameras | GET/POST /floors/{id}/cameras; GET/PATCH /cameras/{id} |

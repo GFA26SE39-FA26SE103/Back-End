@@ -1,3 +1,11 @@
+# Seed-provisioned Store; runtime creation removed — 2026-12-11
+
+- Removed `POST /api/supermarkets` and the application create branch. Existing Store reads and Admin metadata updates remain, as do Floor/Zone creation and the other spatial setup routes. Swagger no longer advertises Store creation.
+- SQL fixture cleanup retains the preseeded Supermarket row. Historical schema-only fixtures seed their prerequisite directly in the fixture database. API, concurrency and monitoring helpers require one active seeded Store and never call a creation fallback. Reset/seed methods reject database names outside the fixture-owned GUID pattern.
+- Added five isolated HTTP/OpenAPI regression executions covering POST rejection with/without a Store, Store reads/updates, Floor/Zone creation and unknown-Store updates without insertion. The Swagger test enables `Swagger:Enabled` only in its isolated Testing host. Focused Store/configuration/role selection: **63 Passed, 0 Failed, 0 Skipped**.
+- Complete Release non-SQL selection (`Category!=SqlIntegration`): **1458 Passed, 0 Failed, 0 Skipped**. This includes the focused selection; the counts are not additive. Process-only EventLog logging was disabled.
+- Affected SQL selection: **24 Passed, 0 Failed, 0 Skipped** on `(localdb)\MSSQLLocalDB`, with `MF01_TEST_CONNECTION` cleared for the test process. Selection covered ApiFlowTests (including partial files), ConcurrencyTests, MonitoringRuntimeApiFlowTests, MonitoringRuntimeSchemaApiFlowTests and PublicMonitoringContractApiFlowTests. Fixtures created/dropped only `FA26SE103_MF01_Test_<GUID>` databases. Main was not reset or seeded. RP5 and Lộc's Test Report were not edited by this code change.
+
 # Main CD image layers and transfer diagnostics — 2026-12-11
 
 - Split the unchanged third-party publish binaries from application assemblies/configuration/content, with deterministic dependency timestamps and a package-restore cache boundary. Runtime FFmpeg, non-root execution and the complete publish output are preserved. Added stage timings, one shared 18-minute pull budget and one bounded retry; increased the Main workflow allowance to 30 minutes. No database, runtime secrets or VM configuration changes.

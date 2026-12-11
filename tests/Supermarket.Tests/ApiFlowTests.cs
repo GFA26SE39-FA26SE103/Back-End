@@ -23,18 +23,13 @@ public sealed partial class ApiFlowTests(SqlApiFixture fixture)
     }
     private async Task<Guid> Floor(HttpClient client)
     {
-        var stores = await client.GetFromJsonAsync<JsonElement[]>("/api/supermarkets");
-        Guid store;
-        if (stores!.Length == 0)
-            store = (await Read<JsonElement>(await client.PostAsJsonAsync("/api/supermarkets", new StoreRequest("STORE", "Demo supermarket", null)))).GetProperty("supermarketId").GetGuid();
-        else
-            store = stores[0].GetProperty("supermarketId").GetGuid();
+        var store = await SqlApiFixture.SeededStoreId(client);
         return (await Read<Floor>(await client.PostAsJsonAsync($"/api/supermarkets/{store}/floors", new FloorRequest(Random.Shared.Next(1, 1000000), "Floor", "https://assets.example.test/map.png", 960, 540)))).FloorId;
     }
     private async Task<Camera> Camera(HttpClient client, Guid floor) => await Read<Camera>(await client.PostAsJsonAsync($"/api/floors/{floor}/cameras", new CameraRequest(Guid.NewGuid().ToString("N"), "Camera", null, null, null, DateTime.UtcNow, DateTime.UtcNow.AddYears(2), .3m, .4m, 45, "ACTIVE")));
     private async Task<ZoneView> Zone(HttpClient client, Guid floor) => await Read<ZoneView>(await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "Checkout", "CHECKOUT", Triangle)));
     [Fact]
-    public async Task StoreFloorZonePersistsAndValidates()
+    public async Task SeededStoreFloorZonePersistsAndValidates()
     {
         using var client = await Admin();
         var floor = await Floor(client);
@@ -47,7 +42,8 @@ public sealed partial class ApiFlowTests(SqlApiFixture fixture)
         Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
         var updated = await Read<ZoneView>(await client.PatchAsJsonAsync($"/api/zones/{zone.ZoneId}", new ZoneRequest(zone.Code, "Updated", zone.ZoneType, Triangle)));
         Assert.True(updated.UpdatedAt > reload.UpdatedAt);
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/supermarkets", new StoreRequest("SECOND", "Second", null))).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.PostAsJsonAsync("/api/supermarkets", new StoreRequest("SECOND", "Second", null))).StatusCode);
+        Assert.Equal(await SqlApiFixture.SeededStoreId(client), (await client.GetFromJsonAsync<Floor>($"/api/floors/{floor}"))!.SupermarketId);
     }
     [Fact]
     public async Task ZoneColorPersistsAndAdminLeavesStaffingBaselineAtDefault()

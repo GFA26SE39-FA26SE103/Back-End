@@ -17,22 +17,19 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
         UseCase.Viewer(current);
         return UseCase.Found(await store.Find<T>(id, ct));
     }
-    public Task<Store> SaveStore(Guid? id, StoreRequest r, CancellationToken ct)
+    public Task<Store> UpdateStore(Guid id, StoreRequest r, CancellationToken ct)
     {
         UseCase.Admin(current);
         return store.Transaction(async () =>
         {
-            var all = await store.List<Store>(ct: ct);
-            if (id is null && all.Count > 0)
-                throw new ApplicationException("SINGLE_BRANCH", "Only one supermarket is supported in this increment.");
-            var x = id is null ? new Store { SupermarketId = Guid.NewGuid() } : UseCase.Found(await store.Find<Store>(id.Value, ct));
+            var x = UseCase.Found(await store.Find<Store>(id, ct));
             x.Code = Rules.Text(r.Code, 50, "Code");
             x.Name = Rules.Text(r.Name, 150, "Name");
             Rules.Optional(r.Address, 500, "Address");
             x.Address = r.Address;
             Rules.Status(r.Status, "ACTIVE", "INACTIVE");
             x.Status = r.Status;
-            await Save(x, id, ct);
+            await store.Update(x, ct);
             return x;
         }, ct);
     }
