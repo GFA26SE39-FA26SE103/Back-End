@@ -1,3 +1,9 @@
+# Optional monitoring SQL proof tool removed — 2026-12-11
+
+- Removed the standalone `tools/Mf02MonitoringSqlProof` console project at the user's request. It was not part of `Supermarket.sln`, the API project references, Docker runtime image or GitHub workflows. Historical proof entries below remain as records of earlier runs.
+- SQL integration tests under `tests/Supermarket.Tests` remain. No shared database, runtime API or deployment configuration was changed by this tool removal.
+- Release solution build (`dotnet build Supermarket.sln -c Release --no-restore --disable-build-servers -p:UseSharedCompilation=false`): **passed, 0 warnings, 0 errors**. Diff whitespace checks passed. No tests were rerun locally for this standalone tool removal. Per the user's confirmed decision, all GitHub workflow files and the existing SQL integration job remain unchanged.
+
 # Seed-provisioned Store; runtime creation removed — 2026-12-11
 
 - Removed `POST /api/supermarkets` and the application create branch. Existing Store reads and Admin metadata updates remain, as do Floor/Zone creation and the other spatial setup routes. Swagger no longer advertises Store creation.
