@@ -130,6 +130,44 @@ public sealed class MonitoringIncidentWriterTests
         }
     }
 
+    /// <summary>Report 5 IT-FE03-011 / IT-FE04-003: the configured 30-second cooldown blocks a new episode until exactly 30 s after the clear.</summary>
+    [Theory]
+    [InlineData(29_999, true)]
+    [InlineData(30_000, false)]
+    public async Task ThirtySecondCooldownBlocksANewEpisodeUntilItsExactBoundary(int elapsedMs, bool suppressed)
+    {
+        var w = new CooldownWorld(cooldownSec: 30);
+        var cleared = w.Ended(w.Rule.RuleId, w.Zone.ZoneId);
+        w.Store.Values.Add(cleared);
+        w.Clock.UtcNow = w.EndedAt.AddMilliseconds(elapsedMs);
+        var result = await w.Writer().Apply(w.Command(1, "CRITICAL"), default);
+        Assert.Equal(suppressed ? "COOLDOWN" : "THRESHOLD_SUSTAINED", result.Reason);
+        Assert.Equal(suppressed ? 1 : 2, w.Store.Values.OfType<OperationalEvent>().Count());
+        Assert.Equal(suppressed ? 0 : 1, w.Responder.RaisedCount);
+        // The cleared historical episode is never rewritten.
+        Assert.Equal("CLEARED", cleared.Status);
+        Assert.Equal(w.EndedAt, cleared.ClearedAt);
+    }
+
+    /// <summary>Report 5 IT-FE03-009: a CRITICAL qualification from a clean state opens one CRITICAL episode without a WARNING first, and repeats do not duplicate it.</summary>
+    [Fact]
+    public async Task DirectCriticalQualificationOpensOneEpisodeWithoutAPriorWarning()
+    {
+        var w = new CooldownWorld();
+        var first = await w.Writer().Apply(w.Command(1, "CRITICAL"), default);
+        var episode = Assert.Single(w.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal(first.OperationalEventId, episode.EventId);
+        Assert.Equal("CRITICAL", episode.Priority);
+        Assert.Equal("ACTIVE", episode.Status);
+        Assert.Equal(1, w.Responder.RaisedCount);
+        w.Clock.UtcNow = w.Clock.UtcNow.AddSeconds(2);
+        await w.Writer().Apply(w.Command(2, "CRITICAL"), default);
+        w.Clock.UtcNow = w.Clock.UtcNow.AddSeconds(2);
+        await w.Writer().Apply(w.Command(3, "CRITICAL"), default);
+        Assert.Single(w.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal(1, w.Responder.RaisedCount);
+    }
+
     [Fact]
     public async Task CooldownUsesLatestClearOnlyForTheSameRuleAndZone()
     {
@@ -183,11 +221,12 @@ public sealed class MonitoringIncidentWriterTests
         public readonly DateTime EndedAt = new(2026, 12, 10, 0, 0, 0, DateTimeKind.Utc);
         public readonly MutableClock Clock = new();
         public readonly RecordingResponder Responder = new();
-        public readonly MonitoringRuleSnapshot Rule = new(Guid.NewGuid(), null, "CONGESTION", "Congestion", "PEOPLE_COUNT", "PEOPLE", 1, 2, 1, 10, Guid.NewGuid(), "CONGESTION", 1);
+        public readonly MonitoringRuleSnapshot Rule;
         public readonly MonitoringZoneSnapshot Zone;
         private readonly Guid session = Guid.NewGuid();
-        public CooldownWorld()
+        public CooldownWorld(int cooldownSec = 10)
         {
+            Rule = new(Guid.NewGuid(), null, "CONGESTION", "Congestion", "PEOPLE_COUNT", "PEOPLE", 1, 2, 1, cooldownSec, Guid.NewGuid(), "CONGESTION", 1);
             Clock.UtcNow = EndedAt;
             Zone = new(Guid.NewGuid(), "Beverage", Guid.NewGuid(), EndedAt, [], .5m, [Rule]);
         }

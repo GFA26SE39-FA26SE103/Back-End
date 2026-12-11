@@ -8,7 +8,10 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
         string email = request.Email.Trim().ToLowerInvariant();
         var user = (await store.List<UserAccount>(u => u.Email == email, ct)).SingleOrDefault();
         if (user is null || user.Status is not ("ACTIVE" or AccountOnboarding.PendingActivation) || !passwords.Verify(user.PasswordHash, request.Password))
+        {
+            await AuditFailedLogin(email, user, ct);
             throw new ApplicationException("INVALID_CREDENTIALS", "Email or password is invalid.", 401);
+        }
         var view = await View(user, ct);
         if (AccountOnboarding.IsTemporary(user.PasswordHash) || user.Status == AccountOnboarding.PendingActivation)
         {
@@ -17,6 +20,30 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
         }
         return tokens.Issue(view, user.PasswordHash);
     }
+    public const string LoginFailedAction = "LOGIN_FAILED";
+
+    /// <summary>
+    /// Records a failed sign-in (BR-59): action, the typed e-mail, the matched account if any and the time; never the password.
+    /// Best effort: an audit write failure must not change the public INVALID_CREDENTIALS response.
+    /// </summary>
+    private async Task AuditFailedLogin(string email, UserAccount? user, CancellationToken ct)
+    {
+        try
+        {
+            await store.Transaction(async () =>
+            {
+                await store.Add(new AuditLog
+                {
+                    AuditLogId = Guid.NewGuid(), UserId = user?.UserId, Action = LoginFailedAction, EntityType = "UserAccount",
+                    EntityId = user?.UserId, NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { email = email.Length <= 255 ? email : email[..255] }),
+                    CreatedAt = DateTime.UtcNow, ResultStatus = "FAILED"
+                }, ct);
+                return 0;
+            }, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { }
+    }
+
     public async Task<UserView> Me(CancellationToken ct) => await View(UseCase.Found(await store.Find<UserAccount>(current.UserId, ct)), ct);
     public Task<List<Role>> Roles(CancellationToken ct)
     {

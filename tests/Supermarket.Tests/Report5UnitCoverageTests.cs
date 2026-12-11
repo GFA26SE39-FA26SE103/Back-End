@@ -141,6 +141,31 @@ public sealed class Report5UnitCoverageTests
         Assert.Equal("INVALID_RULE_TARGET", Assert.Throws<DomainException>(() => MonitoringPolicy.Validate(rule, type)).Code);
     }
 
+    /// <summary>Report 5 IT-FE12-014: a failed sign-in is audited with action, actor and time, and never with the password.</summary>
+    [Fact]
+    public async Task FailedSignInIsAuditedWithoutThePassword()
+    {
+        var store = new MonitoringSetupTests.MemoryStore();
+        var userId = Guid.NewGuid();
+        store.Values.Add(new UserAccount { UserId = userId, Email = "staff@test.local", Status = "ACTIVE", PasswordHash = "valid-hash" });
+        var accounts = new Accounts(store, new MonitoringSetupTests.User("STAFF"), new Passwords(), new Tokens());
+
+        var wrong = await Assert.ThrowsAsync<AppError>(() => accounts.Login(new("Staff@Test.local", "Wrong-Password-123!"), default));
+        var unknown = await Assert.ThrowsAsync<AppError>(() => accounts.Login(new("nobody@test.local", "Other-Secret-456!"), default));
+
+        Assert.Equal("INVALID_CREDENTIALS", wrong.Code);
+        Assert.Equal("INVALID_CREDENTIALS", unknown.Code);
+        var audits = store.Values.OfType<AuditLog>().ToList();
+        Assert.Equal(2, audits.Count);
+        Assert.All(audits, a => { Assert.Equal("LOGIN_FAILED", a.Action); Assert.Equal("FAILED", a.ResultStatus); Assert.NotEqual(default, a.CreatedAt); });
+        Assert.Equal(userId, audits[0].UserId);
+        Assert.Null(audits[1].UserId);
+        var all = string.Join("|", audits.Select(a => a.NewValuesJson + a.OldValuesJson + a.Reason));
+        Assert.DoesNotContain("Wrong-Password-123!", all);
+        Assert.DoesNotContain("Other-Secret-456!", all);
+        Assert.DoesNotContain("valid-hash", all);
+    }
+
     private sealed class Passwords : IPasswordService
     {
         public string Hash(string password) => "valid-hash";

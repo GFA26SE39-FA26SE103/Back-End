@@ -52,6 +52,20 @@ public sealed class OperationalSlaPolicyTests
         Assert.Equal(45, await w.Dispatch.OfferTimeout(task, default));
     }
 
+    /// <summary>Report 5 IT-FE03-009: an Event that qualifies directly at CRITICAL gets exactly one Task; repeated CRITICAL observations add none.</summary>
+    [Fact]
+    public async Task DirectCriticalEventCreatesExactlyOneTaskWithoutAWarningStep()
+    {
+        var w = new World(); w.Event.Priority = "CRITICAL";
+        await w.Dispatch.Raised(w.Event, null, default);
+        await w.Dispatch.Raised(w.Event, "CRITICAL", default);
+        await w.Dispatch.Raised(w.Event, "CRITICAL", default);
+        var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
+        Assert.Equal(w.Event.EventId, task.EventId);
+        Assert.Equal(w.Policy.PolicyId, task.SlaPolicyId);
+        Assert.DoesNotContain(w.Store.Values.OfType<Notification>(), n => n.NotificationType == "OPERATIONAL_EVENT_WARNING");
+    }
+
     [Fact]
     public async Task WarningEscalationUsesCurrentPolicyAndLaterEditsKeepTheCreatedTaskSnapshot()
     {
