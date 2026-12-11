@@ -57,5 +57,4 @@ public partial class Camera
 
     public virtual ICollection<OperationalEvent> OperationalEvents { get; set; } = new List<OperationalEvent>();
 
-    public virtual ICollection<ZoneMetric> ZoneMetrics { get; set; } = new List<ZoneMetric>();
 }

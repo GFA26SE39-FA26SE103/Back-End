@@ -9,7 +9,7 @@ try {
         'Role','UserAccount','Supermarket','Floor','Zone',
         'Camera','CameraConnection','CameraZoneMapping','CameraHealthEvent',
         'CheckoutCounter','CameraCheckoutMapping',
-        'MonitoringConfiguration','MonitoringRule','OperationalEventType','OperationalEvent','ZoneMetric',
+        'MonitoringConfiguration','MonitoringRule','OperationalEventType','OperationalEvent',
         'IncidentType','Incident','IncidentMedia','StaffReport','StaffReportMedia',
         'StaffSpecialty','TaskType','Task','TaskOffer','TaskAssignmentHistory','TaskEvidence',
         'Shift','ShiftAssignment','StaffZoneAssignment','StaffUnavailability','ShiftSwapRequest','ZoneAdjacency',

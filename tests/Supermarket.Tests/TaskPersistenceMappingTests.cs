@@ -11,6 +11,19 @@ namespace Supermarket.Tests;
 public sealed class TaskPersistenceMappingTests
 {
     [Fact]
+    public void RuntimeEfModelHasNoUnusedZoneMetricTableButKeepsOperationalMeasurements()
+    {
+        using var db = Context();
+        var tables = db.Model.GetEntityTypes().Select(entity => entity.GetTableName()).ToArray();
+        Assert.DoesNotContain("ZoneMetric", tables);
+        Assert.Contains("Zone", tables);
+        Assert.Contains("Camera", tables);
+        Assert.Contains("OperationalEvent", tables);
+        var operationalEvent = db.Model.FindEntityType(typeof(Supermarket.Infrastructure.Persistence.Scaffolded.OperationalEvent))!;
+        Assert.Equal("metric_value", operationalEvent.FindProperty("MetricValue")!.GetColumnName());
+    }
+
+    [Fact]
     public void RuntimeEfModelHasNoLegacyResponsePolicyTables()
     {
         using var db = Context();

@@ -94,23 +94,6 @@ var configurations = await db.MonitoringConfigurations.AsNoTracking()
     })
     .OrderBy(configuration => configuration.ZoneId)
     .ToArrayAsync();
-var recentMetrics = await db.ZoneMetrics.AsNoTracking()
-    .OrderByDescending(metric => metric.CreatedAt)
-    .Take(20)
-    .Select(metric => new
-    {
-        metric.MetricId,
-        metric.ZoneId,
-        metric.CameraId,
-        metric.MetricType,
-        metric.MetricValue,
-        metric.Unit,
-        metric.PeriodStart,
-        metric.PeriodEnd,
-        metric.CreatedAt,
-        metric.ConfigVersion
-    })
-    .ToArrayAsync();
 var recentOperationalEvents = await db.OperationalEvents.AsNoTracking()
     .OrderByDescending(operationalEvent => operationalEvent.UpdatedAt)
     .Take(20)
@@ -143,7 +126,7 @@ var readiness = saved.Select(snapshot => new
 if (readinessOnly)
 {
     Console.WriteLine(JsonSerializer.Serialize(new
-        { checkedAtUtc = clock.UtcNow, cameras, zones, mappings, configurations, monitoringSnapshots = readiness, recentMetrics, recentOperationalEvents },
+        { checkedAtUtc = clock.UtcNow, cameras, zones, mappings, configurations, monitoringSnapshots = readiness, recentOperationalEvents },
         new JsonSerializerOptions { WriteIndented = true }));
     return;
 }

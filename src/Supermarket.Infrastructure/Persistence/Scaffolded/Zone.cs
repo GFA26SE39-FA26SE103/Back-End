@@ -53,5 +53,4 @@ public partial class Zone
 
     public virtual ICollection<ZoneAdjacency> ZoneAdjacencyZones { get; set; } = new List<ZoneAdjacency>();
 
-    public virtual ICollection<ZoneMetric> ZoneMetrics { get; set; } = new List<ZoneMetric>();
 }
