@@ -124,6 +124,28 @@ public sealed class ManagerDashboardTests
     }
 
     [Fact]
+    public async Task RecordedSourcesDoNotCountAsStoreCamerasAndUnplacedLiveCamerasRemainVisible()
+    {
+        var (store, floor, _) = Seed();
+        var live = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "ACTIVE", Code = "LIVE",
+            Name = "Recorded video", MapX = 0.2m, MapY = 0.3m };
+        var missing = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "ACTIVE", Code = "UNPLACED" };
+        var recorded = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "ACTIVE", Code = "DEMO",
+            HealthStatus = "OFFLINE", LastSeenAt = Now.AddMinutes(-1) };
+        var inactiveRecorded = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "INACTIVE" };
+        store.Values.AddRange([live, missing, recorded, inactiveRecorded,
+            new CameraConnection { CameraId = live.CameraId, SourceType = "LIVE" },
+            new CameraConnection { CameraId = recorded.CameraId, SourceType = "RECORDED", IsEnabled = true },
+            new CameraConnection { CameraId = inactiveRecorded.CameraId, SourceType = "RECORDED" }]);
+        var result = await Service(store).Get(default);
+        Assert.Equal(new DashboardCameraSummary(2, 0, 0, 0, 2, 0), result.CameraSummary);
+        Assert.Equal(2, result.CameraAttention.Length);
+        Assert.True(Assert.Single(result.CameraAttention, row => row.CameraId == live.CameraId).IsPlaced);
+        Assert.False(Assert.Single(result.CameraAttention, row => row.CameraId == missing.CameraId).IsPlaced);
+        Assert.DoesNotContain(result.CameraAttention, row => row.CameraId == recorded.CameraId);
+    }
+
+    [Fact]
     public async Task MissingStoreOrUnavailableSchemaFailsInsteadOfReturningSuccessfulZeros()
     {
         await Assert.ThrowsAsync<AppError>(() => Service(new()).Get(default));
