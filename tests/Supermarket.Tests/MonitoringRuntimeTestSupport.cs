@@ -37,7 +37,7 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
         var login=await Read<LoginResponse>(await Client.PostAsJsonAsync("/api/auth/login",new LoginRequest(SqlApiFixture.AdminEmail,SqlApiFixture.AdminPassword)));
         Client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",login.AccessToken);
     }
-    public async Task<(Camera Camera,ZoneView Zone,MonitoringConfigurationView Config)> Configure(int clearDurationSec=60)
+    public async Task<(Camera Camera,ZoneView Zone,MonitoringConfigurationView Config)> Configure(int clearDurationSec=60, bool recorded=true)
     {
         var stores=(await Client.GetFromJsonAsync<JsonElement[]>("/api/supermarkets"))!;
         var supermarket=stores.Length==0?(await Read<JsonElement>(await Client.PostAsJsonAsync("/api/supermarkets",new StoreRequest("TEST","Runtime test",null)))).GetProperty("supermarketId").GetGuid():stores[0].GetProperty("supermarketId").GetGuid();
@@ -48,7 +48,8 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
         await Read<ConnectionView>(await Client.PutAsJsonAsync(connection,new ConnectionRequest("LIVE","HTTP","http://runtime.test/video")));
         await Read<ConnectionView>(await Client.PostAsync(connection+"/test",null)); await Read<ConnectionView>(await Client.PostAsync(connection+"/enable",null));
         // A recorded URI in an isolated fixture, with fake AI; no uploaded/user video is changed.
-        await Execute("UPDATE dbo.CameraConnection SET source_type='RECORDED',protocol='FILE',stream_uri='file:///C:/runtime-test/video.mp4' WHERE camera_id=@camera",("@camera",camera.CameraId));
+        if (recorded)
+            await Execute("UPDATE dbo.CameraConnection SET source_type='RECORDED',protocol='FILE',stream_uri='file:///C:/runtime-test/video.mp4' WHERE camera_id=@camera",("@camera",camera.CameraId));
         await Read<MappingView>(await Client.PutAsJsonAsync($"/api/cameras/{camera.CameraId}/zones/{zone.ZoneId}",new MappingRequest(Roi)));
         var type=(await Client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!.Single(t=>t.Code=="CONGESTION");
         var config=await Read<MonitoringConfigurationView>(await Client.PutAsJsonAsync($"/api/zones/{zone.ZoneId}/monitoring",new MonitoringRequest("Runtime config",.7m,[new(type.EventTypeId,2,4,"PEOPLE",1,30,clearDurationSec,WarningExitThreshold:1,CriticalExitThreshold:3)])));

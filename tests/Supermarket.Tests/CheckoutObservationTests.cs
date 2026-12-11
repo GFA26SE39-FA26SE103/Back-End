@@ -225,6 +225,29 @@ public sealed class CheckoutObservationTests
     }
 
     [Fact]
+    public void TwoLabeledCountersYieldHalfStaffedUntilCoverageIsLost()
+    {
+        var occupied = World();
+        var empty = new CheckoutCounterProjection(Guid.NewGuid(), [new(SourceB, CameraB, true, true)], Options);
+        for (var second = 0; second <= 15; second++)
+        {
+            var at = Start.AddSeconds(second);
+            occupied.Observe(Frame(SourceA, second, true), at);
+            empty.Observe(Frame(SourceB, second, false), at);
+        }
+        var observed = Start.AddSeconds(15);
+        var counters = new[] { occupied.Read(observed), empty.Read(observed) };
+        Assert.Equal(CheckoutPresence.Present, counters[0].Presence);
+        Assert.Equal(CheckoutPresence.Absent, counters[1].Presence);
+        var measured = CheckoutCapacity.Measure(counters, 2);
+        Assert.True(measured.Available);
+        Assert.Equal(.5m, (decimal?)measured.StaffedCounterCount / counters.Length);
+        var missing = empty.Read(observed.AddSeconds(5));
+        Assert.Equal(CheckoutPresence.Unknown, missing.Presence);
+        Assert.Null(CheckoutCapacity.Measure([counters[0], missing], 2).StaffedCounterCount);
+    }
+
+    [Fact]
     public void CapacityCountsCounterOnceAndDoesNotInventZeroForUnknown()
     {
         var p = World(true); for (var t = 0; t <= 15; t++) Observe(p, t, true, true);

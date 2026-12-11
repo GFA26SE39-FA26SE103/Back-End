@@ -1,5 +1,7 @@
 # MF-01 API contract
 
+For Report 5 ST-FE09-004 and AI-QUEUE-005, the camera monitoring-runtime endpoint retains the last `observedAt` when an active source stops producing frames. After `Monitoring:MaxObservationGapMs` a running source reports `isStale: true` and `MEASUREMENT_STALE`, with unavailable counts and rule values. The coordinator discards expired LIVE batches before evaluating rules. A fresh measurement restores the reading.
+
 ## Manager task oversight — 2026-12-10
 
 `GET /api/manager/tasks` is MANAGER-only, no-store, and returns `{items:[{task,verifiedAt}], total, page, pageSize, asOf, zones:[{zoneId,name}]}`. Optional filters: `status` (default `ACTIVE`, also `ALL` or one Task status), `zoneId`, case-insensitive title `search` (up to 200 characters), `page` (1–100000) and `pageSize` (1–100, default 25). Active means OFFERED, ACCEPTED, IN_PROGRESS and SUBMITTED. Results are scoped to Zones of the configured single supermarket, filtered before totals/pagination, and ordered by creation descending then Task ID. Zone options include historical inactive Zones in that store; selecting an outside-store Zone returns 404. No snapshot, assignment or SLA is changed by reading/filtering.
@@ -485,6 +487,16 @@ Team decision 11/11/2026: SLA priority stays `LOW` / `MEDIUM` / `HIGH` / `CRITIC
 | ADMIN | `GET /api/admin/audit-logs/{auditLogId}` | Một entry; không có thì trả 404. |
 
 API chỉ đọc. Audit log là append-only: không có route sửa hoặc xoá.
+
+# Service health (FE-12 §3.13.4, 2026-12-11)
+
+| Role | Endpoint | Mô tả |
+|---|---|---|
+| ADMIN | `GET /api/admin/service-health` | Trạng thái lần check gần nhất của Backend, AI, Database, Cache, Notifications: `status` (`HEALTHY/DEGRADED/UNAVAILABLE/UNKNOWN`), `checkedAt` (giờ store), `responseMs`, `severity`, `summary` an toàn, `reference`. Lần check cũ hơn 2 chu kỳ + timeout trả `UNKNOWN`. `issues` gồm event đang mở và 50 event đã resolve gần nhất; DB lỗi thì `historyAvailable=false`. `Cache-Control: no-store`. |
+| ADMIN | `POST /api/admin/service-health/check` | Chạy check ngay rồi trả cùng dạng như GET. |
+
+Worker `ServiceHealth` chạy mỗi `IntervalSeconds` (mặc định 30). DEGRADED hoặc UNAVAILABLE liên tiếp `FailuresToOpen` lần (mặc định 2) mở hoặc cập nhật một `ServiceHealthEvent`; HEALTHY liên tiếp `SuccessesToResolve` lần (mặc định 2) resolve event đó. UNKNOWN làm đứt chuỗi. Event dịch vụ không tạo Incident. Chi tiết lỗi kỹ thuật chỉ ghi log kèm reference, không trả cho client.
+
 
 # Monitoring rule dual thresholds (hysteresis)
 

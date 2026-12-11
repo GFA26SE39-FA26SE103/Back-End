@@ -13,7 +13,24 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     private readonly Dictionary<Guid,Job> jobs=[];
     private readonly ConcurrentDictionary<Guid,MonitoringCameraRuntimeView> views=new();
     private readonly SemaphoreSlim gate=new(1,1);
-    public MonitoringCameraRuntimeView? Get(Guid cameraId)=>views.GetValueOrDefault(cameraId);
+    public MonitoringCameraRuntimeView? Get(Guid cameraId)
+    {
+        var view = views.GetValueOrDefault(cameraId);
+        if (view is not { State: "RUNNING", ObservedAt: { } observed } || !ObservationExpired(observed))
+            return view;
+        return view with
+        {
+            IsStale = true, Reason = "MEASUREMENT_STALE",
+            Zones = view.Zones.Select(zone => zone with
+            {
+                PeopleCount = null, QueueCount = null, LanePeopleCount = null,
+                Rules = zone.Rules.Select(rule => rule with { MetricValue = null, CurrentLevel = null }).ToArray()
+            }).ToArray()
+        };
+    }
+
+    private bool ObservationExpired(DateTime observed) =>
+        clock.UtcNow - observed > TimeSpan.FromMilliseconds(options.MaxObservationGapMs);
     public bool IsMonitoringOwned(Guid cameraId)=>views.TryGetValue(cameraId,out var view) && (view.HasCheckoutMonitoring || view.Zones.Any(z=>z.ConfigurationStatus=="ACTIVE"));
 
     public async Task Replay(Guid cameraId, Guid completedSessionId, CancellationToken ct)
@@ -125,6 +142,15 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                     {
                         if(batch.Sequence<=job.Sequence) continue;
                         if(batch.ConfigurationFingerprint!=snapshot.Fingerprint) { job.Sequence=batch.Sequence; continue; }
+                        if (snapshot.Connection.SourceType == "LIVE" && ObservationExpired(batch.CapturedAt))
+                        {
+                            job.Sequence = batch.Sequence;
+                            job.SourceMs = null;
+                            job.RuleStates.Clear();
+                            job.Samples.Clear();
+                            checkout?.Unavailable(snapshot.CameraId);
+                            continue;
+                        }
                         var gap=job.SourceMs is { } ms && (batch.SourceElapsedMs<ms || snapshot.Connection.SourceType=="LIVE" && batch.SourceElapsedMs-ms>options.MaxObservationGapMs);
                         foreach(var zone in snapshot.Zones)
                         {
@@ -257,7 +283,11 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     {
         var started=await ai.Start(snapshot,job.OwnerId,ct);
         job.Started=true; job.AppliedFingerprint=snapshot.Fingerprint; job.AppliedSource=Source(snapshot.Connection); job.AnnotationContext=started.AnnotationContext;
-        if(job.SessionId!=started.SessionId) { job.SessionId=started.SessionId; job.Sequence=0; job.RuleStates.Clear(); job.Samples.Clear(); }
+        if(job.SessionId!=started.SessionId)
+        {
+            job.SessionId=started.SessionId; job.Sequence=0; job.RuleStates.Clear(); job.Samples.Clear();
+            job.ObservedAt=null; job.SourceMs=null; job.Measurements.Clear(); job.RuleViews.Clear(); job.LastBatch=null;
+        }
     }
     private void Error(Job job,string code,bool resetContinuity=true)
     {

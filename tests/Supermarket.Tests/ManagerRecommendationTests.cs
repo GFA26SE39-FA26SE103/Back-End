@@ -91,6 +91,45 @@ public sealed class ManagerRecommendationTests
     }
 
     [Fact]
+    public async Task ZoneFilterAndManagerDecisionsLeaveOperationalRecordsUntouched()
+    {
+        var world = new World();
+        var zoneA = world.Event.ZoneId;
+        var zoneB = Guid.NewGuid();
+        foreach (var zone in new[] { zoneA, zoneB })
+            foreach (var hoursAgo in new[] { 1, 2 })
+                world.History.Rows.Add(new(zone, zone == zoneA ? "A" : "B", "LONG_QUEUE", "Queue",
+                    Now.AddHours(-hoursAgo), Guid.NewGuid(), SourceKind: "LIVE"));
+        world.History.Rows.Add(new(zoneA, "A", "LONG_QUEUE", "Queue", Now.AddDays(-1), Guid.NewGuid(), SourceKind: "LIVE"));
+        world.Store.Values.AddRange([new WorkTask(), new TaskOffer(), new Notification(), new ShiftAssignment(),
+            new SlaPolicy { PolicyId = Guid.NewGuid(), Version = 3 }]);
+        string OperationalSnapshot() => JsonSerializer.Serialize(world.Store.Values.Where(
+            row => row is WorkTask or TaskOffer or Notification or ShiftAssignment or SlaPolicy).Cast<object>().ToArray());
+        var before = OperationalSnapshot();
+
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var day = DateOnly.FromDateTime(Now);
+        var filter = new HistoricalRecommendationQuery(day, day, zoneA, Source: "EVENTS");
+        var selected = Assert.Single((await Analyze(manager, filter)).Recommendations);
+        Assert.Equal(zoneA, selected.ZoneId);
+        Assert.Equal(2, selected.HistoricalEvidence!.EventCount);
+        Assert.Equal(1, selected.HistoricalEvidence.DaysWithEvents);
+        var all = (await Analyze(manager, filter with { ZoneId = null })).Recommendations;
+        Assert.Equal(2, all.Length);
+        Assert.All(all, row => Assert.Equal(2, row.HistoricalEvidence!.EventCount));
+        Assert.Equal(before, OperationalSnapshot());
+        var accepted = Assert.Single(all, row => row.ZoneId == zoneA);
+        var dismissed = Assert.Single(all, row => row.ZoneId == zoneB);
+        using var accept = await manager.PostAsJsonAsync($"{Route}/{accepted.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
+        accept.EnsureSuccessStatusCode();
+        Assert.Equal(before, OperationalSnapshot());
+        using var dismiss = await manager.PostAsJsonAsync($"{Route}/{dismissed.RecommendationId}/decision", new RecommendationDecision("DISMISSED", "Reviewed on site"));
+        dismiss.EnsureSuccessStatusCode();
+        Assert.Equal(before, OperationalSnapshot());
+    }
+
+    [Fact]
     public async Task HistoryUsesIndependentEpisodesAndRevalidatesThemBeforeAcceptance()
     {
         var world = new World();

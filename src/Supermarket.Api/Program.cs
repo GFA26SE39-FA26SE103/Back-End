@@ -235,9 +235,10 @@ builder.Services.AddScoped<NotificationSettings>();
 builder.Services.AddScoped<UserDevices>();
 builder.Services.AddScoped<IPushDispatchStore, EfPushDispatchStore>();
 builder.Services.AddScoped<PushDispatch>();
-builder.Services.AddSingleton<IPushSender>(services => FirebasePushSender.Create(
+builder.Services.AddSingleton(services => FirebasePushSender.Create(
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<FirebaseOptions>>().Value,
     services.GetRequiredService<ILogger<FirebasePushSender>>()));
+builder.Services.AddSingleton<IPushSender>(s => s.GetRequiredService<FirebasePushSender>());
 builder.Services.AddSingleton(services => new NotificationCapabilities(services.GetRequiredService<IPushSender>().Configured));
 builder.Services.AddHostedService<PushDeliveryWorker>();
 builder.Services.AddResponsePolicyManagement();
@@ -319,6 +320,24 @@ builder.Services.AddHttpClient<IFrameHealthAnalyzer, AiFrameHealthClient>((servi
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
 });
 builder.Services.AddHostedService<CameraHealthWorker>();
+builder.Services.AddOptions<ServiceHealthOptions>().Bind(builder.Configuration.GetSection("ServiceHealth"))
+    .Validate(o => o.IntervalSeconds is >= 5 and <= 3600 && o.TimeoutSeconds is >= 1 and <= 30
+        && o.SlowMilliseconds > 0 && o.SlowMilliseconds < o.TimeoutSeconds * 1000
+        && o.FailuresToOpen is >= 2 and <= 100 && o.SuccessesToResolve is >= 2 and <= 100
+        && (o.ResolvedRetentionDays == null || o.ResolvedRetentionDays is >= 1 and <= 3650),
+        "ServiceHealth timing, retention or observation thresholds are invalid.").ValidateOnStart();
+builder.Services.AddSingleton(s => s.GetRequiredService<IOptions<ServiceHealthOptions>>().Value);
+builder.Services.AddHttpClient("service-health-ai", (s, client) =>
+{
+    client.BaseAddress = new Uri(s.GetRequiredService<IOptions<AiPreviewOptions>>().Value.BaseUrl);
+    client.MaxResponseContentBufferSize = 4096;
+    client.Timeout = Timeout.InfiniteTimeSpan;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<ServiceHealthState>();
+builder.Services.AddScoped<IServiceProbe, SystemServiceProbe>();
+builder.Services.AddScoped<IServiceHealthHistory, EfServiceHealthHistory>();
+builder.Services.AddScoped<ServiceHealth>();
+builder.Services.AddHostedService<ServiceHealthWorker>();
 builder.Services.AddHttpClient<IAiMonitoringClient,AiMonitoringClient>((services,client)=> {
     var options=services.GetRequiredService<Microsoft.Extensions.Options.IOptions<AiPreviewOptions>>().Value;
     client.BaseAddress=new Uri(options.BaseUrl); client.Timeout=TimeSpan.FromSeconds(options.TimeoutSeconds);

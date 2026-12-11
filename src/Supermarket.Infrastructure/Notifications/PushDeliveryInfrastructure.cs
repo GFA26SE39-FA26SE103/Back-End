@@ -24,6 +24,13 @@ public sealed class FirebasePushSender : IPushSender
     private FirebasePushSender(FirebaseMessaging? messaging) => this.messaging = messaging;
     public bool Configured => messaging is not null;
 
+    // FCM validates authentication and payload without delivering a notification to any device.
+    public Task ValidateDelivery(CancellationToken ct) => messaging!.SendAsync(new Message
+    {
+        Topic = "service-health",
+        Data = new Dictionary<string, string> { ["probe"] = "health" }
+    }, dryRun: true, ct);
+
     public static FirebasePushSender Create(FirebaseOptions options, ILogger<FirebasePushSender> log)
     {
         if (!options.Enabled || string.IsNullOrWhiteSpace(options.ProjectId)) return new(null);
