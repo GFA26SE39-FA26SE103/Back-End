@@ -93,8 +93,6 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<ZoneAdjacency> ZoneAdjacencies { get; set; }
 
-    public virtual DbSet<ZoneMetric> ZoneMetrics { get; set; }
-
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<AuditLog>(entity =>
@@ -2017,51 +2015,6 @@ public partial class AppDbContext : DbContext
                 .HasForeignKey(d => d.ZoneId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("FK_ZoneAdjacency_Zone");
-        });
-
-        modelBuilder.Entity<ZoneMetric>(entity =>
-        {
-            entity.HasKey(e => e.MetricId);
-
-            entity.ToTable("ZoneMetric");
-
-            entity.HasIndex(e => new { e.ZoneId, e.MetricType, e.PeriodStart }, "IX_ZoneMetric_Zone_Type_Period").IsDescending(false, false, true);
-
-            entity.Property(e => e.MetricId)
-                .HasDefaultValueSql("(newsequentialid())", "DF_ZoneMetric_Id")
-                .HasColumnName("metric_id");
-            entity.Property(e => e.CameraId).HasColumnName("camera_id");
-            entity.Property(e => e.ConfigVersion).HasColumnName("config_version");
-            entity.Property(e => e.CreatedAt)
-                .HasPrecision(3)
-                .HasDefaultValueSql("(sysutcdatetime())", "DF_ZoneMetric_CreatedAt")
-                .HasColumnName("created_at");
-            entity.Property(e => e.MetadataJson).HasColumnName("metadata_json");
-            entity.Property(e => e.MetricType)
-                .HasMaxLength(100)
-                .HasColumnName("metric_type");
-            entity.Property(e => e.MetricValue)
-                .HasColumnType("decimal(18, 4)")
-                .HasColumnName("metric_value");
-            entity.Property(e => e.PeriodEnd)
-                .HasPrecision(3)
-                .HasColumnName("period_end");
-            entity.Property(e => e.PeriodStart)
-                .HasPrecision(3)
-                .HasColumnName("period_start");
-            entity.Property(e => e.Unit)
-                .HasMaxLength(60)
-                .HasColumnName("unit");
-            entity.Property(e => e.ZoneId).HasColumnName("zone_id");
-
-            entity.HasOne(d => d.Camera).WithMany(p => p.ZoneMetrics)
-                .HasForeignKey(d => d.CameraId)
-                .HasConstraintName("FK_ZoneMetric_Camera");
-
-            entity.HasOne(d => d.Zone).WithMany(p => p.ZoneMetrics)
-                .HasForeignKey(d => d.ZoneId)
-                .OnDelete(DeleteBehavior.ClientSetNull)
-                .HasConstraintName("FK_ZoneMetric_Zone");
         });
 
         OnModelCreatingPartial(modelBuilder);

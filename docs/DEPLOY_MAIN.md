@@ -67,4 +67,12 @@ Both endpoints should return `READY`. The workflow changes the backend image. SQ
 
 After readiness succeeds, [image retention](DEPLOY_IMAGE_RETENTION.md) keeps the running Main/Dev images and two successful rollback versions per environment, then removes old unused backend images. Main and Dev share a lock around pull, rollout and cleanup. Initialize both retention files before first use; missing/invalid state skips cleanup with a warning. Database and other persistent volumes are never cleaned by this step.
 
+## Image transfer and deployment timing
+
+The Docker build restores packages before copying application source. Published third-party managed/native binaries are copied into a separate runtime layer from the `Supermarket.*` assemblies, configuration and content. A source-only change can reuse the dependency layer; an upgraded package correctly changes that layer. Both layers reassemble the same publish output. FFmpeg, the non-root runtime and all required application files remain included.
+
+The first deployment of this layout still downloads its new dependency layer. Later source-only deployments should transfer a smaller application layer; network and registry throughput can still vary. An image pull has one shared 18-minute budget and at most one retry after an ordinary transfer failure. Timeouts and termination signals are not retried. The workflow allows 30 minutes for lock acquisition, transfer and rollout. The existing API keeps running until the image has been pulled and validated.
+
+Timestamped `[deploy]` messages report lock waits, image pull, image validation, Redis readiness, API rollout/readiness and retention cleanup separately, with elapsed seconds and failure exit codes. They do not print tokens or runtime environment values. Use these stages to distinguish a slow image transfer from a slow application startup. Failed rollouts retain the existing rollback behavior; these changes do not migrate SQL or reset data.
+
 From `/opt/capstone/backend-main`, run `docker compose exec -T redis redis-cli PING` to check Redis. Cache reads fall back to SQL Server if Redis is unavailable at runtime.

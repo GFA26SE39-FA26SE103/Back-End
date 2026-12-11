@@ -1,5 +1,19 @@
 # MF-01 API contract
 
+## Manager current-operations dashboard — 2026-12-11
+
+`GET /api/manager/dashboard` is MANAGER-only and sends `Cache-Control: no-store`. It returns `{asOf,timeZone,summary,cameraSummary,attentionTasks,openIssues,cameraAttention,cameras}` for the configured single supermarket. No date filter is applied: older records that remain open are included. Records dated after `asOf`, ended Events/Incidents, and terminal Tasks are excluded. Historical inactive Zones remain in scope for outstanding work; outside-store records are excluded.
+
+- `summary`: all active Events, CRITICAL Event count, open Incidents, active Tasks, Tasks awaiting acceptance, awaiting verification, distinct overdue Tasks, and total Tasks needing attention. Event alert levels remain separate from Task SLA deadlines. Incidents have no invented severity.
+- Task response is overdue only while OFFERED without acceptance; resolution is overdue for an active Task after its resolution deadline. Deadlines equal to `asOf`, absent deadlines, or deadlines before creation do not count as overdue. VERIFIED/CANCELLED Tasks do not count as outstanding. Overdue Tasks are counted once even if both deadlines passed.
+- `attentionTasks`: at most six overdue, offered or submitted Tasks, overdue first then creation time/ID. Each exposes only ID, title, Zone, status, assignee name, creation time and response/resolution overdue flags. Totals are calculated over all matching records before this display limit.
+- `openIssues`: the latest six active Events and open Incidents with distinct kinds, title, Zone, status, Event-only alert level and start time. CLOSED/DISMISSED Incidents and records with a closing timestamp are excluded.
+- `cameraSummary`: active camera counts by latest reported ONLINE/OFFLINE/DEGRADED/UNAVAILABLE state, plus inactive camera count. All registered source types, including RECORDED, are included. A missing/disabled connection or ONLINE without last-seen evidence is unavailable, not healthy. `cameras` is a preview of up to six registered cameras, active first then code/ID, with Floor, saved name/code, registration `status`, reported `healthStatus`, last-seen time and `isPlaced` (both map coordinates saved). Counts are calculated before this limit. Inactive cameras are listed separately from active health counts and display Inactive even if their last reported health was ONLINE. Legacy `cameraAttention` remains limited to six non-online active cameras; older frontend versions can still read it. No stream URLs, credentials or secret references are exposed. This is reported health, not historical uptime, source readiness or live video access. Dashboard links include both `floor` and `camera`; Manager Floor map shows selected camera details in a sidebar even without placement or an uploaded plan.
+
+This endpoint performs reads only; no dispatch, verification, health probe, audit mutation, DB migration or new Manager live-camera permission is introduced. Frontend `/manager/dashboard` automatically reloads while visible and hides stale figures on a failed read; `/manager/analytics` remains the date-filtered historical analysis/export page. Manager post-login and generic dashboard notification links now open `/manager/dashboard`.
+
+## Stale live measurements — 2026-12-11
+
 For Report 5 ST-FE09-004 and AI-QUEUE-005, the camera monitoring-runtime endpoint retains the last `observedAt` when an active source stops producing frames. After `Monitoring:MaxObservationGapMs` a running source reports `isStale: true` and `MEASUREMENT_STALE`, with unavailable counts and rule values. The coordinator discards expired LIVE batches before evaluating rules. A fresh measurement restores the reading.
 
 ## Manager task oversight — 2026-12-10

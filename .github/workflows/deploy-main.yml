@@ -34,8 +34,10 @@ jobs:
       - name: Test production rollout and rollback
         run: |
           bash -n deploy/main/deploy.sh
+          bash -n deploy/split-publish.sh
           docker compose -f deploy/main/compose.yml config --no-interpolate --quiet
           bash tests/deploy-main.test.sh
+          bash tests/split-publish.test.sh
           python3 -m unittest discover -s tests -p 'test_cleanup_images.py'
       - id: registry
         name: Set registry image name
@@ -63,7 +65,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: image
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment:
       name: production
       url: https://supermarket-api.kitsuracloud.com
