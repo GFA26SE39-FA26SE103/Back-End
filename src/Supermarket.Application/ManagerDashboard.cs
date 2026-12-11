@@ -9,9 +9,10 @@ public sealed record DashboardTask(Guid TaskId, string Title, string ZoneName, s
     DateTime CreatedAt, bool ResponseOverdue, bool ResolutionOverdue);
 public sealed record DashboardIssue(Guid Id, string Kind, string Title, string ZoneName, string Status, string? AlertLevel, DateTime Since);
 public sealed record DashboardCamera(Guid CameraId, string Code, string Name, Guid FloorId, string FloorName,
-    string HealthStatus, DateTime? LastSeenAt, bool IsPlaced);
+    string HealthStatus, DateTime? LastSeenAt, bool IsPlaced, string Status);
 public sealed record ManagerDashboardView(DateTime AsOf, string TimeZone, ManagerDashboardSummary Summary,
-    DashboardCameraSummary CameraSummary, DashboardTask[] AttentionTasks, DashboardIssue[] OpenIssues, DashboardCamera[] CameraAttention);
+    DashboardCameraSummary CameraSummary, DashboardTask[] AttentionTasks, DashboardIssue[] OpenIssues, DashboardCamera[] CameraAttention,
+    DashboardCamera[] Cameras);
 
 /// <summary>Current outstanding records, independent of creation date. This use case performs reads only.</summary>
 public sealed class ManagerDashboard(ISetupStore store, ICurrentUser current, IClock clock, StoreCalendar calendar, ITaskSchema schema)
@@ -50,22 +51,21 @@ public sealed class ManagerDashboard(ISetupStore store, ICurrentUser current, IC
         var cameras = await store.List<Camera>(row => floorIds.Contains(row.FloorId), ct);
         var cameraIds = cameras.Select(row => row.CameraId).ToList();
         var connections = (await store.List<CameraConnection>(row => cameraIds.Contains(row.CameraId), ct)).ToDictionary(row => row.CameraId);
-        // Recorded sources are for test/demo playback, not the store's camera-health overview.
-        // Keep cameras without a configured source visible as unavailable instead of manufacturing healthy coverage.
-        var storeCameras = cameras.Where(row => connections.GetValueOrDefault(row.CameraId)?.SourceType != "RECORDED").ToArray();
         var floorNames = floors.ToDictionary(row => row.FloorId, row => row.Name);
-        var cameraRows = storeCameras.Where(row => row.Status == "ACTIVE").Select(row => new DashboardCamera(row.CameraId, row.Code, row.Name,
+        var allCameraRows = cameras.Select(row => new DashboardCamera(row.CameraId, row.Code, row.Name,
             row.FloorId, floorNames[row.FloorId], CameraState(row, connections.GetValueOrDefault(row.CameraId)),
-            row.LastSeenAt is { } seen ? Utc(seen) : null, row.MapX is not null && row.MapY is not null)).ToArray();
+            row.LastSeenAt is { } seen ? Utc(seen) : null, row.MapX is not null && row.MapY is not null, row.Status)).ToArray();
+        var cameraRows = allCameraRows.Where(row => row.Status == "ACTIVE").ToArray();
         return new(now, calendar.TimeZone.Id,
             new(events.Count, events.Count(row => row.Priority == "CRITICAL"), incidents.Count, tasks.Count,
                 tasks.Count(row => row.Status == "OFFERED"), tasks.Count(row => row.Status == "SUBMITTED"),
                 taskRows.Count(row => row.ResponseOverdue || row.ResolutionOverdue), attention.Length),
             new(cameraRows.Length, cameraRows.Count(row => row.HealthStatus == "ONLINE"), cameraRows.Count(row => row.HealthStatus == "OFFLINE"),
-                cameraRows.Count(row => row.HealthStatus == "DEGRADED"), cameraRows.Count(row => row.HealthStatus == "UNAVAILABLE"), storeCameras.Length - cameraRows.Length),
+                cameraRows.Count(row => row.HealthStatus == "DEGRADED"), cameraRows.Count(row => row.HealthStatus == "UNAVAILABLE"), cameras.Count - cameraRows.Length),
             attention.Take(6).ToArray(), issues,
             cameraRows.Where(row => row.HealthStatus != "ONLINE").OrderBy(row => row.HealthStatus == "OFFLINE" ? 0 : 1)
-                .ThenBy(row => row.Code).ThenBy(row => row.CameraId).Take(6).ToArray());
+                .ThenBy(row => row.Code).ThenBy(row => row.CameraId).Take(6).ToArray(),
+            allCameraRows.OrderByDescending(row => row.Status == "ACTIVE").ThenBy(row => row.Code).ThenBy(row => row.CameraId).Take(6).ToArray());
     }
 
     private static bool Due(DateTime? deadline, DateTime created, DateTime now) => deadline is { } due && due >= created && due < now;

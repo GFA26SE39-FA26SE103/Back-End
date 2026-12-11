@@ -124,25 +124,44 @@ public sealed class ManagerDashboardTests
     }
 
     [Fact]
-    public async Task RecordedSourcesDoNotCountAsStoreCamerasAndUnplacedLiveCamerasRemainVisible()
+    public async Task IncludesRecordedAndUnplacedCamerasWhileKeepingInactiveSeparate()
     {
         var (store, floor, _) = Seed();
         var live = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "ACTIVE", Code = "LIVE",
             Name = "Recorded video", MapX = 0.2m, MapY = 0.3m };
         var missing = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "ACTIVE", Code = "UNPLACED" };
         var recorded = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "ACTIVE", Code = "DEMO",
-            HealthStatus = "OFFLINE", LastSeenAt = Now.AddMinutes(-1) };
+            HealthStatus = "ONLINE", LastSeenAt = Now.AddMinutes(-1) };
         var inactiveRecorded = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Status = "INACTIVE" };
         store.Values.AddRange([live, missing, recorded, inactiveRecorded,
             new CameraConnection { CameraId = live.CameraId, SourceType = "LIVE" },
             new CameraConnection { CameraId = recorded.CameraId, SourceType = "RECORDED", IsEnabled = true },
             new CameraConnection { CameraId = inactiveRecorded.CameraId, SourceType = "RECORDED" }]);
         var result = await Service(store).Get(default);
-        Assert.Equal(new DashboardCameraSummary(2, 0, 0, 0, 2, 0), result.CameraSummary);
+        Assert.Equal(new DashboardCameraSummary(3, 1, 0, 0, 2, 1), result.CameraSummary);
         Assert.Equal(2, result.CameraAttention.Length);
         Assert.True(Assert.Single(result.CameraAttention, row => row.CameraId == live.CameraId).IsPlaced);
         Assert.False(Assert.Single(result.CameraAttention, row => row.CameraId == missing.CameraId).IsPlaced);
         Assert.DoesNotContain(result.CameraAttention, row => row.CameraId == recorded.CameraId);
+        Assert.Contains(result.Cameras, row => row.CameraId == recorded.CameraId && row.HealthStatus == "ONLINE");
+        Assert.Equal(4, result.Cameras.Length);
+        Assert.Equal("INACTIVE", Assert.Single(result.Cameras, row => row.CameraId == inactiveRecorded.CameraId).Status);
+    }
+
+    [Fact]
+    public async Task CameraPreviewIncludesOnlineSourcesAndCapsRowsWithoutCappingTotals()
+    {
+        var (store, floor, _) = Seed();
+        for (var i = 0; i < 10; i++) {
+            var camera = new Camera { CameraId = Guid.NewGuid(), FloorId = floor, Code = $"CAM-{i:D2}",
+                Status = i < 8 ? "ACTIVE" : "INACTIVE", HealthStatus = "ONLINE", LastSeenAt = Now };
+            store.Values.AddRange([camera, new CameraConnection { CameraId = camera.CameraId, SourceType = "LIVE", IsEnabled = true }]);
+        }
+        var result = await Service(store).Get(default);
+        Assert.Equal(new DashboardCameraSummary(8, 8, 0, 0, 0, 2), result.CameraSummary);
+        Assert.Equal(6, result.Cameras.Length);
+        Assert.All(result.Cameras, row => Assert.Equal("ACTIVE", row.Status));
+        Assert.Empty(result.CameraAttention);
     }
 
     [Fact]
