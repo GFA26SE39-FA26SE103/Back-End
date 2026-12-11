@@ -29,7 +29,11 @@ case "$1" in
 {"services":{"api":{"container_name":"capstone-backend-main","ports":[{"host_ip":"192.168.1.206","published":"5081","target":8080}],"environment":{"ASPNETCORE_ENVIRONMENT":"Production","Bootstrap__Enabled":"false","ConnectionStrings__SqlServer":"Server=capstone-sqlserver,1433;Database=${MOCK_DB:-FA26SE103};Password=test-secret"}}}}
 JSON
         ;;
-      pull) exit "${MOCK_PULL_FAIL:-0}" ;;
+      pull)
+        printf 'attempt\n' >> "$MOCK_PULLS"
+        if [[ "${MOCK_PULL_FAIL_ONCE:-0}" == 1 && $(wc -l < "$MOCK_PULLS") == 1 ]]; then exit 1; fi
+        exit "${MOCK_PULL_FAIL:-0}"
+        ;;
       up)
         if [[ "${!#}" == redis ]]; then exit "${MOCK_REDIS_FAIL:-0}"; fi
         printf '%s\n' "$API_IMAGE" >> "$MOCK_UPS"
@@ -48,6 +52,14 @@ if [[ "$API_IMAGE" == "$NEXT_IMAGE" ]]; then exit "${MOCK_READY_FAIL:-0}"; fi
 exit 0
 MOCK
 printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/flock"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/sleep"
+cat > "$scratch/bin/timeout" <<'MOCK'
+#!/usr/bin/env bash
+[[ "$1 $2" == '--signal=TERM --kill-after=10s' && "$3" -gt 0 && "$3" -le 1080 ]]
+[[ "${MOCK_PULL_TIMEOUT:-0}" == 0 ]] || exit 124
+shift 3
+exec "$@"
+MOCK
 chmod +x "$scratch/bin/"*
 
 export NEXT_IMAGE="ghcr.io/gfa26se39-fa26se103/back-end@sha256:$(printf 'a%.0s' {1..64})"
@@ -68,6 +80,7 @@ prepare() {
   printf 'Jwt__Key=test-secret\n' > "$root/api.env"
   export MOCK_CALLS="$root/calls" MOCK_UPS="$root/ups" MOCK_COMPOSE_FILES="$root/compose-files"
   export MOCK_CLEANUP="$root/cleanup"
+  export MOCK_PULLS="$root/pull-attempts"
   cat > "$release/cleanup-images.py" <<'MOCK'
 import os, pathlib, sys
 root = pathlib.Path(__file__).parents[2]
@@ -76,7 +89,7 @@ assert (root / 'compose.yml').read_text() == (pathlib.Path(__file__).parent / 'c
 pathlib.Path(os.environ['MOCK_CLEANUP']).write_text(' '.join(sys.argv[1:]))
 sys.exit(int(os.environ.get('MOCK_CLEANUP_FAIL', '0')))
 MOCK
-  unset MOCK_RUNNING_ID MOCK_DB MOCK_PULL_FAIL MOCK_IMAGE_FAIL MOCK_NEW_FAIL MOCK_READY_FAIL MOCK_REDIS_FAIL MOCK_ROLLBACK_FAIL MOCK_CLEANUP_FAIL
+  unset MOCK_RUNNING_ID MOCK_DB MOCK_PULL_FAIL MOCK_PULL_FAIL_ONCE MOCK_PULL_TIMEOUT MOCK_IMAGE_FAIL MOCK_NEW_FAIL MOCK_READY_FAIL MOCK_REDIS_FAIL MOCK_ROLLBACK_FAIL MOCK_CLEANUP_FAIL
 }
 
 deploy() {
@@ -148,6 +161,29 @@ expect_failure
 [[ ! -f "$MOCK_UPS" ]]
 check_cleanup
 echo 'PASS: failed image pull leaves the current container alone'
+
+[[ $(wc -l < "$MOCK_PULLS") == 2 ]]
+grep -q 'Image pull failed exit=1' "$root/output"
+grep -q 'Image pull failed exit=1 elapsed=' "$root/output"
+
+prepare transient-pull "$previous_digest"
+export MOCK_PULL_FAIL_ONCE=1
+deploy
+[[ $(wc -l < "$MOCK_PULLS") == 2 ]]
+grep -q 'Image pull finished elapsed=' "$root/output"
+grep -q 'API rollout and readiness finished elapsed=' "$root/output"
+grep -q 'Deployment finished exit=0 elapsed=' "$root/output"
+check_cleanup
+echo 'PASS: a transient pull retries once and logs pull, readiness and total timings'
+
+prepare pull-timeout "$previous_digest"
+export MOCK_PULL_TIMEOUT=1
+expect_failure
+[[ ! -e "$MOCK_PULLS" && ! -e "$MOCK_UPS" ]]
+grep -q 'Image pull failed exit=124' "$root/output"
+! grep -q 'retrying once' "$root/output"
+check_cleanup
+echo 'PASS: exhausted image-pull timeout does not retry or modify the running release'
 
 prepare redis-failure "$previous_digest"
 export MOCK_REDIS_FAIL=1

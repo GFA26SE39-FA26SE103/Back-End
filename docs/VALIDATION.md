@@ -1,3 +1,9 @@
+# Main CD image layers and transfer diagnostics — 2026-12-11
+
+- Split the unchanged third-party publish binaries from application assemblies/configuration/content, with deterministic dependency timestamps and a package-restore cache boundary. Runtime FFmpeg, non-root execution and the complete publish output are preserved. Added stage timings, one shared 18-minute pull budget and one bounded retry; increased the Main workflow allowance to 30 minutes. No database, runtime secrets or VM configuration changes.
+- Main rollout/rollback shell suite: **15 scenarios passed**, including transfer retry, timeout without API rollout, configuration guards and rollback. Publish-layer shell suite: **3 scenarios passed**, covering byte-preserving reassembly with native libraries/symlinks, stable dependency archives after source/timestamp edits, and changed dependencies/output protection. Image-retention Python suite: **13 tests passed**. Shell syntax and `git diff --check` passed.
+- Complete non-SQL backend regression on the current source: **1445 Passed, 0 Failed, 0 Skipped**. Release API publish passed. Local Docker image execution was not run because the Docker daemon was unavailable; the CI image build and production health/revision verification are separate deployment evidence. No shared SQL or live-camera acceptance is claimed by these automated tests. RP5 and Lộc's Test Report are unchanged.
+
 # Unused ZoneMetric removal — 2026-12-11
 
 - Removed ZoneMetric's scaffold entity, DbSet, mapping and Camera/Zone navigation; removed it from the scaffold table list and monitoring SQL proof's `recentMetrics` output. Generated a fresh scaffold from the updated disposable demo database and applied only the ZoneMetric removal, preserving existing custom/other mappings. No business endpoint, monitoring evaluator, Event metric, Analytics source or frontend/mobile/AI code changed.
