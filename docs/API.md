@@ -367,6 +367,7 @@ Validation is repeated at request, peer acceptance and Manager confirmation: mat
 | STAFF (B) | `POST /swap-requests/{id}/respond` | Body `{accept}`. Đồng ý: kiểm lại luật → `PENDING_MANAGER`, báo A và mọi Manager. Từ chối → `DECLINED_BY_PEER`. 409 `SWAP_NOT_PENDING`, `SWAP_EXPIRED`, `SWAP_NOT_ALLOWED`. |
 | STAFF (A hoặc B) | `POST /swap-requests/{id}/cancel` | Body `{reason?}`. A: khi `PENDING_PEER`/`PENDING_MANAGER`; B: chỉ khi `PENDING_MANAGER`. Lưu `cancelled_by/at/reason`, báo bên còn lại (và Manager nếu đang chờ duyệt). |
 | MANAGER | `GET /swap-requests?status=` | Mặc định `PENDING_MANAGER`, sắp theo hạn gần nhất; nhận danh sách status hoặc `ALL`, tối đa 200. |
+| MANAGER | `GET /swap-requests?status=&page=1&pageSize=10` | Optional paging returns `{items,total,page,pageSize}` per status filter. Pages start at 1. Maximum page size is 200. |
 | MANAGER | `POST /swap-requests/{id}/approve` | Body `{note?}`. Kiểm lại toàn bộ luật rồi đổi ca nguyên tử; lưu `decided_by/at`, `decision_note`. |
 | MANAGER | `POST /swap-requests/{id}/reject` | Body `{note}` bắt buộc (422 `INVALID_FIELD` nếu trống). |
 | MANAGER | `GET /swap-requests/{id}/manager-candidates` | Chỉ cho request `PENDING_MANAGER` chưa có target; trả Staff đủ điều kiện, `weeklyHoursAfter` và cờ khuyến nghị 40 giờ. |

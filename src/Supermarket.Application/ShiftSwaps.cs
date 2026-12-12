@@ -1,6 +1,8 @@
 using Supermarket.Domain;
 namespace Supermarket.Application;
 
+public sealed record ManagerSwapPage(SwapRequestView[] Items, int Total, int Page, int PageSize);
+
 /// <summary>Required ERD V6 tables and columns for SWAP/COVER requests.</summary>
 public interface IShiftSwapSchema
 {
@@ -304,6 +306,9 @@ public sealed class ShiftSwaps(ISetupStore store, ICurrentUser current, IClock c
 
     /// <summary>Manager queue: PENDING_MANAGER by default; a comma list of statuses or ALL.</summary>
     public async Task<SwapRequestView[]> ForManager(string? status, CancellationToken ct)
+        => (await ManagerPage(status, 1, 200, ct)).Items;
+
+    public async Task<ManagerSwapPage> ManagerPage(string? status, int page, int pageSize, CancellationToken ct)
     {
         UseCase.Manager(current);
         await schema.Require(ct);
@@ -311,8 +316,12 @@ public sealed class ShiftSwaps(ISetupStore store, ICurrentUser current, IClock c
         string[] statuses = status is null ? [SwapStatus.PendingManager] : string.Equals(status, "ALL", StringComparison.OrdinalIgnoreCase) ? all
             : status.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         foreach (var s in statuses) Rules.Status(s, all);
+        Rules.Require(page > 0 && pageSize is > 0 and <= 200, "INVALID_PAGE", "Choose a positive page and a page size from 1 to 200.");
         var rows = await store.List<ShiftSwapRequest>(r => statuses.Contains(r.Status), ct);
-        return await Views(rows.OrderBy(r => r.ExpiresAt ?? r.CreatedAt).Take(200).ToList(), ct);
+        var currentPage = Math.Min(page, Math.Max(1, (int)Math.Ceiling((double)rows.Count / pageSize)));
+        var slice = rows.OrderBy(r => r.ExpiresAt ?? r.CreatedAt).ThenBy(r => r.SwapRequestId)
+            .Skip((currentPage - 1) * pageSize).Take(pageSize).ToList();
+        return new(await Views(slice, ct), rows.Count, currentPage, pageSize);
     }
 
     public async Task<SwapCandidatesView> ManagerCandidates(Guid id, CancellationToken ct)

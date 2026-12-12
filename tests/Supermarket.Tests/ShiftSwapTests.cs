@@ -11,6 +11,28 @@ public sealed class ShiftSwapTests
     private static readonly DateOnly Fri = new(2026, 10, 23), Sat = new(2026, 10, 24);
 
     [Fact]
+    public async Task ManagerPagesFilterBeforePagingAndReachPastTheLegacyLimit()
+    {
+        var w = new World();
+        var staff = w.Staff("An"); var shift = w.Assign(staff, w.Morning, Fri);
+        var manager = w.Swaps(w.User("MANAGER", "Lan"));
+        for (var i = 0; i < 202; i++)
+            w.Store.Values.Add(new ShiftSwapRequest {
+                SwapRequestId = Guid.NewGuid(), RequestedByUserId = staff, RequestType = SwapType.Cover,
+                RequesterShiftAssignmentId = shift.ShiftAssignmentId, CreatedAt = Now,
+                Status = i == 0 ? SwapStatus.Rejected : SwapStatus.Approved
+            });
+        var first = await manager.ForManager(SwapStatus.Approved, default);
+        Assert.Equal(200, first.Length);
+        var last = await manager.ManagerPage(SwapStatus.Approved, 21, 10, default);
+        Assert.Equal((201, 21, 10), (last.Total, last.Page, last.PageSize));
+        Assert.DoesNotContain(Assert.Single(last.Items).SwapRequestId, first.Select(item => item.SwapRequestId));
+        var other = await manager.ManagerPage(SwapStatus.Rejected, 10, 10, default);
+        Assert.Equal((1, 1), (other.Total, other.Page));
+        Assert.Equal(SwapStatus.Rejected, Assert.Single(other.Items).Status);
+    }
+
+    [Fact]
     public async Task CoverCandidatesHideColleaguesWhoOverlapAreUnavailableOrOverTheWeeklyLimit()
     {
         var w = new World();

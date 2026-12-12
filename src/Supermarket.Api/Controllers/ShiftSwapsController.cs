@@ -8,7 +8,12 @@ namespace Supermarket.Api.Controllers;
 public sealed class ShiftSwapsController(ShiftSwaps swaps) : ControllerBase
 {
     /// <summary>Manager queue; PENDING_MANAGER by default, or a comma list of statuses, or ALL.</summary>
-    [HttpGet, Authorize(Roles = AccessRoles.Manager)] public Task<SwapRequestView[]> List([FromQuery] string? status, CancellationToken ct) => swaps.ForManager(status, ct);
+    [HttpGet, Authorize(Roles = AccessRoles.Manager)]
+    public async Task<IActionResult> List([FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize, CancellationToken ct)
+    {
+        if (page is null && pageSize is null) return Ok(await swaps.ForManager(status, ct));
+        return Ok(await swaps.ManagerPage(status, page ?? 1, pageSize ?? 10, ct));
+    }
     [HttpPost, Authorize(Roles = AccessRoles.Staff)] public Task<SwapRequestView> Create(SwapCreateRequest request, CancellationToken ct) => swaps.Create(request, ct);
     [HttpGet("{id:guid}"), Authorize(Roles = AccessRoles.SwapReader)] public Task<SwapRequestView> Get(Guid id, CancellationToken ct) => swaps.Get(id, ct);
     [HttpPost("{id:guid}/respond"), Authorize(Roles = AccessRoles.Staff)] public Task<SwapRequestView> Respond(Guid id, SwapRespondRequest request, CancellationToken ct) => swaps.Respond(id, request, ct);
