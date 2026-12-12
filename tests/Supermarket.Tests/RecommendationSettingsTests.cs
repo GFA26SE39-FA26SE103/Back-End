@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Supermarket.Infrastructure.Persistence;
 using AppDbContext = Supermarket.Infrastructure.Persistence.Scaffolded.AppDbContext;
 using System.Net;
+using Microsoft.Extensions.Caching.Memory;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -134,6 +135,29 @@ public sealed class RecommendationSettingsTests
         Assert.Equal(first.Revision, (await service.Get(default)).Revision);
     }
 
+    [Fact]
+    public async Task CatalogOnlyIncludesTextCandidatesAndCachesPerCredential()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var http = new HttpClient(provider) { BaseAddress = new Uri("https://unit-test.invalid/v1/") };
+        var catalog = new RecommendationModelCatalog(http, cache, Settings());
+        var models = await catalog.List(new(), default);
+        Assert.Equal(new[] { "gpt-4o", "gpt-5.1", "o3-mini" }, models);
+        Assert.Equal(models, await catalog.List(new(), default));
+        await catalog.List(new() { ApiKey = "new-test-key" }, default);
+        Assert.Equal(new[] { "default-test-key", "new-test-key" }, provider.Keys);
+        var manager = new RecommendationModelCatalog(http, cache, Settings("MANAGER"));
+        await Assert.ThrowsAsync<AppError>(() => manager.List(new(), default));
+        Assert.Empty(store.Values);
+        provider.Fail = true;
+        var error = await Assert.ThrowsAsync<AppError>(() => catalog.List(new() { ApiKey = "bad-test-key" }, default));
+        Assert.Equal("AI_KEY_INVALID", error.Code);
+        Assert.DoesNotContain("bad-test-key", error.Message);
+        provider.Fail = false;
+        await catalog.List(new() { ApiKey = "bad-test-key" }, default);
+        Assert.Equal(4, provider.Keys.Count);
+    }
+
     private static Task<RecommendationChoice> Choose(OpenAiRecommendationModel client) =>
         client.Choose(new("LONG_QUEUE", "WARNING", 7, "PEOPLE", 5, 10, 30, "HIGH"), ["NONE"], default);
 
@@ -143,8 +167,18 @@ public sealed class RecommendationSettingsTests
     {
         public (string? Key, string? Model, string? Effort) Last;
         public bool Fail;
+        public List<string> Keys { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Get)
+            {
+                Assert.Equal("/v1/models", request.RequestUri!.PathAndQuery);
+                Keys.Add(request.Headers.Authorization!.Parameter!);
+                if (Fail) return new(HttpStatusCode.Unauthorized);
+                string[] ids = ["gpt-4o", "gpt-4o", "gpt-5.1", "o3-mini", "gpt-4o-audio-preview", "gpt-4o-realtime-preview",
+                    "gpt-4o-mini-tts", "gpt-4o-transcribe", "gpt-image-1", "gpt-5-codex", "text-embedding-3-small", "whisper-1"];
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = ids.Select(id => new { id }) }) };
+            }
             using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             Last = (request.Headers.Authorization?.Parameter, root.GetProperty("model").GetString(),

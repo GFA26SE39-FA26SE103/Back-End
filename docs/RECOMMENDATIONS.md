@@ -45,6 +45,8 @@ For Main, inspect only this category's safe messages with `docker logs --since 1
 
 Global settings exposes model and API key controls. Reasoning uses the model default unless overridden via the Admin API. This affects new recommendation model calls only. Existing results, camera processing and staff report drafting are unchanged.
 
+The model picker requests OpenAI's model list via the backend. Successful lists are cached in memory per credential digest for 15 minutes. The ID filter selects GPT-4 and newer GPT families and o-series text candidates, excluding specialized models such as audio, image and realtime. Model IDs alone cannot verify structured response support. Keep the current selection if listing fails. Use Load models after entering a replacement key to avoid submitting incomplete credentials on each keystroke.
+
 Both test and save accept `revision` from GET, `model` and `reasoningEffort` (nullable), optional `apiKey` for replacement or `useDefaultKey: true` to remove the override. Omit both key fields to keep the current credential. Each operation sends a small, potentially billable structured-output probe without store data. Save checks the revision again inside the transaction.
 
 Null model and effort remove their respective overrides. The server uses OperationalRecommendationAi__Model and OperationalRecommendationAi__ApiKey when the corresponding row is absent. Without an effort override the request omits reasoning and uses provider defaults. Timeout remains server-managed. No environment files are written.

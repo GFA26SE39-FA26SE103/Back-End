@@ -28,10 +28,8 @@ public sealed class RecommendationSettings(ISetupStore store, ICurrentUser user,
     private const string Model = "Recommendation.Model", Effort = "Recommendation.ReasoningEffort", Key = "Recommendation.ApiKey";
     private readonly IDataProtector protector = protection.CreateProtector("FA26SE103.Recommendation.ApiKey.v1");
     private static readonly string[] Efforts = ["low", "medium", "high"];
-    private static readonly Dictionary<string, string[]> Models = new()
-    {
-        ["gpt-5-mini"] = Efforts, ["gpt-5-nano"] = Efforts, ["gpt-4.1-mini"] = []
-    };
+    private static string[] SupportedEfforts(string model) =>
+        model.StartsWith("gpt-4", StringComparison.Ordinal) ? [] : Efforts;
 
     private Task<List<SystemSetting>> Rows(CancellationToken ct) =>
         store.List<SystemSetting>(s => s.SettingKey == Model || s.SettingKey == Effort || s.SettingKey == Key, ct);
@@ -63,7 +61,8 @@ public sealed class RecommendationSettings(ISetupStore store, ICurrentUser user,
         catch (AppError e) when (e.Code == "AI_KEY_UNREADABLE") { source = "unreadable"; }
         return new(Revision(rows), Value(rows, Model), defaults.Value.Model, Value(rows, Effort), source,
             !string.IsNullOrWhiteSpace(defaults.Value.ApiKey),
-            Models, rows.Max(s => (DateTime?)s.UpdatedAt));
+            new[] { defaults.Value.Model, Value(rows, Model) }.OfType<string>().Distinct()
+                .ToDictionary(m => m, SupportedEfforts), rows.Max(s => (DateTime?)s.UpdatedAt));
     }
 
     internal async Task<RecommendationAiOptions> Resolve(CancellationToken ct)
@@ -79,18 +78,31 @@ public sealed class RecommendationSettings(ISetupStore store, ICurrentUser user,
     {
         var model = (change == null ? Value(rows, Model) : change.Model) ?? defaults.Value.Model;
         var effort = change == null ? Value(rows, Effort) : change.ReasoningEffort;
-        if (change?.Model != null && !Models.ContainsKey(change.Model))
+        if (change?.Model != null && !RecommendationModelCatalog.IsTextModel(change.Model))
             throw new AppError("AI_MODEL_INVALID", "Choose a supported model.", 422);
-        if (effort != null && (model == null || !Models.TryGetValue(model, out var supported) || !supported.Contains(effort)))
+        if (effort != null && (model == null || !SupportedEfforts(model).Contains(effort)))
             throw new AppError("AI_EFFORT_INVALID", "Choose a supported reasoning effort for this model.", 422);
-        if (change?.ApiKey is { } replacement && (change.UseDefaultKey || replacement.Length is < 8 or > 1024 ||
-            replacement.Any(c => c < '!' || c > '~')))
-            throw new AppError("AI_KEY_INVALID", "Enter a valid API key.", 422);
         return new RecommendationAiOptions
         {
-            ApiKey = change?.UseDefaultKey == true ? defaults.Value.ApiKey : change?.ApiKey ?? ReadKey(rows),
+            ApiKey = SelectKey(rows, change?.ApiKey, change?.UseDefaultKey == true),
             Model = model, ReasoningEffort = effort, TimeoutSeconds = defaults.Value.TimeoutSeconds
         };
+    }
+
+    private string? SelectKey(List<SystemSetting> rows, string? replacement, bool useDefault)
+    {
+        if (replacement != null && (useDefault || replacement.Length is < 8 or > 1024 ||
+            replacement.Any(c => c < '!' || c > '~')))
+            throw new AppError("AI_KEY_INVALID", "Enter a valid API key.", 422);
+        return useDefault ? defaults.Value.ApiKey : replacement ?? ReadKey(rows);
+    }
+
+    internal async Task<string> CatalogKey(ModelListRequest input, CancellationToken ct)
+    {
+        UseCase.Admin(user);
+        var key = SelectKey(await Rows(ct), input.ApiKey, input.UseDefaultKey);
+        if (string.IsNullOrWhiteSpace(key)) throw new AppError("AI_KEY_MISSING", "Set an API key to load models.", 422);
+        return key;
     }
 
     public async Task<RecommendationSettingsView> Validate(RecommendationSettingsRequest request,

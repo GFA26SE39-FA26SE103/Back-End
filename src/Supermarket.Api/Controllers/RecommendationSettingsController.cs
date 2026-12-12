@@ -11,6 +11,10 @@ public sealed class RecommendationSettingsController(RecommendationSettings sett
     [HttpGet]
     public Task<RecommendationSettingsView> Get(CancellationToken ct) => settings.Get(ct);
 
+    [HttpPost("models")]
+    public Task<string[]> Models(ModelListRequest request, [FromServices] RecommendationModelCatalog catalog, CancellationToken ct) =>
+        catalog.List(request, ct);
+
     [HttpPost("test")]
     public async Task<IActionResult> Test(RecommendationSettingsRequest request, CancellationToken ct)
     {

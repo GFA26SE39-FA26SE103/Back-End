@@ -271,7 +271,8 @@ ERD V6 đã có `SystemSetting`, `Notification`, `NotificationRecipient`, `UserD
 
 | Quyền | Route | Ghi chú |
 |---|---|---|
-| ADMIN | `GET /admin/settings/recommendations` | Returns the model allowlist and supported effort levels, overrides, server default model, key source, and opaque revision. Never returns the key or ciphertext. |
+| ADMIN | `GET /admin/settings/recommendations` | Returns overrides, configured model IDs, server default model, key source and opaque revision. Never returns the key or ciphertext. |
+| ADMIN | `POST /admin/settings/recommendations/models` | Returns OpenAI text model candidates for the active credential. Send an optional replacement `apiKey` or `useDefaultKey: true` to preview another credential without saving. |
 | ADMIN | `POST /admin/settings/recommendations/test` | Tests a candidate using a synthetic Responses API request. Returns 204 on success without persisting changes. |
 | ADMIN | `PUT /admin/settings/recommendations` | Tests the candidate before saving the overrides and audit entry atomically. A stale revision returns 409. See [AI settings](RECOMMENDATIONS.md#admin-settings). |
 | ADMIN | `GET /admin/settings/notifications` | Trả bốn policy FCM hiệu lực, `pushConfigured` và aggregate `updatedAt`. Nếu các row chưa được seed, effective defaults là master `false`, ba category `true`. Không trả credential/token. |

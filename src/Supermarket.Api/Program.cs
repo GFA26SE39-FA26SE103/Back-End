@@ -284,6 +284,13 @@ builder.Services.AddOptions<RecommendationAiOptions>().Bind(builder.Configuratio
     .Validate(o => o.TimeoutSeconds is > 0 and <= 120, "OperationalRecommendationAi timeout must be 1 to 120 seconds.")
     .ValidateOnStart();
 builder.Services.AddScoped<RecommendationSettings>();
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient<RecommendationModelCatalog>(client =>
+{
+    client.BaseAddress = new Uri("https://api.openai.com/v1/");
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.MaxResponseContentBufferSize = 2 * 1024 * 1024;
+});
 builder.Services.AddTransient<IRecommendationModel>(sp => sp.GetRequiredService<OpenAiRecommendationModel>());
 builder.Services.AddHttpClient<OpenAiRecommendationModel>(client =>
 {
