@@ -255,10 +255,10 @@ builder.Services.AddScoped<MonitoringIncidentWriter>();
 builder.Services.AddOptions<FallDetectionOptions>().Bind(builder.Configuration.GetSection("FallDetection"))
     .Validate(o => o.Valid, "FallDetection needs SustainSeconds 1-60, ClearSeconds 1-300 and MinConfidence 0-1.")
     .ValidateOnStart();
-builder.Services.AddSingleton(services =>
+builder.Services.AddScoped(services =>
 {
     var fall = services.GetRequiredService<IOptions<FallDetectionOptions>>().Value;
-    return new FallDetectionSwitch(fall.Enabled, FallDetectionParameters.From(fall));
+    return new FallDetectionSwitch(FallDetectionParameters.From(fall));
 });
 builder.Services.AddScoped<FallDetectionSettingsLoader>();
 builder.Services.AddScoped<FallDetectionControl>();

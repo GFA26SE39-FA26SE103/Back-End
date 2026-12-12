@@ -73,6 +73,31 @@ public sealed class MonitoringWorkerTests
         services.AddScoped<IMonitoringSnapshotReader,MonitoringSnapshotReader>(); services.AddScoped<MonitoringIncidentWriter>(); return services;
     }
     [Fact]
+    public async Task ChangingFallenPersonStatusReconfiguresRunningCamerasOnlyOnTransitions()
+    {
+        var h = new MonitoringSetupTests.Harness();
+        h.AddRule();
+        h.Configuration.Status = "ACTIVE";
+        var type = new IncidentType { IncidentTypeId = Guid.NewGuid(), Code = "FALLEN_PERSON", Name = "Fallen Person", Status = "INACTIVE" };
+        h.Store.Values.Add(type);
+        var clock = new Clock();
+        var ai = new AiFake();
+        using var provider = Services(h.Store, clock, ai, new Queries())
+            .AddScoped<FallDetectionSwitch>().AddScoped<FallDetectionSettingsLoader>().BuildServiceProvider();
+        var coordinator = new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new MonitoringWorkerOptions()), clock);
+        await coordinator.Tick(default);
+        Assert.Equal(1, ai.Starts);
+        type.Status = "ACTIVE";
+        await coordinator.Tick(default);
+        await coordinator.Tick(default);
+        Assert.Equal(2, ai.Starts);
+        type.Status = "INACTIVE";
+        await coordinator.Tick(default);
+        Assert.Equal(3, ai.Starts);
+    }
+
+    [Fact]
     public async Task ChangedSourceReleasesOldOwnerBeforeStartingNewSource()
     {
         var h=new MonitoringSetupTests.Harness(); h.AddRule(); h.Configuration.Status="ACTIVE";

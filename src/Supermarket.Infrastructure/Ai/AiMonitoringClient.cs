@@ -6,7 +6,7 @@ using AppError=Supermarket.Application.ApplicationException;
 namespace Supermarket.Infrastructure.Ai;
 
 public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions> configured,ICredentialProtector secrets,
-    IOptions<FallDetectionOptions>? fallOptions=null,FallDetectionSwitch? fallSwitch=null):IAiMonitoringClient
+    FallDetectionSwitch? fallSwitch=null):IAiMonitoringClient
 {
     private const int MaxFallEvidenceBytes=4*1024*1024;
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) { PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower };
@@ -35,7 +35,7 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
         // Sent only while the switch is on: the AI then loads the pose model; an AI without fall detection rejects the field.
         if(fallSwitch is { Enabled: true })
         {
-            var falls=fallSwitch.ParametersLoaded||fallOptions is null?fallSwitch.Parameters:FallDetectionParameters.From(fallOptions.Value);
+            var falls=fallSwitch.Parameters;
             body["fall_detection"]=new { sustain_seconds=falls.SustainSeconds,clear_seconds=falls.ClearSeconds,min_confidence=falls.MinConfidencePercent/100.0 };
         }
         // Do not add new fields to legacy v1 requests: the existing AI contract is strict.

@@ -216,28 +216,36 @@ public sealed class FallenPersonIncidentTests
     }
 
     [Fact]
-    public async Task OnlyAnAdminTurnsTheSwitchAndEachChangeIsAudited()
+    public async Task DetectorFollowsCatalogueAcrossScopesAndDefaultsOff()
     {
-        var w = new World(); var fallSwitch = new FallDetectionSwitch();
-        var control = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
-        Assert.False((await control.Get(default)).Enabled);
-        Assert.True((await control.Set(new(true), default)).Enabled);
-        Assert.True(fallSwitch.Enabled);
-        await control.Set(new(true), default); // unchanged: no second audit row
-        Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "SET_FALL_DETECTION");
-        var operatorControl = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("OPERATOR"), w.Clock);
-        Assert.True((await operatorControl.Get(default)).Enabled);
-        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => operatorControl.Set(new(false), default))).Code);
+        var w = new World();
+        var admin = new MonitoringSetupTests.User("ADMIN");
+        var catalog = new IncidentTypeCatalog(w.Store, admin);
+        var type = w.Store.Values.OfType<IncidentType>().Single(x => x.Code == "FALLEN_PERSON");
+        async Task<bool> Enabled() => (await new FallDetectionControl(new(), w.Store, admin, w.Clock).Get(default)).Enabled;
+        await catalog.Delete(type.IncidentTypeId, default);
+        Assert.False(await Enabled());
+        await catalog.Update(type.IncidentTypeId, new(type.Name, null, false, "ACTIVE"), default);
+        Assert.True(await Enabled());
+        var tick = new FallDetectionSwitch();
+        await new FallDetectionSettingsLoader(w.Store, tick).EnsureLoaded(default);
+        Assert.True(tick.Enabled);
+        await catalog.Delete(type.IncidentTypeId, default);
+        Assert.False(await Enabled());
+        w.Store.Values.Remove(type);
+        Assert.False(await Enabled());
+        var created = await catalog.Create(new("FALLEN_PERSON", type.Name, null, false), default);
+        Assert.Equal("INACTIVE", created.Status);
+        Assert.False(await Enabled());
         Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
-            new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("STAFF"), w.Clock).Get(default))).Code);
-        Assert.True(fallSwitch.Enabled);
+            new FallDetectionControl(new(), w.Store, new MonitoringSetupTests.User("STAFF"), w.Clock).Get(default))).Code);
     }
 
     [Fact]
     public async Task AdminSavesTheCriteriaAndTheyAreReloadedAfterARestart()
     {
         var w = new World();
-        var fallSwitch = new FallDetectionSwitch(false, new FallDetectionParameters(5, 10, 50));
+        var fallSwitch = new FallDetectionSwitch(new FallDetectionParameters(5, 10, 50));
         var admin = new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
         Assert.Equal((5, 10, 50), Criteria(await admin.Get(default)));
 
@@ -252,7 +260,7 @@ public sealed class FallenPersonIncidentTests
             new FallDetectionControl(fallSwitch, w.Store, new MonitoringSetupTests.User("OPERATOR"), w.Clock).SetParameters(new(2, 8, 40), default))).Code);
         Assert.Equal(3, w.Store.Values.OfType<SystemSetting>().Count()); // updated in place
 
-        var restarted = new FallDetectionSwitch(false, new FallDetectionParameters(5, 10, 50));
+        var restarted = new FallDetectionSwitch(new FallDetectionParameters(5, 10, 50));
         await new FallDetectionSettingsLoader(w.Store, restarted).EnsureLoaded(default);
         Assert.Equal((3, 8, 40), (restarted.Parameters.SustainSeconds, restarted.Parameters.ClearSeconds, restarted.Parameters.MinConfidencePercent));
 

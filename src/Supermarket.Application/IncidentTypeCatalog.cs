@@ -20,7 +20,7 @@ public sealed class IncidentTypeCatalog(ISetupStore store, ICurrentUser current)
             UseCase.Unique((await store.List<IncidentType>(x => x.Code == code, ct)).Count > 0);
             Rules.Optional(request.Description, 1000, "Description");
             var entity = new IncidentType { IncidentTypeId = Guid.NewGuid(), Code = code, Name = Rules.Text(request.Name, 120, "Name"),
-                Description = request.Description?.Trim(), RequiresBeforePhoto = request.RequiresBeforePhoto, Status = request.Status };
+                Description = request.Description?.Trim(), RequiresBeforePhoto = request.RequiresBeforePhoto, Status = code == FallenPersonIncidents.IncidentTypeCode ? "INACTIVE" : request.Status };
             await store.Add(entity, ct);
             return View(entity);
         }, ct);

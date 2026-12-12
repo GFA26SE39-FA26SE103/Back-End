@@ -52,6 +52,8 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                 throw new AppError("MONITORING_REPLAY_CONFIGURATION_CHANGED", "The recorded monitoring configuration changed. Refresh the camera before replaying.", 409);
 
             var ai = services.GetRequiredService<IAiMonitoringClient>();
+            if (services.GetService<FallDetectionSettingsLoader>() is { } loader)
+                await loader.EnsureLoaded(ct);
             await ai.Stop(cameraId, completed.OwnerId, ct);
             checkout?.Unavailable(cameraId);
             var restart = new Job(current);
@@ -60,6 +62,8 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             try
             {
                 await Start(restart, current, ai, ct);
+                if (services.GetService<FallDetectionSwitch>() is { Enabled: true } falls)
+                    restart.AppliedFallDetection = falls.Parameters.Key;
                 Publish(restart, "STARTING", "STARTING");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

@@ -83,14 +83,14 @@ public sealed class AiMonitoringClientTests
         var http=new HttpClient(handler){BaseAddress=new("http://ai.test")};
         var fallSwitch=new FallDetectionSwitch();
         var enabled=new AiMonitoringClient(http,Options.Create(new AiPreviewOptions()),new Protector(),
-            Options.Create(new FallDetectionOptions { SustainSeconds=4,ClearSeconds=12,MinConfidence=.6 }),fallSwitch);
+            fallSwitch);
         await enabled.Start(snapshot,Guid.NewGuid(),default);
         Assert.False(started!.Value.TryGetProperty("fall_detection",out _));
-        fallSwitch.Set(true);
+        fallSwitch.Use(true, new FallDetectionParameters(4,12,60));
         await enabled.Start(snapshot,Guid.NewGuid(),default);
         var criteria=started!.Value.GetProperty("fall_detection");
         Assert.Equal((4d,12d,.6),(criteria.GetProperty("sustain_seconds").GetDouble(),criteria.GetProperty("clear_seconds").GetDouble(),criteria.GetProperty("min_confidence").GetDouble()));
-        fallSwitch.Use(new FallDetectionParameters(2,8,40)); // saved from the web
+        fallSwitch.Use(true, new FallDetectionParameters(2,8,40)); // saved from the web
         await enabled.Start(snapshot,Guid.NewGuid(),default);
         criteria=started!.Value.GetProperty("fall_detection");
         Assert.Equal((2d,8d,.4),(criteria.GetProperty("sustain_seconds").GetDouble(),criteria.GetProperty("clear_seconds").GetDouble(),criteria.GetProperty("min_confidence").GetDouble()));
