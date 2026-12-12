@@ -133,6 +133,8 @@ public sealed class CatalogPersistenceTests
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = """
+            CREATE TABLE TaskType (task_type_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                description TEXT, required_specialty_id TEXT, status TEXT NOT NULL, source_category TEXT NOT NULL);
             CREATE TABLE IncidentType (incident_type_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
                 description TEXT, requires_before_photo INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE OperationalEventType (event_type_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
