@@ -7,12 +7,49 @@ public interface IOperatorTaskQueries
 }
 
 public sealed record ManualTaskRequest(Guid TaskId, Guid ZoneId, string TaskTypeCode, string Title, string? Instructions);
+public sealed record ManualTaskZone(Guid ZoneId, string Name, string FloorName);
+public sealed record ManualTaskType(string Code, string Name, string PriorityCode, int ResponseTargetSec, int ResolutionTargetSec);
+public sealed record ManualTaskOptions(ManualTaskZone[] Zones, ManualTaskType[] TaskTypes);
 
 /// <summary>Operator task board and manual assignment after escalation (BR-20, BR-22). Staff must accept a manual offer.</summary>
 public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, IClock clock, StaffRoster roster, TaskDispatch dispatch, TaskNotifier notifier, TaskViews views,
     ITaskSchema schema, IOperatorTaskQueries queries, StandaloneTaskSlaPolicyService taskSla)
 {
     private const int ResultLimit = 200;
+    private static readonly string[] ManualCodes = Enumerable.Range(1, 11).Select(number => $"TT-{number:00}").ToArray();
+
+    public async Task<ManualTaskOptions> ManualOptions(CancellationToken ct)
+    {
+        UseCase.Operator(current);
+        await schema.Require(ct);
+        if (await store.Count<Zone>(z => z.Status == "ACTIVE", ct) > 500)
+            throw new ApplicationException("ZONE_RESULTS_LIMIT", "Too many active zones for manual task creation.", 422);
+        var zones = await store.List<Zone>(z => z.Status == "ACTIVE", ct);
+        var floorIds = zones.Select(z => z.FloorId).Distinct().ToArray();
+        var floors = await store.List<Floor>(f => floorIds.Contains(f.FloorId), ct);
+        var choices = from zone in zones
+                      join floor in floors on zone.FloorId equals floor.FloorId
+                      orderby floor.FloorNumber, zone.Name
+                      select new ManualTaskZone(zone.ZoneId, zone.Name, floor.Name);
+
+        var types = await store.List<TaskType>(t => ManualCodes.Contains(t.Code), ct);
+        var ids = types.Select(t => t.TaskTypeId).ToArray();
+        var policies = await store.List<SlaPolicy>(p => p.IsEnabled && p.ProblemDomain == SlaPolicyRules.StandaloneTaskDomain
+            && p.TaskTypeId != null && ids.Contains(p.TaskTypeId.Value), ct);
+        var byType = policies.ToLookup(p => p.TaskTypeId);
+        var available = new List<ManualTaskType>();
+        foreach (var group in types.GroupBy(t => t.Code).OrderBy(g => g.Key))
+        {
+            if (group.Count() != 1) continue;
+            var type = group.Single();
+            var matches = byType[type.TaskTypeId];
+            if (type.RequiredSpecialtyId == Guid.Empty || matches.Count() != 1) continue;
+            var policy = matches.Single();
+            if (StandaloneTaskSlaPolicyService.IsValid(policy, type.TaskTypeId))
+                available.Add(new(type.Code, type.Name, policy.PriorityCode, policy.ResponseTargetSec, policy.ResolutionTargetSec));
+        }
+        return new(choices.ToArray(), available.ToArray());
+    }
 
     public async Task<StaffTaskView> CreateManual(ManualTaskRequest request, CancellationToken ct)
     {
@@ -23,7 +60,7 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
         var title = Rules.Text(request.Title, 200, "Title").Trim();
         Rules.Optional(request.Instructions, 4000, "Instructions");
         var code = Rules.Text(request.TaskTypeCode, 50, "Task type code").Trim().ToUpperInvariant();
-        if (!Enumerable.Range(1, 11).Select(number => $"TT-{number:00}").Contains(code))
+        if (!ManualCodes.Contains(code))
             throw new ApplicationException("MANUAL_TASK_TYPE_INVALID", "Select an approved standalone Task type.", 422);
         var types = await store.List<TaskType>(item => item.Code == code, ct);
         if (types.Count != 1) throw new ApplicationException("MANUAL_TASK_TYPE_INVALID", "Task type is missing or ambiguous.", 422);

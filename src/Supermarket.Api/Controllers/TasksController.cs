@@ -8,6 +8,7 @@ namespace Supermarket.Api.Controllers;
 public sealed class TasksController(StaffTasks staff, OperatorTasks operators, TaskEvidenceWork evidence, TaskDetectionEvidence detection) : ControllerBase
 {
     [HttpGet, Authorize(Roles = AccessRoles.Viewer)] public Task<StaffTaskView[]> List([FromQuery] string? status, [FromQuery] bool needsAssignment, CancellationToken ct) => operators.List(status, needsAssignment, ct);
+    [HttpGet("manual/options"), Authorize(Roles = AccessRoles.Operator)] public Task<ManualTaskOptions> ManualOptions(CancellationToken ct) => operators.ManualOptions(ct);
     [HttpPost("manual"), Authorize(Roles = AccessRoles.Operator)] public Task<StaffTaskView> CreateManual(ManualTaskRequest request, CancellationToken ct) => operators.CreateManual(request, ct);
     [HttpGet("{taskId:guid}"), Authorize(Roles = AccessRoles.TaskReader)] public Task<StaffTaskView> Get(Guid taskId, CancellationToken ct) => operators.Get(taskId, ct);
     [HttpPost("{taskId:guid}/start"), Authorize(Roles = AccessRoles.Staff)] public Task<StaffTaskView> Start(Guid taskId, CancellationToken ct) => staff.Start(taskId, ct);

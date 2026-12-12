@@ -10,6 +10,36 @@ public sealed class StaffTaskTests
     private static readonly DateTime Now = new(2026, 10, 11, 3, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public async Task OperatorManualOptionsOnlyIncludeActiveZonesAndUnambiguousValidPolicies()
+    {
+        var world = new World();
+        world.Zone.Status = "ACTIVE";
+        world.OtherZone.Status = "INACTIVE";
+        var op = world.Operator(world.User("OPERATOR", "Olivia"));
+        var type = world.Store.Values.OfType<TaskType>().Single();
+        var policy = new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "STANDALONE_TASK", TaskTypeId = type.TaskTypeId,
+            Version = 1, PriorityCode = "HIGH", ResponseTargetSec = 180, ResolutionTargetSec = 1800, OfferTimeoutSec = 45, WarningPercent = 80 };
+        world.Store.Values.Add(policy);
+        Assert.Empty((await op.ManualOptions(default)).TaskTypes);
+        policy.IsEnabled = true;
+        var options = await op.ManualOptions(default);
+        Assert.Equal(world.Zone.ZoneId, Assert.Single(options.Zones).ZoneId);
+        var preview = Assert.Single(options.TaskTypes);
+        Assert.Equal(("TT-01", "HIGH", 180, 1800), (preview.Code, preview.PriorityCode, preview.ResponseTargetSec, preview.ResolutionTargetSec));
+        type.Code = "TT-12";
+        Assert.Empty((await op.ManualOptions(default)).TaskTypes);
+        type.Code = "TT-01";
+        policy.ResponseTargetSec = 0;
+        Assert.Empty((await op.ManualOptions(default)).TaskTypes);
+        policy.ResponseTargetSec = 180;
+        world.Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = policy.ProblemDomain, TaskTypeId = type.TaskTypeId, IsEnabled = true });
+        Assert.Empty((await op.ManualOptions(default)).TaskTypes);
+        Assert.Empty(world.Tasks);
+        var staff = world.Operator(world.User("STAFF", "An"));
+        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<AppError>(() => staff.ManualOptions(default))).Code);
+    }
+
+    [Fact]
     public async Task OperatorManualTaskUsesTaskTypePolicyAndRetryDoesNotDuplicate()
     {
         var world = new World();

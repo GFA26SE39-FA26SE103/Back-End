@@ -297,6 +297,8 @@ Event `CLEARED` (tạm theo open point 5): task chưa ai nhận → offer `CANCE
 
 | Quyền | Route | Ghi chú |
 |---|---|---|
+| OPERATOR | `GET /tasks/manual/options` | Trả về `zones` đang hoạt động (tối đa 500) và `taskTypes` được phép tạo thủ công có đúng một SLA đang bật và hợp lệ. Chỉ xem trước `priorityCode`, `responseTargetSec`, `resolutionTargetSec`. |
+| OPERATOR | `POST /tasks/manual` | Body `{taskId, zoneId, taskTypeCode, title, instructions?}`. Dùng lại cùng taskId khi thử lại cùng yêu cầu. Server kiểm tra lại SLA và tính hạn khi tạo Task. |
 | STAFF | `GET /me/shifts?from=&to=` | Mặc định hôm qua → +7 ngày, tối đa 62 ngày. Giờ ca là giờ cửa hàng (`Store:TimeZone`, mặc định Asia/Ho_Chi_Minh), trả về UTC; ca qua đêm kết thúc ngày hôm sau. |
 | STAFF | `POST /me/shifts/{shiftAssignmentId}/check-in` | Mở trước giờ bắt đầu 15 phút. 422 `CHECK_IN_TOO_EARLY`, 409 `SHIFT_ENDED`, 409 `SHIFT_CANCELLED`; check-in lại trả kết quả cũ. |
 | STAFF | `POST /me/shifts/{shiftAssignmentId}/check-out` | Lưu `checkOutAt`. Mở từ lúc ca kết thúc. 409 `NOT_CHECKED_IN`, 422 `CHECK_OUT_TOO_EARLY`; check-out lại trả giờ đã lưu. |
