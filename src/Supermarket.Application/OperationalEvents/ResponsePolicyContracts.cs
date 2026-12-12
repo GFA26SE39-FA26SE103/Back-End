@@ -1,6 +1,6 @@
 namespace Supermarket.Application;
 
-public sealed record ResponseTaskTypeView(Guid TaskTypeId, string Code, string Name, string? Description, Guid RequiredSpecialtyId);
+public sealed record ResponseTaskTypeView(Guid TaskTypeId, string Code, string Name, string? Description, Guid? RequiredSpecialtyId, string Status = "ACTIVE");
 
 /// <summary>TargetRoleCode applies only to the WARNING notification (OPERATOR or MANAGER; null = Operator).</summary>
 public sealed record AutomaticTaskPolicyRequest(bool IsEnabled, string? Title, string? Instructions, string? TaskTypeCode = null, string? TargetRoleCode = null);

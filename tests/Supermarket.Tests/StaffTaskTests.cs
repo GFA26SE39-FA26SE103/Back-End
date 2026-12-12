@@ -10,6 +10,50 @@ public sealed class StaffTaskTests
     private static readonly DateTime Now = new(2026, 10, 11, 3, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public async Task OperatorManualCatalogGuardsActivePolicyAndIncidentDependencies()
+    {
+        var w = new World();
+        var type = w.Store.Values.OfType<TaskType>().Single();
+        var admin = new TaskTypeCatalog(w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
+        var policy = new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "OPERATIONAL_EVENT", IsEnabled = true };
+        w.Store.Values.Add(policy);
+        w.Store.Values.Add(new SlaPolicyAction { PolicyId = policy.PolicyId, IsEnabled = true,
+            ActionType = "CREATE_OPERATIONAL_TASK", ActionParametersJson = """{"taskTypeCode":"TT-01"}""" });
+        var change = new TaskTypeWrite(type.Name, null, null, "INACTIVE");
+        Assert.Equal("TASK_TYPE_IN_USE", (await Assert.ThrowsAsync<AppError>(() => admin.Update(type.TaskTypeId, change, default))).Code);
+        type.Code = "TT-06";
+        w.Store.Values.Add(new IncidentType { IncidentTypeId = Guid.NewGuid(), Code = "SPILL_BROKEN_EQUIPMENT", Status = "ACTIVE" });
+        Assert.Equal("TASK_TYPE_IN_USE", (await Assert.ThrowsAsync<AppError>(() => admin.Update(type.TaskTypeId, change, default))).Code);
+        Assert.Equal("ACTIVE", type.Status);
+        var manager = new TaskTypeCatalog(w.Store, new MonitoringSetupTests.User("MANAGER"), w.Clock);
+        Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<AppError>(() => manager.Create(change, default))).Code);
+    }
+
+    [Fact]
+    public async Task OperatorManualCustomTypeNeedsSlaAndCannotBeUsedAfterDeactivation()
+    {
+        var w = new World();
+        w.Zone.Status = "ACTIVE";
+        var admin = new TaskTypeCatalog(w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
+        var op = w.Operator(w.User("OPERATOR", "Operator"));
+        var type = await admin.Create(new("Restock", null, null, "ACTIVE"), default);
+        Assert.Empty((await op.ManualOptions(default)).TaskTypes);
+        w.Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "STANDALONE_TASK", TaskTypeId = type.TaskTypeId,
+            IsEnabled = true, Version = 1, PriorityCode = "HIGH", ResponseTargetSec = 180,
+            ResolutionTargetSec = 1800, OfferTimeoutSec = 45, WarningPercent = 80 });
+        Assert.Equal(type.Code, Assert.Single((await op.ManualOptions(default)).TaskTypes).Code);
+        var request = new ManualTaskRequest(Guid.NewGuid(), w.Zone.ZoneId, type.Code, "Stock water", null);
+        await op.CreateManual(request, default);
+        Assert.Equal(TaskVerificationMode.Manual, Assert.Single(w.Store.Values.OfType<WorkTask>()).VerificationMode);
+        await admin.Update(type.TaskTypeId, new("Restock shelf", null, null, "INACTIVE"), default);
+        Assert.Empty((await op.ManualOptions(default)).TaskTypes);
+        await Assert.ThrowsAsync<AppError>(() => op.CreateManual(request with { TaskId = Guid.NewGuid() }, default));
+        Assert.Single(w.Store.Values.OfType<WorkTask>());
+        await admin.Update(type.TaskTypeId, new("Restock shelf", null, null, "ACTIVE"), default);
+        Assert.Single((await op.ManualOptions(default)).TaskTypes);
+    }
+
+    [Fact]
     public async Task OperatorManualOptionsOnlyIncludeActiveZonesAndUnambiguousValidPolicies()
     {
         var world = new World();
@@ -34,7 +78,7 @@ public sealed class StaffTaskTests
         policy.ResponseTargetSec = 180;
         world.Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = policy.ProblemDomain, TaskTypeId = type.TaskTypeId, IsEnabled = true });
         Assert.Empty((await op.ManualOptions(default)).TaskTypes);
-        Assert.Empty(world.Tasks);
+        Assert.Empty(world.Store.Values.OfType<WorkTask>());
         var staff = world.Operator(world.User("STAFF", "An"));
         Assert.Equal("FORBIDDEN", (await Assert.ThrowsAsync<AppError>(() => staff.ManualOptions(default))).Code);
     }
@@ -101,8 +145,8 @@ public sealed class StaffTaskTests
         var admin = new TaskTypeSpecialtyRules(w.Store, new MonitoringSetupTests.User("ADMIN"), w.Clock);
 
         var before = Assert.Single(await admin.List(default));
-        Assert.True(before.UsesDefault);
-        Assert.Equal(new[] { taskType.RequiredSpecialtyId }, before.SpecialtyIds);
+        Assert.False(before.AnySpecialty);
+        Assert.Equal(new[] { taskType.RequiredSpecialtyId!.Value }, before.SpecialtyIds);
 
         // Replace the cashier specialty with the janitor one: only the janitor is offered the task.
         var saved = await admin.Save(taskType.TaskTypeId, new(false, [janitorSpecialty.SpecialtyId]), default);
@@ -117,7 +161,9 @@ public sealed class StaffTaskTests
         await admin.Save(taskType.TaskTypeId, new(true, null), default);
         var assignable = await w.Operator(operatorId).AssignableStaff(task.TaskId, default);
         Assert.Equal(new[] { cashier, janitor }.Order(), assignable.Select(a => a.UserId).Order());
-        Assert.Single(w.Store.Values.OfType<SystemSetting>()); // updated in place
+        Assert.Empty(w.Store.Values.OfType<SystemSetting>());
+        Assert.Null(taskType.RequiredSpecialtyId);
+        await Assert.ThrowsAsync<AppError>(() => admin.Save(taskType.TaskTypeId, new(false, [Guid.NewGuid(), janitorSpecialty.SpecialtyId]), default));
 
         Assert.Equal("TASK_TYPE_SPECIALTY_REQUIRED", (await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
             admin.Save(taskType.TaskTypeId, new(false, []), default))).Code);

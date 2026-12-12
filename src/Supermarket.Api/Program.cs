@@ -220,6 +220,7 @@ builder.Services.AddScoped<IncidentSlaPolicies>();
 builder.Services.AddScoped<OperationalEventSlaPolicies>();
 builder.Services.AddScoped<TaskTypeSlaPolicies>();
 builder.Services.AddScoped<TaskTypeSpecialtyRules>();
+builder.Services.AddScoped<TaskTypeCatalog>();
 builder.Services.AddScoped<SlaEscalationPolicies>();
 builder.Services.AddScoped<IncidentActions>();
 builder.Services.AddScoped<LocalTaskEvidenceStorage>();

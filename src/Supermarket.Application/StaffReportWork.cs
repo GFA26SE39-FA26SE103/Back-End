@@ -79,10 +79,14 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         ["CLEANLINESS_ISSUE"] = ["TT-11"],
         ["SAFETY_HAZARD"] = ["TT-12", "TT-13", "TT-14", "TT-15", "TT-16"]
     };
+    internal static bool RequiresTaskType(string incidentCode, string taskCode) =>
+        (incidentCode == FallenPersonIncidents.IncidentTypeCode && taskCode == FallenPersonIncidents.ResponseTaskTypeCode)
+        || (IncidentTaskTypeCodes.TryGetValue(incidentCode, out var codes) && codes.Contains(taskCode));
+
     public async Task<StaffReportTaskTypeView[]> TaskTypes(CancellationToken ct)
     {
         UseCase.Staff(current);
-        var types = (await store.List<TaskType>(ct: ct)).Where(type => IncidentTaskCategories.Contains(type.SourceCategory) || RoutineTaskCodes.Contains(type.Code)).ToArray();
+        var types = (await store.List<TaskType>(t => t.Status == "ACTIVE", ct)).Where(type => IncidentTaskCategories.Contains(type.SourceCategory) || RoutineTaskCodes.Contains(type.Code)).ToArray();
         if (types.Length > 100) throw new ApplicationException("TASK_TYPE_RESULTS_LIMIT", "Too many corrective Task types.", 503);
         return types.OrderBy(type => type.Code)
             .Select(type => new StaffReportTaskTypeView(type.TaskTypeId, type.Code, type.Name, type.SourceCategory)
@@ -407,7 +411,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
     {
         var normalized = AssertSingleRoutineCode(code is null ? null : [code]);
         var matches = await store.List<TaskType>(type => type.Code == normalized, ct);
-        if (matches.Count != 1 || matches[0].RequiredSpecialtyId == Guid.Empty)
+        if (matches.Count != 1 || matches[0].Status != "ACTIVE" || matches[0].RequiredSpecialtyId == Guid.Empty)
             throw new ApplicationException("ROUTINE_TASK_TYPE_INVALID", "The routine Task type is not configured.", 422);
         return matches[0];
     }
@@ -446,7 +450,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         if (codes.Contains("TT-13") && !codes.Contains("TT-12"))
             throw new ApplicationException("TASK_TYPE_PAIR_REQUIRED", "Electrical hazard resolution also requires TT-12 isolation.", 422);
         var types = await store.List<TaskType>(type => codes.Contains(type.Code), ct);
-        if (types.Count != codes.Length || types.Any(type => type.RequiredSpecialtyId == Guid.Empty || !IncidentTaskCategories.Contains(type.SourceCategory)))
+        if (types.Count != codes.Length || types.Any(type => type.Status != "ACTIVE" || type.RequiredSpecialtyId == Guid.Empty || !IncidentTaskCategories.Contains(type.SourceCategory)))
             throw new ApplicationException("TASK_TYPE_INVALID", "Choose valid corrective Task types from the approved catalog.", 422);
         if (!IncidentTaskTypeCodes.TryGetValue(incidentTypeCode, out var allowed) || codes.Any(code => !allowed.Contains(code)))
             throw new ApplicationException("TASK_TYPE_INVALID_FOR_INCIDENT", "The confirmed Task type does not match this Incident type.", 422);

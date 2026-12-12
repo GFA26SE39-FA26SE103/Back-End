@@ -273,7 +273,7 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
     private async Task<WorkTask?> Respond(Incident incident, CancellationToken ct)
     {
         var types = await store.List<TaskType>(t => t.Code == ResponseTaskTypeCode, ct);
-        if (types.Count != 1 || types[0].RequiredSpecialtyId == Guid.Empty) return null;
+        if (types.Count != 1 || types[0].Status != "ACTIVE" || types[0].RequiredSpecialtyId == Guid.Empty) return null;
         var type = types[0];
         var snapshot = IncidentSlaPolicyService.ReadSnapshot(incident.SlaSnapshotJson)
             ?? throw new ApplicationException("INCIDENT_SLA_POLICY_INVALID", "Incident SLA snapshot is unavailable.", 503);

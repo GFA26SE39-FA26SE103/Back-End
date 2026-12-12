@@ -19,7 +19,7 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
         UseCase.Admin(currentUser);
         var types = await store.List<TaskType>(ct: ct);
         return types.OrderBy(type => type.Code, StringComparer.Ordinal)
-            .Select(type => new ResponseTaskTypeView(type.TaskTypeId, type.Code, type.Name, type.Description, type.RequiredSpecialtyId)).ToList();
+            .Select(TaskTypeCatalog.View).ToList();
     }
 
     public async Task<List<ResponsePolicyView>> List(Guid ruleId, CancellationToken ct)
@@ -55,7 +55,7 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
             if (parameters.TaskTypeCode is not null)
             {
                 var taskTypes = await store.List<TaskType>(t => t.Code == parameters.TaskTypeCode, ct);
-                if (taskTypes.Count != 1)
+                if (taskTypes.Count != 1 || taskTypes[0].Status != "ACTIVE" || taskTypes[0].SourceCategory == TaskTypeCatalog.ManualCategory)
                     throw new DomainException("INVALID_TASK_TYPE", "The response policy must reference one task type.");
             }
             var actions = Actions(await store.List<SlaPolicyAction>(a => a.PolicyId == policy.PolicyId, ct), level);
@@ -170,6 +170,8 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
                 action.TargetRoleId is Guid roleId && roleNames.TryGetValue(roleId, out var roleName) ? roleName : level == "WARNING" ? "OPERATOR" : null),
             level == "CRITICAL" && issues.Count == 0, issues);
     }
+
+    internal static string? TaskCode(SlaPolicyAction action) => Parameters(action.ActionParametersJson)?.TaskTypeCode?.Trim();
 
     private static TaskParameters? Parameters(string? json)
     {

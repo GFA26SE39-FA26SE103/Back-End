@@ -54,7 +54,8 @@ public sealed class TaskType : Entity
     public string Code { get; set; } = "";
     public string Name { get; set; } = "";
     public string? Description { get; set; }
-    public Guid RequiredSpecialtyId { get; set; }
+    public Guid? RequiredSpecialtyId { get; set; }
+    public string Status { get; set; } = "ACTIVE";
     public string SourceCategory { get; set; } = "";
 }
 public sealed class StaffSpecialty : Entity

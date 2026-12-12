@@ -32,7 +32,7 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
                       orderby floor.FloorNumber, zone.Name
                       select new ManualTaskZone(zone.ZoneId, zone.Name, floor.Name);
 
-        var types = await store.List<TaskType>(t => ManualCodes.Contains(t.Code), ct);
+        var types = await store.List<TaskType>(t => t.Status == "ACTIVE" && (ManualCodes.Contains(t.Code) || t.SourceCategory == TaskTypeCatalog.ManualCategory), ct);
         var ids = types.Select(t => t.TaskTypeId).ToArray();
         var policies = await store.List<SlaPolicy>(p => p.IsEnabled && p.ProblemDomain == SlaPolicyRules.StandaloneTaskDomain
             && p.TaskTypeId != null && ids.Contains(p.TaskTypeId.Value), ct);
@@ -60,13 +60,9 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
         var title = Rules.Text(request.Title, 200, "Title").Trim();
         Rules.Optional(request.Instructions, 4000, "Instructions");
         var code = Rules.Text(request.TaskTypeCode, 50, "Task type code").Trim().ToUpperInvariant();
-        if (!ManualCodes.Contains(code))
-            throw new ApplicationException("MANUAL_TASK_TYPE_INVALID", "Select an approved standalone Task type.", 422);
         var types = await store.List<TaskType>(item => item.Code == code, ct);
         if (types.Count != 1) throw new ApplicationException("MANUAL_TASK_TYPE_INVALID", "Task type is missing or ambiguous.", 422);
         var type = types[0];
-        if (type.RequiredSpecialtyId == Guid.Empty)
-            throw new ApplicationException("MANUAL_TASK_TYPE_INVALID", "Task type has no required specialty.", 422);
         var zone = UseCase.Found(await store.Find<Zone>(request.ZoneId, ct));
         if (zone.Status != "ACTIVE") throw new ApplicationException("ZONE_INACTIVE", "The selected Zone is inactive.", 422);
         var task = await store.Transaction(async () =>
@@ -79,9 +75,13 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
                     throw new ApplicationException("TASK_ID_CONFLICT", "This Task ID was used for different content.", 409);
                 return existing;
             }
+            var active = UseCase.Found(await store.Find<TaskType>(type.TaskTypeId, ct));
+            if (active.Status != "ACTIVE" || (!ManualCodes.Contains(code) && active.SourceCategory != TaskTypeCatalog.ManualCategory))
+                throw new ApplicationException("MANUAL_TASK_TYPE_INVALID", "Select an active standalone Task type.", 422);
             var created = new WorkTask { TaskId = request.TaskId, ZoneId = request.ZoneId, OriginType = TaskOrigin.Manual,
                 TaskTypeId = type.TaskTypeId, Title = title, Description = request.Instructions?.Trim(), Status = WorkTaskStatus.Offered };
             await taskSla.Apply(created, ct);
+            TaskVerificationRules.Initialize(created, active, created.Priority);
             await store.Add(created, ct);
             await dispatch.OfferStandaloneTask(created, ct);
             return created;
@@ -152,10 +152,9 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
         var excluded = await RejectedPerformers(taskId, ct);
         var onShift = await roster.OnShift(clock.UtcNow, ct);
         var type = task.TaskTypeId is { } taskTypeId ? await store.Find<TaskType>(taskTypeId, ct) : null;
-        var rule = type is null ? null : await TaskSpecialtyRules.Load(store, type, ct);
         // Historical/manual tasks may predate V7 TaskType data. Enforce specialty whenever
         // the task is typed; keep those legacy tasks manually assignable for migration safety.
-        return onShift.Where(s => (rule is null || rule.Allows(s.User.SpecialtyId))
+        return onShift.Where(s => (type is null || TaskTypeSpecialtyRules.Allows(type, s.User.SpecialtyId))
                 && s.ActiveTasks < TaskRules.MaxActiveTasks && !excluded.Contains(s.User.UserId))
             .Select(s => new AssignableStaffView(s.User.UserId, s.User.FullName, s.ZoneIds.Contains(task.ZoneId), s.ActiveTasks, s.EndsAt))
             .OrderByDescending(s => s.AssignedToZone).ThenBy(s => s.ActiveTasks).ThenBy(s => s.FullName).ToArray();

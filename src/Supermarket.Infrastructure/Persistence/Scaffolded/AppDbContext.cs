@@ -1835,6 +1835,7 @@ public partial class AppDbContext : DbContext
                 .HasMaxLength(200)
                 .HasColumnName("name");
             entity.Property(e => e.RequiredSpecialtyId).HasColumnName("required_specialty_id");
+            entity.Property(e => e.Status).HasMaxLength(20).HasColumnName("status");
             entity.Property(e => e.SourceCategory)
                 .HasMaxLength(200)
                 .HasColumnName("source_category");

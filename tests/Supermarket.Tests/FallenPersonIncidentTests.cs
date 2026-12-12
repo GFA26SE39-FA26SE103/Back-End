@@ -130,12 +130,9 @@ public sealed class FallenPersonIncidentTests
 
         var saved = Assert.Single(await rules.List(default));
         Assert.Equal(("TT-16", anySpecialty, false), (saved.Code, saved.AnySpecialty, saved.UsesDefault));
-        Assert.NotNull(saved.UpdatedAt);
+        Assert.Equal(anySpecialty ? (Guid?)null : selectedSpecialty, saved.RequiredSpecialtyId);
         Assert.Equal(anySpecialty ? Array.Empty<Guid>() : [selectedSpecialty], saved.SpecialtyIds);
-        var setting = Assert.Single(w.Store.Values.OfType<SystemSetting>());
-        Assert.Equal(TaskSpecialtyRules.Key(w.Tt16Id), setting.SettingKey);
-        Assert.Equal(adminUser.UserId, setting.UpdatedByUserId);
-        Assert.Equal(setting.UpdatedAt, saved.UpdatedAt);
+        Assert.Empty(w.Store.Values.OfType<SystemSetting>());
         var audit = Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "UPDATE_TASK_TYPE_SPECIALTIES");
         Assert.Equal((w.Tt16Id, adminUser.UserId, "SUCCESS"), (audit.EntityId, audit.UserId, audit.ResultStatus));
 
@@ -284,7 +281,7 @@ public sealed class FallenPersonIncidentTests
             Store.Values.Add(new Zone { ZoneId = ZoneId, Name = "Beverage Aisle", Status = "ACTIVE" });
             Store.Values.Add(new IncidentType { IncidentTypeId = FallenTypeId, Code = "FALLEN_PERSON", Name = "Fallen Person", Status = "ACTIVE" });
             Store.Values.Add(new TaskType { TaskTypeId = Tt16Id, Code = "TT-16", Name = "Respond to Fallen Person", SourceCategory = "Safety Hazards",
-                RequiredSpecialtyId = Guid.NewGuid() });
+                RequiredSpecialtyId = null });
             Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "INCIDENT", IncidentTypeId = FallenTypeId, IsEnabled = true, Version = 1,
                 PriorityCode = "CRITICAL", ResponseTargetSec = 60, ResolutionTargetSec = 900, OfferTimeoutSec = 20, WarningPercent = 80 });
             Camera = new MonitoringCameraSnapshot(CameraId, new CameraConnection(), "fingerprint",

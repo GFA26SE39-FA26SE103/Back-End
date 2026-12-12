@@ -31,6 +31,14 @@ public sealed class OperationalEventSlaPolicies(ISetupStore store, ICurrentUser 
         {
             var type = UseCase.Found(await store.Find<OperationalEventType>(eventTypeId, ct));
             var matches = await store.List<SlaPolicy>(p => p.ProblemDomain == SlaPolicyRules.OperationalEventDomain && p.EventTypeId == eventTypeId, ct);
+            if (request.IsEnabled && matches.Any(p => !p.IsEnabled))
+            {
+                var ids = matches.Select(p => p.PolicyId).ToArray();
+                var actions = await store.List<SlaPolicyAction>(a => a.IsEnabled && ids.Contains(a.PolicyId), ct);
+                var codes = actions.Select(OperationalResponsePolicies.TaskCode).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if ((await store.List<TaskType>(t => t.Status == "INACTIVE", ct)).Any(t => codes.Contains(t.Code)))
+                    throw new ApplicationException("TASK_TYPE_INACTIVE", "Activate the linked task type first.", 409);
+            }
             var policy = await ScopedSlaPolicyWriter.Upsert(store, current, matches, request, priority, () => new SlaPolicy
             {
                 PolicyId = Guid.NewGuid(), ProblemDomain = SlaPolicyRules.OperationalEventDomain, EventTypeId = eventTypeId, Version = 1

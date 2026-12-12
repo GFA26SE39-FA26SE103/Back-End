@@ -13,11 +13,12 @@ public partial class TaskType
 
     public string? Description { get; set; }
 
-    public Guid RequiredSpecialtyId { get; set; }
+    public Guid? RequiredSpecialtyId { get; set; }
+    public string Status { get; set; } = "ACTIVE";
 
     public string SourceCategory { get; set; } = null!;
 
-    public virtual StaffSpecialty RequiredSpecialty { get; set; } = null!;
+    public virtual StaffSpecialty? RequiredSpecialty { get; set; }
 
     public virtual Slapolicy? Slapolicy { get; set; }
 

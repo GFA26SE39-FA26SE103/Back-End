@@ -419,7 +419,7 @@ public sealed class StaffReportWorkTests
         var (_, store) = World("ACTIVE");
         store.Values.Add(Policy());
         var me = new User("STAFF");
-        CheckedIn(store, me.UserId, store.Values.OfType<TaskType>().Single(t => t.Code == "TT-12").RequiredSpecialtyId);
+        CheckedIn(store, me.UserId, store.Values.OfType<TaskType>().Single(t => t.Code == "TT-12").RequiredSpecialtyId!.Value);
 
         var report = await CreateWork(store, me, new Clock()).Submit(Input("SAFETY_HAZARD") with { HandleMyself = true }, [], default);
 
