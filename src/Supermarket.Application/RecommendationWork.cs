@@ -103,7 +103,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                         Title = draft.Title.Trim(), Description = draft.Description.Trim(),
                         SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern,
                             HistoricalRecords = analysis.Groups.Single(group => group.Evidence == pattern).Records,
-                            HistoricalModel = drafts.Model, AdviceVersion }, Json)
+                            HistoricalModel = drafts.Model, drafts.ReasoningEffort, AdviceVersion }, Json)
                     };
                     await store.Add(row, ct);
                 }
@@ -221,6 +221,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                     throw EvidenceUnavailable();
             }
 
+            var zoneName = row.ZoneId is { } auditZoneId ? (await store.Find<Zone>(auditZoneId, ct))?.Name : null;
             var before = JsonSerializer.Serialize(new { row.Status, row.ReviewedByUserId, row.ReviewedAt }, Json);
             row.Status = request.Decision;
             row.ReviewedByUserId = user.UserId;
@@ -230,7 +231,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
             {
                 AuditLogId = Guid.NewGuid(), UserId = user.UserId, Action = "RECOMMENDATION_DECISION",
                 EntityType = "Recommendation", EntityId = row.RecommendationId, Reason = reason,
-                OldValuesJson = before, NewValuesJson = JsonSerializer.Serialize(new { row.Status, row.ReviewedByUserId, row.ReviewedAt }, Json),
+                OldValuesJson = before, NewValuesJson = JsonSerializer.Serialize(new { entityName = row.Title, zoneName, row.Status, row.ReviewedByUserId, row.ReviewedAt }, Json),
                 ResultStatus = "SUCCESS", CreatedAt = now
             }, ct);
             var reviewer = user.UserId is { } reviewerId ? await store.Find<UserAccount>(reviewerId, ct) : null;

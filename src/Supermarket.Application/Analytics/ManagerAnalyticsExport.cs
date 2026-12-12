@@ -45,6 +45,7 @@ public sealed class ManagerAnalyticsExport(ManagerAnalytics analytics, IAnalytic
                     from = report.Period.From,
                     to = report.Period.To,
                     report.Period.ZoneId,
+                    zoneName = report.Zones.FirstOrDefault(z => z.ZoneId == report.Period.ZoneId)?.ZoneName,
                     report.Period.TimeZone,
                     report.Period.GeneratedAt
                 }, Json)

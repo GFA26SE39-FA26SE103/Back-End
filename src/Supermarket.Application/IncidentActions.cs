@@ -140,7 +140,7 @@ public sealed class IncidentActions(ISetupStore store, ICurrentUser current, ICl
                 AuditLogId = Guid.NewGuid(), UserId = current.UserId, Action = "DISMISS_INCIDENT",
                 EntityType = "Incident", EntityId = incident.IncidentId,
                 OldValuesJson = JsonSerializer.Serialize(before, Json),
-                NewValuesJson = JsonSerializer.Serialize(new { incident.Status, incident.StatusReason, incident.ClosedAt, incident.MitigatedAt,
+                NewValuesJson = JsonSerializer.Serialize(new { entityName = incident.Title, incident.Status, incident.StatusReason, incident.ClosedAt, incident.MitigatedAt,
                     CancelledTaskIds = cancelled }, Json),
                 Reason = reason, CreatedAt = now, ResultStatus = "SUCCESS"
             }, ct);

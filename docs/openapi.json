@@ -328,6 +328,38 @@
         }
       }
     },
+    "/api/auth/renew": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "responses": {
+          "401": {
+            "description": "Session expired or revoked"
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/me": {
       "get": {
         "tags": [

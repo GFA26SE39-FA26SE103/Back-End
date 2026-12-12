@@ -16,9 +16,11 @@ public sealed class EfAtomicPasswordResetStore(AppDbContext db, IAccountOnboardi
             .ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, replacementHash).SetProperty(u => u.UpdatedAt, now), ct);
         if (count != 1) return false;
         if (onboarding is not null && AccountOnboarding.IsTemporary(expectedHash)) await onboarding.CompleteAfterRecovery(userId, now, ct);
+        var name = await db.UserAccounts.Where(u => u.UserId == userId).Select(u => u.FullName).SingleAsync(ct);
         db.AuditLogs.Add(new AuditLog
         {
             AuditLogId = Guid.NewGuid(), UserId = userId, EntityId = userId, EntityType = "UserAccount",
+            NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { entityName = name }),
             Action = "RESET_PASSWORD", ResultStatus = "SUCCESS", CreatedAt = now,
             Reason = "Account owner completed email password recovery."
         });

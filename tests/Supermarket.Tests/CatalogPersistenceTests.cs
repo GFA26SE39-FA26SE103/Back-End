@@ -106,6 +106,9 @@ public sealed class CatalogPersistenceTests
             await using var read = Context(connection);
             var policy = Assert.Single(await read.Slapolicies.AsNoTracking().ToListAsync());
             Assert.Equal((version, 60 * version, "CRITICAL"), (policy.Version, policy.ResponseTargetSec, policy.PriorityCode));
+            var history = await read.AuditLogs.AsNoTracking().Where(a => a.EntityType == "SLAPolicy" && a.EntityId == policy.PolicyId).ToListAsync();
+            Assert.Equal(version, history.Count);
+            Assert.Contains(history, a => a.NewValuesJson!.Contains($"\"version\":{version},") && a.NewValuesJson.Contains("\"entityName\":\"Original\""));
         }
     }
 
@@ -141,6 +144,8 @@ public sealed class CatalogPersistenceTests
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, problem_domain TEXT NOT NULL, event_type_id TEXT,
                 incident_type_id TEXT, priority_code TEXT NOT NULL, response_target_sec INTEGER NOT NULL,
                 resolution_target_sec INTEGER NOT NULL, offer_timeout_sec INTEGER NOT NULL, warning_percent INTEGER NOT NULL, task_type_id TEXT);
+            CREATE TABLE AuditLog (audit_log_id TEXT PRIMARY KEY, user_id TEXT, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT,
+                old_values_json TEXT, new_values_json TEXT, reason TEXT, ip_address TEXT, created_at TEXT NOT NULL, result_status TEXT);
             """;
         await command.ExecuteNonQueryAsync();
         return connection;

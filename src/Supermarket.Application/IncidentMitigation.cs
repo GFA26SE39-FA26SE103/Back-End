@@ -33,7 +33,7 @@ public sealed class IncidentMitigation(ISetupStore store)
             AuditLogId = Guid.NewGuid(), UserId = actorUserId, Action = "MITIGATE_INCIDENT",
             EntityType = "Incident", EntityId = incidentId, Reason = $"{taskTypeCode}_MANUAL_VERIFIED",
             OldValuesJson = "{\"mitigatedAt\":null}",
-            NewValuesJson = JsonSerializer.Serialize(new { mitigatedAt = verifiedAt, taskId = task.TaskId, taskTypeCode }),
+            NewValuesJson = JsonSerializer.Serialize(new { entityName = incident.Title, taskName = task.Title, mitigatedAt = verifiedAt, taskId = task.TaskId, taskTypeCode }),
             CreatedAt = verifiedAt, ResultStatus = "SUCCESS"
         }, ct);
     }

@@ -62,6 +62,7 @@ public sealed partial class ApiFlowTests
             Assert.Equal(rendererFails ? "FAILED" : "SUCCESS", row.ResultStatus);
             Assert.Equal(rendererFails ? "REPORT_GENERATION_FAILED" : null, row.Reason);
             using var metadata = JsonDocument.Parse(row.NewValuesJson!);
+            Assert.Equal("Analytics test Zone", metadata.RootElement.GetProperty("zoneName").GetString());
             Assert.Equal(zone.ZoneId, metadata.RootElement.GetProperty("zoneId").GetGuid());
             Assert.Equal(from.ToString("yyyy-MM-dd"), metadata.RootElement.GetProperty("from").GetString());
             Assert.Equal(to.ToString("yyyy-MM-dd"), metadata.RootElement.GetProperty("to").GetString());

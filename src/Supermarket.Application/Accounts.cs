@@ -22,6 +22,18 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
     }
     public const string LoginFailedAction = "LOGIN_FAILED";
 
+    public async Task<LoginResponse> Renew(string? credentialStamp, CancellationToken ct)
+    {
+        var user = await store.Find<UserAccount>(current.UserId, ct);
+        if (user?.Status != "ACTIVE" || AccountOnboarding.IsTemporary(user.PasswordHash)
+            || !PasswordCredentialStamp.Matches(credentialStamp, user.PasswordHash))
+            throw new ApplicationException("SESSION_EXPIRED", "Sign in again.", 401);
+        var view = await View(user, ct);
+        if (view.Role != current.Role)
+            throw new ApplicationException("SESSION_EXPIRED", "Sign in again.", 401);
+        return tokens.Issue(view, user.PasswordHash);
+    }
+
     /// <summary>
     /// Records a failed sign-in (BR-59): action, the typed e-mail, the matched account if any and the time; never the password.
     /// Best effort: an audit write failure must not change the public INVALID_CREDENTIALS response.
@@ -35,7 +47,7 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
                 await store.Add(new AuditLog
                 {
                     AuditLogId = Guid.NewGuid(), UserId = user?.UserId, Action = LoginFailedAction, EntityType = "UserAccount",
-                    EntityId = user?.UserId, NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { email = email.Length <= 255 ? email : email[..255] }),
+                    EntityId = user?.UserId, NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { entityName = user?.FullName, email = email.Length <= 255 ? email : email[..255] }),
                     CreatedAt = DateTime.UtcNow, ResultStatus = "FAILED"
                 }, ct);
                 return 0;

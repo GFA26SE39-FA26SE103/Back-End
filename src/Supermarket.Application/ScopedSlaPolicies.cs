@@ -31,7 +31,7 @@ public sealed class OperationalEventSlaPolicies(ISetupStore store, ICurrentUser 
         {
             var type = UseCase.Found(await store.Find<OperationalEventType>(eventTypeId, ct));
             var matches = await store.List<SlaPolicy>(p => p.ProblemDomain == SlaPolicyRules.OperationalEventDomain && p.EventTypeId == eventTypeId, ct);
-            var policy = await ScopedSlaPolicyWriter.Upsert(store, matches, request, priority, () => new SlaPolicy
+            var policy = await ScopedSlaPolicyWriter.Upsert(store, current, matches, request, priority, () => new SlaPolicy
             {
                 PolicyId = Guid.NewGuid(), ProblemDomain = SlaPolicyRules.OperationalEventDomain, EventTypeId = eventTypeId, Version = 1
             }, p => { p.IncidentTypeId = null; p.TaskTypeId = null; }, ct);
@@ -66,7 +66,7 @@ public sealed class TaskTypeSlaPolicies(ISetupStore store, ICurrentUser current)
         {
             var type = UseCase.Found(await store.Find<TaskType>(taskTypeId, ct));
             var matches = await store.List<SlaPolicy>(p => p.ProblemDomain == SlaPolicyRules.StandaloneTaskDomain && p.TaskTypeId == taskTypeId, ct);
-            var policy = await ScopedSlaPolicyWriter.Upsert(store, matches, request, priority, () => new SlaPolicy
+            var policy = await ScopedSlaPolicyWriter.Upsert(store, current, matches, request, priority, () => new SlaPolicy
             {
                 PolicyId = Guid.NewGuid(), ProblemDomain = SlaPolicyRules.StandaloneTaskDomain, TaskTypeId = taskTypeId, Version = 1
             }, p => { p.EventTypeId = null; p.IncidentTypeId = null; }, ct);
@@ -91,7 +91,7 @@ internal static class ScopedSlaPolicyWriter
     }
 
     /// <summary>Creates version 1 or bumps the version of the single scoped policy. Existing Task/Incident snapshots are never rewritten.</summary>
-    public static async Task<SlaPolicy> Upsert(ISetupStore store, List<SlaPolicy> matches, SlaTimingSaveRequest request, string priority,
+    public static async Task<SlaPolicy> Upsert(ISetupStore store, ICurrentUser current, List<SlaPolicy> matches, SlaTimingSaveRequest request, string priority,
         Func<SlaPolicy> create, Action<SlaPolicy> clearOtherScopes, CancellationToken ct)
     {
         if (matches.Count > 1)
@@ -104,13 +104,16 @@ internal static class ScopedSlaPolicyWriter
             Apply(policy, request, priority);
             clearOtherScopes(policy);
             await store.Add(policy, ct);
+            await SlaPolicyHistory.Record(store, current, SlaPolicyHistory.Created, policy, null, SlaPolicyHistory.Of(policy), ct);
             return policy;
         }
         if (request.ExpectedVersion != policy.Version) throw VersionConflict();
+        var before = SlaPolicyHistory.Of(policy);
         policy.Version++;
         Apply(policy, request, priority);
         clearOtherScopes(policy);
         await store.Update(policy, ct);
+        await SlaPolicyHistory.Record(store, current, SlaPolicyHistory.TimingUpdated, policy, before, SlaPolicyHistory.Of(policy), ct);
         return policy;
     }
 

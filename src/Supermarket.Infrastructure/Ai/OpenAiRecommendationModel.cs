@@ -13,11 +13,12 @@ public sealed class RecommendationAiOptions
 {
     public string? ApiKey { get; set; }
     public string? Model { get; set; }
+    public string? ReasoningEffort { get; set; }
     public int TimeoutSeconds { get; set; } = 60;
 }
 
 public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<RecommendationAiOptions> configured,
-    ILogger<OpenAiRecommendationModel> logger) : IRecommendationModel
+    ILogger<OpenAiRecommendationModel> logger, RecommendationSettings? settings = null) : IRecommendationModel
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -107,30 +108,42 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
                 throw Reject(call, "InvalidDraftValues");
             result.Add(new(candidate, title.GetString()!, description.GetString()!));
         }
-        return new(call.Model, result.ToArray());
+        return new(call.Model, result.ToArray(), call.ReasoningEffort);
+    }
+
+    internal async Task Probe(RecommendationAiOptions candidate, CancellationToken ct)
+    {
+        var schema = new
+        {
+            type = "object", additionalProperties = false,
+            properties = new { ok = new { type = "boolean" } }, required = new[] { "ok" }
+        };
+        var (value, _) = await Respond(new { test = true }, schema, "connection_test", 2048,
+            "Return ok equal to true.", ct, candidate);
+        if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+            throw Unavailable();
     }
 
     private async Task<(JsonElement Value, CallContext Call)> Respond(object signal, object schema, string name, int maxTokens,
-        string instructions, CancellationToken ct)
+        string instructions, CancellationToken ct, RecommendationAiOptions? candidate = null)
     {
-        var options = configured.Value;
-        var call = new CallContext(name, options.Model ?? "<not-configured>", options.TimeoutSeconds);
+        var options = candidate ?? (settings == null ? configured.Value : await settings.Resolve(ct));
+        var call = new CallContext(name, options.Model ?? "<not-configured>", options.TimeoutSeconds, options.ReasoningEffort);
         if (string.IsNullOrWhiteSpace(options.ApiKey) || string.IsNullOrWhiteSpace(options.Model))
         {
             LogFailure(6100, "NotConfigured", call);
             throw new AppError("RECOMMENDATION_AI_NOT_CONFIGURED", "The operational recommendation model is not configured.", 503);
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, "responses")
+        var payload = new Dictionary<string, object>
         {
-            Content = JsonContent.Create(new
-            {
-                model = options.Model, store = false, max_output_tokens = maxTokens,
-                instructions,
-                input = JsonSerializer.Serialize(signal, Json),
-                text = new { format = new { type = "json_schema", name, strict = true, schema } }
-            })
+            ["model"] = options.Model, ["store"] = false, ["max_output_tokens"] = maxTokens,
+            ["instructions"] = instructions, ["input"] = JsonSerializer.Serialize(signal, Json),
+            ["text"] = new { format = new { type = "json_schema", name, strict = true, schema } }
         };
+        if (options.ReasoningEffort != null)
+            payload["reasoning"] = new { effort = options.ReasoningEffort };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "responses") { Content = JsonContent.Create(payload) };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
@@ -142,6 +155,14 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
             if (!response.IsSuccessStatusCode)
             {
                 LogFailure(6102, "HttpError", call);
+                if (candidate != null)
+                    throw new AppError("AI_CONNECTION_FAILED", call.HttpStatusCode switch
+                    {
+                        401 => "OpenAI rejected the API key.",
+                        403 or 404 => "Check your access to this model.",
+                        429 => "OpenAI quota or rate limit reached. Try again later.",
+                        _ => "Connection failed. Check the model and reasoning settings."
+                    }, 422);
                 throw Unavailable();
             }
             call.Phase = "ReadResponse";
@@ -210,11 +231,12 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
         catch (JsonException) { throw Reject(call, "MalformedJson"); }
     }
 
-    private sealed class CallContext(string requestKind, string model, int timeoutSeconds)
+    private sealed class CallContext(string requestKind, string model, int timeoutSeconds, string? reasoningEffort)
     {
         private readonly long started = Stopwatch.GetTimestamp();
         public string RequestKind { get; } = requestKind;
         public string Model { get; } = model;
+        public string? ReasoningEffort { get; } = reasoningEffort;
         public int TimeoutSeconds { get; } = timeoutSeconds;
         public long ElapsedMilliseconds => (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         public string Phase { get; set; } = "SendRequest";

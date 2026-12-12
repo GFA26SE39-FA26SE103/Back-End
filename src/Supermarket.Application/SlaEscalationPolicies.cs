@@ -38,7 +38,15 @@ public sealed class SlaEscalationPolicies(ISetupStore store, ICurrentUser curren
                 if (matches.Count != 1) throw new ApplicationException("ROLE_NOT_CONFIGURED", $"Role {name} is not configured.", 503);
                 roles[name] = matches[0].RoleId;
             }
-            foreach (var existing in (await store.List<SlaPolicyAction>(a => a.PolicyId == policyId, ct)).Where(SlaPolicyRules.IsEscalation).ToList())
+            var replaced = (await store.List<SlaPolicyAction>(a => a.PolicyId == policyId, ct)).Where(SlaPolicyRules.IsEscalation).ToList();
+            var previous = await View(policy, replaced, ct);
+            var before = SlaPolicyHistory.Of(policy) with
+            {
+                // The default roles are listed in a fixed order; sort them like saved roles so history shows real changes only.
+                WarningRoles = previous.WarningRoles.Order(StringComparer.Ordinal).ToArray(),
+                BreachRoles = previous.BreachRoles.Order(StringComparer.Ordinal).ToArray()
+            };
+            foreach (var existing in replaced)
                 await store.Remove(existing, ct);
             var added = new List<SlaPolicyAction>();
             foreach (var (milestone, names) in new (string Milestone, string[] Roles)[] { (SlaPolicyRules.Warning, warning), (SlaPolicyRules.Breach, breach) })
@@ -56,7 +64,10 @@ public sealed class SlaEscalationPolicies(ISetupStore store, ICurrentUser curren
             // Escalation routing is part of the versioned policy; existing snapshots keep their timing, recipients are read live.
             policy.Version++;
             await store.Update(policy, ct);
-            return await View(policy, added, ct);
+            var saved = await View(policy, added, ct);
+            await SlaPolicyHistory.Record(store, current, SlaPolicyHistory.EscalationUpdated, policy, before,
+                SlaPolicyHistory.Of(policy) with { WarningRoles = saved.WarningRoles, BreachRoles = saved.BreachRoles }, ct);
+            return saved;
         }, ct);
     }
 

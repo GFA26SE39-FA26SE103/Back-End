@@ -256,7 +256,7 @@ The schema supports many camera-zone mappings. **Current ROI runtime does not ye
 - `Task.origin_type ∈ {OPERATIONAL_EVENT, INCIDENT, STAFF_REPORT, MANUAL}`; populate only the corresponding origin FK (none for MANUAL).
 - `ShiftSwapRequest`: A requester, B colleague, their applicable future assignment(s), decision maker and cancellation actor; Manager approval applies changes.
 - `NotificationRecipient` is user-level delivery summary; `UserDevice` is an active push token/device record. `NotificationRecipient` retry counters **do not represent a permanent per-device send-attempt audit table**.
-- `SystemSetting` stores **non-secret** configuration only; credentials, tokens and cryptographic keys stay in protected environment/secret storage.
+- `SystemSetting` stores non-secret configuration with one exception for Admin-managed AI recommendations. Only a purpose-protected ciphertext may be stored under `Recommendation.ApiKey`. Keep the Data Protection key ring separate from the database. Other credentials and tokens remain in protected environment or secret storage.
 
 ## 9.4 Historical DB implementation snapshot — 05/11/2026
 

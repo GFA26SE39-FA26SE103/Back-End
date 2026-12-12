@@ -41,7 +41,7 @@ public sealed class IncidentClosure(ISetupStore store, IClock clock, TaskNotifie
         await store.Add(new AuditLog
         {
             AuditLogId = Guid.NewGuid(), UserId = actorUserId, Action = "CLOSE_INCIDENT", EntityType = "Incident", EntityId = incident.IncidentId,
-            OldValuesJson = JsonSerializer.Serialize(before, Json), NewValuesJson = JsonSerializer.Serialize(State(incident), Json),
+            OldValuesJson = JsonSerializer.Serialize(before, Json), NewValuesJson = JsonSerializer.Serialize(new { entityName = incident.Title, incident.Status, incident.StatusReason, incident.ClosedAt }, Json),
             Reason = AllMandatoryVerified, CreatedAt = now, ResultStatus = "SUCCESS"
         }, ct);
         await notifier.Send(Closed, "Incident closed", $"{incident.Title}: every mandatory Task is verified, so the Incident is closed.",

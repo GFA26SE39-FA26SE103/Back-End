@@ -23,6 +23,32 @@ public sealed class PasswordRecoveryJwtTests
 {
     private const string SigningKey = "unit-test-signing-key-that-is-only-for-password-recovery-tests";
 
+    [Fact]
+    public async Task ActivityRenewsAValidSessionButCannotRenewAnExpiredOrRevokedCredential()
+    {
+        var w = new PasswordRecoveryTests.World(); w.Clock.UtcNow = DateTime.UtcNow.AddMinutes(-10);
+        w.Store.Values.Add(new Role { RoleId = w.Account.RoleId, Name = "ADMIN" });
+        await using var factory = Factory(w);
+        using var client = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/api/auth/renew", null)).StatusCode);
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { email = w.Account.Email, password = "old-password!" });
+        var session = (await login.Content.ReadFromJsonAsync<LoginResponse>())!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+        w.Clock.UtcNow = DateTime.UtcNow;
+        var renewal = await client.PostAsync("/api/auth/renew", null);
+        Assert.Equal(HttpStatusCode.OK, renewal.StatusCode);
+        Assert.True(renewal.Headers.CacheControl?.NoStore);
+        var renewed = (await renewal.Content.ReadFromJsonAsync<LoginResponse>())!;
+        Assert.Equal(session.User.UserId, renewed.User.UserId);
+        Assert.True(renewed.ExpiresAt > session.ExpiresAt);
+        w.Clock.UtcNow = session.ExpiresAt;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/api/auth/renew", null)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", renewed.AccessToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/me")).StatusCode);
+        w.Account.Status = "DISABLED";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/api/auth/renew", null)).StatusCode);
+    }
+
     [Theory, InlineData("ADMIN"), InlineData("OPERATOR"), InlineData("MANAGER"), InlineData("STAFF")]
     public async Task ResetRevokesTheActualBearerTokenAndRequiresTheNewPasswordForEveryRole(string role)
     {

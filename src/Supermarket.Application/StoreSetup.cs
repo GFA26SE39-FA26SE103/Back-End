@@ -195,9 +195,9 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
             var dependencies = await ZoneDependencies(id, ct);
             if (dependencies.Length > 0)
             {
-                var usage = string.Join(", ", dependencies.Select(x => $"{x.Label.ToLowerInvariant()} ({x.Count})"));
+                var usage = dependencies[0].Kind == "MONITORING" ? "monitoring" : dependencies[0].Label.ToLowerInvariant();
                 throw new ApplicationException("ZONE_IN_USE",
-                    $"Cannot delete {zone.Name}. Still used by {usage}. You can still edit and save the zone.");
+                    $"Cannot delete {zone.Name}. Still used by {usage}.");
             }
             foreach (var adjacency in await store.List<ZoneAdjacency>(x => x.ZoneId == id || x.AdjacentZoneId == id, ct))
                 await store.Remove(adjacency, ct);

@@ -589,6 +589,9 @@ public sealed class ManagerRecommendationTests
         var world = new World();
         await using var factory = world.Factory();
         using var client = ManagerClient(factory);
+        world.Row.Title = "Check queue";
+        var zone = Assert.Single(world.Store.Values.OfType<Zone>());
+        zone.Name = "Checkout";
         using var defer = await client.PostAsJsonAsync(world.DecisionPath, new RecommendationDecision("DEFERRED", " Wait for review "));
         Assert.Equal(HttpStatusCode.OK, defer.StatusCode);
         var deferred = (await defer.Content.ReadFromJsonAsync<RecommendationView>())!;
@@ -597,6 +600,11 @@ public sealed class ManagerRecommendationTests
         var deferAudit = Assert.Single(world.Store.Values.OfType<AuditLog>());
         Assert.Equal((deferred.ReviewedByUserId, Now, "Wait for review"), (deferAudit.UserId, deferAudit.CreatedAt, deferAudit.Reason));
         Assert.Equal(world.Row.RecommendationId, deferAudit.EntityId);
+        zone.Name = "Changed later";
+        world.Row.Title = "Updated title";
+        using var snapshot = System.Text.Json.JsonDocument.Parse(deferAudit.NewValuesJson!);
+        Assert.Equal("Check queue", snapshot.RootElement.GetProperty("entityName").GetString());
+        Assert.Equal("Checkout", snapshot.RootElement.GetProperty("zoneName").GetString());
 
         using var accept = await client.PostAsJsonAsync(world.DecisionPath, new RecommendationDecision("ACCEPTED"));
         Assert.Equal(HttpStatusCode.OK, accept.StatusCode);

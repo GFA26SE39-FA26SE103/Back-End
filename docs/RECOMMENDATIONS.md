@@ -40,3 +40,13 @@ The provider call has a default **60-second** deadline, configurable through `Op
 | 6105 | Caller cancelled (Information): not logged or returned as a provider failure |
 
 For Main, inspect only this category's safe messages with `docker logs --since 15m capstone-backend-main 2>&1 | grep 'Recommendation AI'`. Do not copy raw request/provider payloads into diagnostics. A timeout increase gives the provider longer to respond; it does not guarantee a useful suggestion. Live-provider acceptance is separate from the isolated tests.
+
+## Admin settings
+
+Global settings exposes model and API key controls. Reasoning uses the model default unless overridden via the Admin API. This affects new recommendation model calls only. Existing results, camera processing and staff report drafting are unchanged.
+
+Both test and save accept `revision` from GET, `model` and `reasoningEffort` (nullable), optional `apiKey` for replacement or `useDefaultKey: true` to remove the override. Omit both key fields to keep the current credential. Each operation sends a small, potentially billable structured-output probe without store data. Save checks the revision again inside the transaction.
+
+Null model and effort remove their respective overrides. The server uses OperationalRecommendationAi__Model and OperationalRecommendationAi__ApiKey when the corresponding row is absent. Without an effort override the request omits reasoning and uses provider defaults. Timeout remains server-managed. No environment files are written.
+
+The three optional SystemSetting keys are Recommendation.Model, Recommendation.ReasoningEffort and Recommendation.ApiKey. Preserve the ASP.NET Data Protection key ring across restarts and restrict access to its volume. If the saved credential cannot be decrypted, replace it or select the default key. Do not silently switch billing accounts. Never log request bodies for these routes. UPDATE_RECOMMENDATION_SETTINGS records the actor, time, model, effort and credential change metadata only.
