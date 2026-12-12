@@ -24,7 +24,7 @@ public sealed class PasswordResetPersistenceTests
         var audit = Assert.Single(await db.AuditLogs.AsNoTracking().ToListAsync());
         Assert.Equal((user, "RESET_PASSWORD", "SUCCESS"), (audit.UserId, audit.Action, audit.ResultStatus));
         Assert.Null(audit.OldValuesJson);
-        Assert.Null(audit.NewValuesJson);
+        Assert.Equal("""{"entityName":"Account Owner"}""", audit.NewValuesJson);
         await using var read = connection.CreateCommand(); read.CommandText = "SELECT password_hash FROM UserAccount";
         Assert.Equal("new-hash", await read.ExecuteScalarAsync());
     }
@@ -53,7 +53,7 @@ public sealed class PasswordResetPersistenceTests
         // Handwritten isolated fixture DDL, not EF code-first schema creation.
         command.CommandText = """
             CREATE TABLE UserAccount (user_id TEXT PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE,
-                password_hash TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL, updated_at TEXT NOT NULL);
+                full_name TEXT NOT NULL, password_hash TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE AuditLog (audit_log_id TEXT PRIMARY KEY, user_id TEXT, action TEXT NOT NULL,
                 entity_type TEXT NOT NULL, entity_id TEXT, old_values_json TEXT, new_values_json TEXT,
                 reason TEXT, ip_address TEXT, created_at TEXT NOT NULL, result_status TEXT);
@@ -63,7 +63,7 @@ public sealed class PasswordResetPersistenceTests
     private static async System.Threading.Tasks.Task Seed(SqliteConnection connection, Guid user)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO UserAccount VALUES ($id, 'owner@example.test', 'CaseSensitiveHash', 'ACTIVE', '2026-12-10')";
+        command.CommandText = "INSERT INTO UserAccount VALUES ($id, 'owner@example.test', 'Account Owner', 'CaseSensitiveHash', 'ACTIVE', '2026-12-10')";
         command.Parameters.AddWithValue("$id", user); await command.ExecuteNonQueryAsync();
     }
 }

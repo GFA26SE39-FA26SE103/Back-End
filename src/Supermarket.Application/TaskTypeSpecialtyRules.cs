@@ -99,7 +99,7 @@ public sealed class TaskTypeSpecialtyRules(ISetupStore store, ICurrentUser curre
             else await store.Update(row, ct);
             await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), UserId = current.UserId, Action = "UPDATE_TASK_TYPE_SPECIALTIES",
                 EntityType = "TaskType", EntityId = type.TaskTypeId, CreatedAt = now, ResultStatus = "SUCCESS",
-                OldValuesJson = JsonSerializer.Serialize(before, Json), NewValuesJson = JsonSerializer.Serialize(rule, Json) }, ct);
+                OldValuesJson = JsonSerializer.Serialize(before, Json), NewValuesJson = JsonSerializer.Serialize(new { entityName = type.Name, rule.AnySpecialty, rule.SpecialtyIds }, Json) }, ct);
             return View(type, row);
         }, ct);
     }

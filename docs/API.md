@@ -500,6 +500,8 @@ Team decision 11/11/2026: SLA priority stays `LOW` / `MEDIUM` / `HIGH` / `CRITIC
 | ADMIN | `GET /api/admin/audit-logs/facets` | Các giá trị đang có trong log để làm dropdown filter: `actions`, `entityTypes`, `results`, `actors`. |
 | ADMIN | `GET /api/admin/audit-logs/{auditLogId}` | Một entry; không có thì trả 404. |
 
+New audit entries may include the target display name (entityName) and related zoneName, cameraName or taskName in newValuesJson. These labels are captured at write time. Older entries retain their original IDs without backfill. Actor profile fields still reflect the current account.
+
 API chỉ đọc. Audit log là append-only: không có route sửa hoặc xoá.
 
 # Service health (FE-12 §3.13.4, 2026-12-11)

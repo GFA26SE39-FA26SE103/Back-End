@@ -35,7 +35,7 @@ public sealed class Accounts(ISetupStore store, ICurrentUser current, IPasswordS
                 await store.Add(new AuditLog
                 {
                     AuditLogId = Guid.NewGuid(), UserId = user?.UserId, Action = LoginFailedAction, EntityType = "UserAccount",
-                    EntityId = user?.UserId, NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { email = email.Length <= 255 ? email : email[..255] }),
+                    EntityId = user?.UserId, NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { entityName = user?.FullName, email = email.Length <= 255 ? email : email[..255] }),
                     CreatedAt = DateTime.UtcNow, ResultStatus = "FAILED"
                 }, ct);
                 return 0;

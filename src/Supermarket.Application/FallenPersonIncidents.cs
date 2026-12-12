@@ -220,7 +220,7 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
                     videoSourceType = camera.Connection.SourceType }, Json) }, ct);
             await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), Action = "CREATE_AI_INCIDENT", EntityType = "Incident",
                 EntityId = incident.IncidentId, Reason = DetectorCode, CreatedAt = now, ResultStatus = policyError is null ? "SUCCESS" : policyError,
-                NewValuesJson = JsonSerializer.Serialize(new { incidentTypeCode = IncidentTypeCode, camera.CameraId, zone.ZoneId, fall.EpisodeId }, Json) }, ct);
+                NewValuesJson = JsonSerializer.Serialize(new { entityName = incident.Title, cameraName, zone.ZoneName, incidentTypeCode = IncidentTypeCode, camera.CameraId, zone.ZoneId, fall.EpisodeId }, Json) }, ct);
 
             if (policyError is not null)
             {

@@ -22,7 +22,7 @@ public sealed class SqlAccountOnboardingStore(AppDbContext db) : IAccountOnboard
     public async Task Create(DomainUser user, OnboardingState state, Guid actor, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        Audit(user.UserId, actor, "CREATE_ACCOUNT_INVITATION", state.IssuedAt);
+        Audit(user.UserId, user.FullName, actor, "CREATE_ACCOUNT_INVITATION", state.IssuedAt);
         try
         {
             await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -52,7 +52,7 @@ public sealed class SqlAccountOnboardingStore(AppDbContext db) : IAccountOnboard
                 AND temporary_password_issued_at<={cutoff}
             """, ct);
         if (changed != 1) return false;
-        Audit(user.UserId, actor, "RESEND_ACCOUNT_INVITATION", state.IssuedAt);
+        Audit(user.UserId, user.FullName, actor, "RESEND_ACCOUNT_INVITATION", state.IssuedAt);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return true;
@@ -68,7 +68,8 @@ public sealed class SqlAccountOnboardingStore(AppDbContext db) : IAccountOnboard
                 AND password_hash COLLATE Latin1_General_100_BIN2={expectedHash} AND temporary_password_expires_at>{now}
             """, ct);
         if (changed != 1) return false;
-        Audit(id, id, "SET_INITIAL_PASSWORD", now);
+        var name = await db.UserAccounts.Where(u => u.UserId == id).Select(u => u.FullName).SingleAsync(ct);
+        Audit(id, name, id, "SET_INITIAL_PASSWORD", now);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return true;
@@ -84,8 +85,9 @@ public sealed class SqlAccountOnboardingStore(AppDbContext db) : IAccountOnboard
         if (await Available(ct))
             await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE dbo.UserAccount SET status='ACTIVE',updated_at=DATEADD(millisecond,1,updated_at),temporary_password_issued_at=NULL,temporary_password_expires_at=NULL,invitation_email_status=NULL WHERE user_id={id} AND status='PENDING_ACTIVATION'", ct);
     }
-    private void Audit(Guid id, Guid actor, string action, DateTime now) => db.AuditLogs.Add(new AuditLog {
+    private void Audit(Guid id, string name, Guid actor, string action, DateTime now) => db.AuditLogs.Add(new AuditLog {
         AuditLogId = Guid.NewGuid(), UserId = actor, EntityId = id, EntityType = "UserAccount", Action = action,
+        NewValuesJson = System.Text.Json.JsonSerializer.Serialize(new { entityName = name }),
         ResultStatus = "SUCCESS", CreatedAt = now, Reason = "Account onboarding credential transition." });
     public sealed class Row
     {

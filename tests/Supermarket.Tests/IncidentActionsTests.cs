@@ -49,7 +49,10 @@ public sealed class IncidentActionsTests
         Assert.Equal("False alarm after inspection.", audit.Reason);
         Assert.Equal("SUCCESS", audit.ResultStatus);
         using var before = JsonDocument.Parse(audit.OldValuesJson!);
+        var original = world.Incident.Title;
+        world.Incident.Title = "Renamed later";
         using var after = JsonDocument.Parse(audit.NewValuesJson!);
+        Assert.Equal(original, after.RootElement.GetProperty("entityName").GetString());
         Assert.Equal("IN_HANDLING", before.RootElement.GetProperty("status").GetString());
         Assert.Equal("DISMISSED", after.RootElement.GetProperty("status").GetString());
         Assert.False(after.RootElement.TryGetProperty("description", out _));
