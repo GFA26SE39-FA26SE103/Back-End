@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Supermarket.Tests;
 
-/// <summary>BR-19, BR-49–BR-53: the approved Fallen Person AI creates a FALLEN_PERSON Incident and dispatches TT-16 directly.</summary>
+/// <summary>BR-19, BR-49–BR-53: the approved Fallen Person AI creates a FALLEN_PERSON Incident and dispatches TT-12 directly.</summary>
 public sealed class FallenPersonIncidentTests
 {
     private static readonly DateTime Now = new(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
@@ -27,7 +27,7 @@ public sealed class FallenPersonIncidentTests
     }
 
     [Fact]
-    public async Task AFallEpisodeCreatesOneAiIncidentAndDispatchesTt16WithoutAStaffReport()
+    public async Task AFallEpisodeCreatesOneAiIncidentAndDispatchesFallResponseWithoutAStaffReport()
     {
         var w = new World();
         var result = await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
@@ -47,7 +47,7 @@ public sealed class FallenPersonIncidentTests
         Assert.Null(detection.EndedAt);
 
         var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
-        Assert.Equal((incident.IncidentId, w.Tt16Id, TaskOrigin.Incident, "CRITICAL"), (task.IncidentId, task.TaskTypeId, task.OriginType, task.Priority));
+        Assert.Equal((incident.IncidentId, w.FallResponseId, TaskOrigin.Incident, "CRITICAL"), (task.IncidentId, task.TaskTypeId, task.OriginType, task.Priority));
         Assert.True(task.IsMandatory);
         Assert.Equal(TaskVerificationMode.Manual, task.VerificationMode);
         Assert.NotNull(task.SlaSnapshotJson);
@@ -115,7 +115,7 @@ public sealed class FallenPersonIncidentTests
     [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 2)]
-    public async Task SavedTt16SpecialtyRuleIsReadBackAuditedAndAppliedToFallOffers(bool anySpecialty, int expectedOffers)
+    public async Task SavedFallResponseSpecialtyRuleIsReadBackAuditedAndAppliedToFallOffers(bool anySpecialty, int expectedOffers)
     {
         var w = new World();
         var selectedStaff = w.OnShiftStaff(checkedIn: true);
@@ -126,15 +126,15 @@ public sealed class FallenPersonIncidentTests
         var adminUser = new MonitoringSetupTests.User("ADMIN");
         var rules = new TaskTypeSpecialtyRules(w.Store, adminUser, w.Clock);
 
-        await rules.Save(w.Tt16Id, new(anySpecialty, anySpecialty ? [] : [selectedSpecialty]), default);
+        await rules.Save(w.FallResponseId, new(anySpecialty, anySpecialty ? [] : [selectedSpecialty]), default);
 
         var saved = Assert.Single(await rules.List(default));
-        Assert.Equal(("TT-16", anySpecialty, false), (saved.Code, saved.AnySpecialty, saved.UsesDefault));
+        Assert.Equal(("TT-12", anySpecialty, false), (saved.Code, saved.AnySpecialty, saved.UsesDefault));
         Assert.Equal(anySpecialty ? (Guid?)null : selectedSpecialty, saved.RequiredSpecialtyId);
         Assert.Equal(anySpecialty ? Array.Empty<Guid>() : [selectedSpecialty], saved.SpecialtyIds);
         Assert.Empty(w.Store.Values.OfType<SystemSetting>());
         var audit = Assert.Single(w.Store.Values.OfType<AuditLog>(), a => a.Action == "UPDATE_TASK_TYPE_SPECIALTIES");
-        Assert.Equal((w.Tt16Id, adminUser.UserId, "SUCCESS"), (audit.EntityId, audit.UserId, audit.ResultStatus));
+        Assert.Equal((w.FallResponseId, adminUser.UserId, "SUCCESS"), (audit.EntityId, audit.UserId, audit.ResultStatus));
 
         await w.Writer().Observe(w.Camera, w.Batch(3), w.Fall("FALLEN"), default);
 
@@ -269,7 +269,7 @@ public sealed class FallenPersonIncidentTests
         public readonly MonitoringSetupTests.MemoryStore Store = new();
         public readonly StaffTaskTests.Clock Clock = new() { UtcNow = Now };
         public readonly Guid CameraId = Guid.NewGuid(), ZoneId = Guid.NewGuid(), ConfigId = Guid.NewGuid(), SessionId = Guid.NewGuid(),
-            EpisodeId = Guid.NewGuid(), FallenTypeId = Guid.NewGuid(), Tt16Id = Guid.NewGuid(), OperatorId = Guid.NewGuid();
+            EpisodeId = Guid.NewGuid(), FallenTypeId = Guid.NewGuid(), FallResponseId = Guid.NewGuid(), OperatorId = Guid.NewGuid();
         public readonly MonitoringCameraSnapshot Camera;
 
         public World()
@@ -279,9 +279,9 @@ public sealed class FallenPersonIncidentTests
             Store.Values.Add(new UserAccount { UserId = OperatorId, RoleId = operatorRole, Status = "ACTIVE" });
             Store.Values.Add(new Camera { CameraId = CameraId, Name = "Aisle Cam" });
             Store.Values.Add(new Zone { ZoneId = ZoneId, Name = "Beverage Aisle", Status = "ACTIVE" });
-            Store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = FallenTypeId, TaskTypeId = Tt16Id });
+            Store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = FallenTypeId, TaskTypeId = FallResponseId });
             Store.Values.Add(new IncidentType { IncidentTypeId = FallenTypeId, Code = "FALLEN_PERSON", Name = "Fallen Person", Status = "ACTIVE" });
-            Store.Values.Add(new TaskType { TaskTypeId = Tt16Id, Code = "TT-16", Name = "Respond to Fallen Person", SourceCategory = "Safety Hazards",
+            Store.Values.Add(new TaskType { TaskTypeId = FallResponseId, Code = "TT-12", Name = "Respond to Fallen Person", SourceCategory = "Safety Hazards",
                 RequiredSpecialtyId = null });
             Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "INCIDENT", IncidentTypeId = FallenTypeId, IsEnabled = true, Version = 1,
                 PriorityCode = "CRITICAL", ResponseTargetSec = 60, ResolutionTargetSec = 900, OfferTimeoutSec = 20, WarningPercent = 80 });

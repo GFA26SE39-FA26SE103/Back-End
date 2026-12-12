@@ -71,7 +71,6 @@ public static class TaskVerificationMethod
 public static class TaskVerificationRules
 {
     private static readonly string[] MetricTaskTypes = ["TT-01", "TT-02", "TT-03", "TT-04", "TT-05"];
-    private static readonly string[] AlwaysManualTaskTypes = ["TT-07", "TT-12", "TT-13", "TT-14", "TT-15"];
 
     /// <summary>Snapshots the verification lane once; later dispatch/rework must not silently relax it.</summary>
     public static void Initialize(WorkTask task, TaskType? taskType, string? slaPriorityCode = null)
@@ -82,7 +81,7 @@ public static class TaskVerificationRules
         var manual = priority is not ("LOW" or "MEDIUM" or "HIGH" or "CRITICAL")
             || priority == "CRITICAL"
             || task.OriginType != TaskOrigin.OperationalEvent
-            || code is null || AlwaysManualTaskTypes.Contains(code) || !MetricTaskTypes.Contains(code);
+            || code is null || !MetricTaskTypes.Contains(code);
         task.VerificationMode = manual ? TaskVerificationMode.Manual : TaskVerificationMode.Auto;
         task.VerificationMethod = manual ? TaskVerificationMethod.OperatorEvidence : TaskVerificationMethod.OperationalMetric;
     }

@@ -4,13 +4,19 @@ using Supermarket.Domain;
 namespace Supermarket.Application;
 
 /// <summary>
-/// BR-21: designated mitigation Tasks. TT-12 isolates a hazard; TT-16 is the response to a fallen person, so its
-/// MANUAL verification records when help reached the person. Submission alone never mitigates an Incident.
+/// Manual verification of the designated Fallen Person response records the mitigation milestone.
+/// The mapping ID, not a display code, identifies this task across catalog versions.
 /// </summary>
 public sealed class IncidentMitigation(ISetupStore store)
 {
-    public static readonly IReadOnlySet<string> MitigationTaskTypeCodes = new HashSet<string> { "TT-12", "TT-16" };
-    public static bool IsMitigation(string? taskTypeCode) => taskTypeCode is not null && MitigationTaskTypeCodes.Contains(taskTypeCode);
+    internal static async Task<Guid?> ResponseId(ISetupStore store, CancellationToken ct)
+    {
+        var types = await store.List<IncidentType>(t => t.Code == FallenPersonIncidents.IncidentTypeCode, ct);
+        if (types.Count != 1) return null;
+        var id = types[0].IncidentTypeId;
+        var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == id, ct);
+        return links.Count == 1 ? links[0].TaskTypeId : null;
+    }
 
     public async Task AfterManualTaskVerified(WorkTask task, Guid actorUserId, CancellationToken ct)
     {
@@ -19,7 +25,7 @@ public sealed class IncidentMitigation(ISetupStore store)
             || task.VerifiedByUserId != actorUserId || task.VerifiedAt is not { } verifiedAt
             || task.TaskTypeId is not { } taskTypeId) return;
         var taskTypeCode = (await store.Find<TaskType>(taskTypeId, ct))?.Code;
-        if (!IsMitigation(taskTypeCode)) return;
+        if (taskTypeCode is null || taskTypeId != await ResponseId(store, ct)) return;
         var incident = await store.Find<Incident>(incidentId, ct);
         if (incident is null || incident.ZoneId != task.ZoneId || incident.MitigatedAt is not null
             || incident.ClosedAt is not null || incident.Status is "CLOSED" or "DISMISSED") return;

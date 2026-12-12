@@ -210,49 +210,17 @@ public sealed class StaffReportWorkTests
     }
 
     [Fact]
-    public async Task ElectricalRepairRequiresIsolationTask()
+    public async Task SafetyHazardAcceptsOneMappedTaskWithoutAddingAnother()
     {
         var (work, store) = World("ACTIVE");
-        store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard",
-            SourceCategory = "Safety Hazards", RequiredSpecialtyId = Guid.NewGuid() });
-        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = store.Values.OfType<TaskType>().Single(t => t.Code == "TT-13").TaskTypeId });
-        var error = await Assert.ThrowsAsync<AppError>(() => work.Submit(Input("SAFETY_HAZARD") with { TaskTypeCodes = ["TT-13"] }, [], default));
-        Assert.Equal("TASK_TYPE_PAIR_REQUIRED", error.Code);
-        Assert.Empty(store.Values.OfType<Incident>());
-    }
-
-    [Fact]
-    public async Task ConfirmedExposedWireRequiresBothMandatoryTasks()
-    {
-        var (work, store) = World("ACTIVE");
-        var error = await Assert.ThrowsAsync<AppError>(() => work.Submit(Input("SAFETY_HAZARD") with
-            { ConfirmedScenarioCode = "EXPOSED_ELECTRICAL_WIRE" }, [], default));
-        Assert.Equal("SCENARIO_TASK_TYPES_INVALID", error.Code);
-        Assert.Empty(store.Values.OfType<StaffReport>());
-    }
-
-    [Fact]
-    public async Task StaffConfirmedExposedWirePersistsPairWithoutAiInference()
-    {
-        var (work, store) = World("ACTIVE");
+        var repair = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Repair" };
+        store.Values.Add(repair);
         store.Values.Add(Policy());
-        store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard",
-            SourceCategory = "Safety Hazards", RequiredSpecialtyId = Guid.NewGuid() });
-        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = store.Values.OfType<TaskType>().Single(t => t.Code == "TT-13").TaskTypeId });
-        var view = await work.Submit(Input("SAFETY_HAZARD") with
-            { ConfirmedScenarioCode = "EXPOSED_ELECTRICAL_WIRE", TaskTypeCodes = ["TT-12", "TT-13"] }, [], default);
-        Assert.Equal("EXPOSED_ELECTRICAL_WIRE", view.ConfirmedScenarioCode);
-        Assert.Equal(2, store.Values.OfType<WorkTask>().Count());
-    }
-
-    [Fact]
-    public async Task ConfirmedScenarioRejectsDifferentIncidentType()
-    {
-        var (work, store) = World("ACTIVE");
-        var error = await Assert.ThrowsAsync<AppError>(() => work.Submit(Input(null) with
-            { ConfirmedScenarioCode = "EXPOSED_ELECTRICAL_WIRE" }, [], default));
-        Assert.Equal("SCENARIO_INVALID", error.Code);
-        Assert.Empty(store.Values.OfType<StaffReport>());
+        await new TaskTypeMappings(store, new MonitoringSetupTests.User("ADMIN"))
+            .Replace(TypeId, true, new([repair.TaskTypeId]), default);
+        var report = await work.Submit(Input("SAFETY_HAZARD") with { TaskTypeCodes = [repair.Code] }, [], default);
+        Assert.Equal([repair.Code], report.ConfirmedTaskTypeCodes);
+        Assert.Equal(repair.TaskTypeId, Assert.Single(store.Values.OfType<WorkTask>()).TaskTypeId);
     }
 
     [Fact]
@@ -380,7 +348,7 @@ public sealed class StaffReportWorkTests
     }
 
     [Fact]
-    public async Task ExplicitElectricalPairCreatesTwoIncidentTasks()
+    public async Task TwoExplicitSelectionsCreateTwoIndependentIncidentTasks()
     {
         var (staff, store) = World("ACTIVE");
         store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard",

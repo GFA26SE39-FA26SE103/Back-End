@@ -402,17 +402,26 @@ public sealed class TaskEvidenceTests
         Assert.Empty(w.Store.Values.OfType<AuditLog>());
     }
 
+    private static void MapResponse(World w, Guid taskTypeId)
+    {
+        var id = Guid.NewGuid();
+        w.Store.Values.Add(new IncidentType { IncidentTypeId = id, Code = "FALLEN_PERSON" });
+        w.Store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = id, TaskTypeId = taskTypeId });
+    }
+
     [Theory]
     [InlineData("TT-12", true)]
+    [InlineData("TT-12", false)]
     [InlineData("TT-16", true)]
     [InlineData("TT-13", false)]
     [InlineData("TT-06", false)]
-    public async Task OnlyManualVerificationOfTt12OrTt16RecordsIncidentMitigation(string code, bool mitigates)
+    public async Task OnlyManualVerificationOfMappedResponseRecordsIncidentMitigation(string code, bool mitigates)
     {
         var w = new World(); var staff = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
         var task = await w.InProgress(staff, incidentRequiresBefore: false);
         var type = w.Store.Values.OfType<TaskType>().Single(t => t.TaskTypeId == task.TaskTypeId);
         type.Code = code; type.Name = "Unrelated display name";
+        if (mitigates) MapResponse(w, type.TaskTypeId);
         var incident = w.Store.Values.OfType<Incident>().Single(i => i.IncidentId == task.IncidentId);
         await w.Upload(staff, task, TaskEvidenceType.AfterPhoto);
         await w.Evidence(staff).Submit(task.TaskId, new("Area secured"), default);
@@ -431,11 +440,12 @@ public sealed class TaskEvidenceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Tt12AndTt13KeepMitigationAndClosureIndependentInEitherVerificationOrder(bool isolationFirst)
+    public async Task MappedResponseAndOtherTaskKeepMitigationAndClosureIndependentInEitherVerificationOrder(bool isolationFirst)
     {
         var w = new World(); var staff = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
         var isolation = await w.InProgress(staff, incidentRequiresBefore: false);
         w.Store.Values.OfType<TaskType>().Single(t => t.TaskTypeId == isolation.TaskTypeId).Code = "TT-12";
+        MapResponse(w, isolation.TaskTypeId!.Value);
         isolation.IsMandatory = true;
         var incident = w.Store.Values.OfType<Incident>().Single(i => i.IncidentId == isolation.IncidentId);
         var correctionType = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard" };
@@ -461,12 +471,13 @@ public sealed class TaskEvidenceTests
     }
 
     [Fact]
-    public async Task VerifyingAnotherTt12PreservesTheFirstMitigationTimestamp()
+    public async Task VerifyingAnotherResponsePreservesTheFirstMitigationTimestamp()
     {
         var w = new World(); var staff = w.Staff("An"); var op = w.User("OPERATOR", "Olivia");
         var task = await w.InProgress(staff, incidentRequiresBefore: false);
         w.Store.Values.OfType<TaskType>().Single(t => t.TaskTypeId == task.TaskTypeId).Code = "TT-12";
         var incident = w.Store.Values.OfType<Incident>().Single(i => i.IncidentId == task.IncidentId);
+        MapResponse(w, task.TaskTypeId!.Value);
         incident.MitigatedAt = Now.AddMinutes(-1);
         await w.Upload(staff, task, TaskEvidenceType.AfterPhoto);
         await w.Evidence(staff).Submit(task.TaskId, new("Isolation checked"), default);

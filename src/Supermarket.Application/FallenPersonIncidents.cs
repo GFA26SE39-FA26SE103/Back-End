@@ -163,14 +163,14 @@ public sealed record IncidentDetectionView(Guid CameraId, string CameraName, Dat
 
 /// <summary>
 /// The sole approved AI Incident path (BR-19, BR-49–BR-53): a validated fall episode creates a FALLEN_PERSON Incident
-/// directly, with its Camera/Zone source and evidence, and immediately dispatches TT-16 without human pre-confirmation.
+/// directly, with its Camera/Zone source and evidence, and immediately dispatches the mapped response without human pre-confirmation.
 /// No MonitoringRule, OperationalEvent or StaffReport is involved. While a FALLEN_PERSON Incident of the same Camera and
 /// Zone is open, further episodes there do not create another Incident or Task.
 /// </summary>
 public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, IncidentSlaPolicyService incidentSla, TaskDispatch dispatch,
     TaskNotifier notifier, IFallDetectionSchema schema)
 {
-    public const string IncidentTypeCode = "FALLEN_PERSON", ResponseTaskTypeCode = "TT-16", SourceType = "AI_DETECTION",
+    public const string IncidentTypeCode = "FALLEN_PERSON", SourceType = "AI_DETECTION",
         DetectorCode = "FALLEN_PERSON_POSE_V1", DetectedNotice = "FALLEN_PERSON_DETECTED";
     private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -192,7 +192,7 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
                 var ended = fall.State == "CLEARED" && known.EndedAt is null;
                 if (ended) known.EndedAt = known.LastObservedAt;
                 await store.Update(known, ct);
-                // The person getting up never closes the Incident: closure follows the verified TT-16 (BR-22).
+                // The person getting up never closes the Incident: closure follows the verified response (BR-22).
                 return new FallIncidentResult(ended ? FallIncidentOutcome.Ended : FallIncidentOutcome.Existing, known.IncidentId);
             }
             if (fall.State != "FALLEN") return new FallIncidentResult(FallIncidentOutcome.Ignored, Reason: "EPISODE_ALREADY_ENDED");
@@ -269,13 +269,13 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
         }
     }
 
-    /// <summary>BR-52: one mandatory TT-16 Task, offered at once through the normal specialty/ring dispatch.</summary>
+    /// <summary>BR-52: one mandatory mapped Task, offered at once through the normal specialty/ring dispatch.</summary>
     private async Task<WorkTask?> Respond(Incident incident, CancellationToken ct)
     {
         var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == incident.IncidentTypeId, ct);
         if (links.Count != 1) return null;
         var mappedId = links[0].TaskTypeId;
-        var types = await store.List<TaskType>(t => t.TaskTypeId == mappedId && t.Code == ResponseTaskTypeCode, ct);
+        var types = await store.List<TaskType>(t => t.TaskTypeId == mappedId, ct);
         if (types.Count != 1 || types[0].Status != "ACTIVE" || types[0].RequiredSpecialtyId == Guid.Empty) return null;
         var type = types[0];
         var snapshot = IncidentSlaPolicyService.ReadSnapshot(incident.SlaSnapshotJson)

@@ -48,7 +48,7 @@ public sealed class IncidentBoardTests
         Assert.Equal((2, 1), (row.MandatoryTasks, row.VerifiedMandatoryTasks));
         Assert.Equal(Now.AddMinutes(5), row.MitigatedAt);
         Assert.Equal("Linh", row.Tasks[0].AssigneeName);
-        Assert.Equal(("TT-12", true), (row.Tasks[0].TaskTypeCode, row.Tasks[0].IsMitigation));
+        Assert.Equal(("TT-12", false), (row.Tasks[0].TaskTypeCode, row.Tasks[0].IsMitigation));
         Assert.Equal(("TT-06", false), (row.Tasks[1].TaskTypeCode, row.Tasks[1].IsMitigation));
 
         var ended = Assert.Single(await incidents.List("ended", default));

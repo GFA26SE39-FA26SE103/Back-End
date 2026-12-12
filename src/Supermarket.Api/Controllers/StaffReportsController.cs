@@ -110,7 +110,7 @@ public sealed class StaffReportsController(StaffReportWork reports, IStaffReport
             }
             return await reports.Submit(new StaffReportInput(form.ReportId, form.ZoneId, form.Title, form.Description, form.LocationDescription,
                 form.IncidentTypeCode, form.DuplicateDecision) { ReportCategory = form.ReportCategory,
-                TaskTypeCodes = form.TaskTypeCodes?.ToArray(), ConfirmedScenarioCode = form.ConfirmedScenarioCode,
+                TaskTypeCodes = form.TaskTypeCodes?.ToArray(),
                 RoutineTaskDecision = form.RoutineTaskDecision, HandleMyself = form.HandleMyself }, photos, voice, ct);
         }
         finally { foreach (var stream in streams) await stream.DisposeAsync(); }
@@ -153,7 +153,6 @@ public sealed class StaffReportSubmitForm
     [MaxLength(1000)] public string? LocationDescription { get; set; }
     [MaxLength(50)] public string? IncidentTypeCode { get; set; }
     public List<string>? TaskTypeCodes { get; set; }
-    [MaxLength(50)] public string? ConfirmedScenarioCode { get; set; }
     [MaxLength(32)] public string? DuplicateDecision { get; set; }
     [MaxLength(32)] public string? RoutineTaskDecision { get; set; }
     /// <summary>true: the reporter handles the Task themselves (it starts IN_PROGRESS for them, no offer).</summary>

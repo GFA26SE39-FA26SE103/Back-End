@@ -56,11 +56,10 @@ public sealed class TaskTypeMappings(ISetupStore store, ICurrentUser current)
             var codes = types.Select(t => t.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (incident)
             {
-                if (code == FallenPersonIncidents.IncidentTypeCode && !codes.SetEquals([FallenPersonIncidents.ResponseTaskTypeCode]))
-                    throw new ApplicationException("FALLEN_PERSON_TASK_REQUIRED", "Fallen Person requires TT-16 only.", 422);
-                if (codes.Contains("TT-13") && !codes.Contains("TT-12"))
-                    throw new ApplicationException("TASK_TYPE_PAIR_REQUIRED", "Electrical hazard resolution also requires TT-12 isolation.", 422);
                 var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == id, ct);
+                if (code == FallenPersonIncidents.IncidentTypeCode &&
+                    (links.Count != 1 || ids.Length != 1 || links[0].TaskTypeId != ids[0]))
+                    throw new ApplicationException("FALLEN_PERSON_TASK_REQUIRED", "The designated Fallen Person response cannot be changed.", 422);
                 foreach (var link in links.Where(m => !ids.Contains(m.TaskTypeId))) await store.Remove(link, ct);
                 foreach (var task in ids.Except(links.Select(m => m.TaskTypeId)))
                     await store.Add(new IncidentTypeTaskType { IncidentTypeId = id, TaskTypeId = task }, ct);

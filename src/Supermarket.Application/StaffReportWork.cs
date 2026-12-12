@@ -10,7 +10,6 @@ public sealed record StaffReportInput(Guid ReportId, Guid ZoneId, string Title, 
 {
     public string? ReportCategory { get; init; }
     public string[]? TaskTypeCodes { get; init; }
-    public string? ConfirmedScenarioCode { get; init; }
     public string? RoutineTaskDecision { get; init; }
     /// <summary>The reporter handles the (first eligible) Task themselves: it starts IN_PROGRESS for them, with no offer round.</summary>
     public bool HandleMyself { get; init; }
@@ -26,7 +25,6 @@ public sealed record StaffReportView(Guid ReportId, Guid ZoneId, Guid? IncidentT
 {
     public string? ReportCategory { get; init; }
     public string[] ConfirmedTaskTypeCodes { get; init; } = [];
-    public string? ConfirmedScenarioCode { get; init; }
     /// <summary>The recorded voice note, if any; download it from <c>ImageUrl</c> (same media route as photos).</summary>
     public StaffReportMediaView? VoiceNote { get; init; }
     /// <summary>Task the reporter took with "I'll handle it myself"; null when the Tasks were offered as usual.</summary>
@@ -146,7 +144,6 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 || prior.ReportCategory != input.ReportCategory?.Trim().ToUpperInvariant()
                 || priorCode != input.IncidentTypeCode?.Trim().ToUpperInvariant()
                 || !ReadTaskCodes(prior.OriginalInputJson).SequenceEqual(NormalizedTaskCodes(input.TaskTypeCodes))
-                || ReadScenarioCode(prior.OriginalInputJson) != input.ConfirmedScenarioCode?.Trim().ToUpperInvariant()
                 || ReadRoutineDecision(prior.OriginalInputJson) != input.RoutineTaskDecision?.Trim().ToUpperInvariant()
                 || ReadDecision(prior.OriginalInputJson) != input.DuplicateDecision
                 || ReadHandleMyself(prior.OriginalInputJson) != input.HandleMyself)
@@ -164,13 +161,9 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             throw new ApplicationException("REPORT_CATEGORY_MISMATCH", "Routine requests cannot select an Incident type.", 422);
         if (category == PotentialIncident && input.IncidentTypeCode is null)
             throw new ApplicationException("INCIDENT_TYPE_REQUIRED", "Select an Incident type for this report.", 422);
-        var scenario = ValidateScenario(input.ConfirmedScenarioCode, category, input.IncidentTypeCode);
         var incidentType = await ResolveIncidentType(input.IncidentTypeCode, ct);
         var taskTypes = category == PotentialIncident ? await ResolveTaskTypes(input.TaskTypeCodes, incidentType!.IncidentTypeId, ct)
             : [await ResolveRoutineTaskType(AssertSingleRoutineCode(input.TaskTypeCodes), ct)];
-        if (scenario == "EXPOSED_ELECTRICAL_WIRE" &&
-            !taskTypes.Select(type => type.Code).SequenceEqual(["TT-12", "TT-13"]))
-            throw new ApplicationException("SCENARIO_TASK_TYPES_INVALID", "Exposed electrical wire requires exactly TT-12 and TT-13.", 422);
         var decision = ValidateDecision(input.DuplicateDecision);
         var routineDecision = ValidateRoutineDecision(input.RoutineTaskDecision);
         if (incidentType is null && decision is not null)
@@ -226,7 +219,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             var report = new Report { ReportId = id, ReportedByUserId = current.UserId, ZoneId = input.ZoneId,
                 Title = title, Description = input.Description?.Trim(), LocationDescription = input.LocationDescription?.Trim(),
                 OriginalInputJson = JsonSerializer.Serialize(new { duplicateDecision = decision, routineTaskDecision = routineDecision,
-                    confirmedTaskTypeCodes = taskTypes.Select(t => t.Code).ToArray(), confirmedScenarioCode = scenario,
+                    confirmedTaskTypeCodes = taskTypes.Select(t => t.Code).ToArray(),
                     handleMyself = input.HandleMyself }),
                 IncidentTypeId = incidentType?.IncidentTypeId, ReportCategory = category, Status = "CONFIRMED", ConfirmedAt = now,
                 ClassifiedAt = incidentType is null ? null : now };
@@ -378,7 +371,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         if (matches.Count == 0) throw new ApplicationException("INCIDENT_TYPE_UNKNOWN", "Unknown Incident type.", 422);
         if (matches.Count != 1) throw new ApplicationException("INCIDENT_TYPE_AMBIGUOUS", "Incident type catalog is ambiguous.", 503);
         if (matches[0].Status != "ACTIVE") throw new ApplicationException("INCIDENT_TYPE_INACTIVE", "The Incident type is inactive.", 422);
-        // FALLEN_PERSON is the AI-only Incident type (BR-50); Staff report a fallen person as SAFETY_HAZARD with TT-16.
+        // FALLEN_PERSON is the AI-only Incident type (BR-50); Staff use SAFETY_HAZARD with its mapped response.
         if (MonitoringPolicy.OperationalEventCode(matches[0].Code) is not null || matches[0].Code == FallenPersonIncidents.IncidentTypeCode)
             throw new ApplicationException("INCIDENT_TYPE_NOT_STAFF_REPORTED", "Choose a Staff-reported Incident type.", 422);
         return matches[0];
@@ -438,8 +431,6 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         if (codes.Length == 0) throw new ApplicationException("TASK_TYPE_REQUIRED", "Confirm at least one corrective Task type.", 422);
         if (codes.Length > 8 || codes.Any(code => code.Length is 0 or > 50) || codes.Distinct().Count() != codes.Length)
             throw new ApplicationException("TASK_TYPE_INVALID", "Select one to eight distinct Task types.", 422);
-        if (codes.Contains("TT-13") && !codes.Contains("TT-12"))
-            throw new ApplicationException("TASK_TYPE_PAIR_REQUIRED", "Electrical hazard resolution also requires TT-12 isolation.", 422);
         var types = await store.List<TaskType>(type => codes.Contains(type.Code), ct);
         if (types.Count != codes.Length || types.Any(type => type.Status != "ACTIVE" || type.RequiredSpecialtyId == Guid.Empty))
             throw new ApplicationException("TASK_TYPE_INVALID", "Choose valid corrective Task types from the approved catalog.", 422);
@@ -447,16 +438,6 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         if (types.Any(t => !links.Any(m => m.TaskTypeId == t.TaskTypeId)))
             throw new ApplicationException("TASK_TYPE_INVALID_FOR_INCIDENT", "The confirmed Task type does not match this Incident type.", 422);
         return types.OrderBy(type => type.Code).ToList();
-    }
-
-    private static string? ValidateScenario(string? scenario, string category, string? incidentTypeCode)
-    {
-        var code = scenario?.Trim().ToUpperInvariant();
-        if (code is null) return null;
-        if (code != "EXPOSED_ELECTRICAL_WIRE" || category != PotentialIncident
-            || incidentTypeCode?.Trim().ToUpperInvariant() != "SAFETY_HAZARD")
-            throw new ApplicationException("SCENARIO_INVALID", "The confirmed scenario is not valid for this report.", 422);
-        return code;
     }
 
     private async Task<Guid?> SelfHandledTask(Report report, Guid? incidentId, CancellationToken ct)
@@ -570,17 +551,6 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return []; }
     }
 
-    private static string? ReadScenarioCode(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            return document.RootElement.TryGetProperty("confirmedScenarioCode", out var value) ? value.GetString() : null;
-        }
-        catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
-    }
-
     private async Task CheckReader(Report report, CancellationToken ct)
     {
         if (current.Role == "MANAGER" && (await store.List<Incident>(i => i.StaffReportId == report.ReportId, ct)).Count > 0)
@@ -597,7 +567,6 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             report.LocationDescription, report.Status, report.ConfirmedAt,
             all.Where(x => x.MediaType != AudioMedia).Select(Media).ToArray(), incidentId)
         { ReportCategory = report.ReportCategory, ConfirmedTaskTypeCodes = ReadTaskCodes(report.OriginalInputJson),
-            ConfirmedScenarioCode = ReadScenarioCode(report.OriginalInputJson),
             VoiceNote = all.Where(x => x.MediaType == AudioMedia).Select(Media).FirstOrDefault() };
     }
 }

@@ -276,7 +276,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             await writer.AttachEvidence(incidentId,stored.Token,ct);
         }
         catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
-        // The Incident and TT-16 are already committed; missing evidence must not undo the emergency response.
+        // The Incident and its response task are already committed; missing evidence must not undo the emergency response.
         catch(Exception) { }
     }
     private static async Task Start(Job job,MonitoringCameraSnapshot snapshot,IAiMonitoringClient ai,CancellationToken ct)

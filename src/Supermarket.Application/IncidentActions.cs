@@ -65,6 +65,7 @@ public sealed class IncidentActions(ISetupStore store, ICurrentUser current, ICl
         var assigneeIds = tasks.Where(t => t.CurrentAssigneeUserId != null).Select(t => t.CurrentAssigneeUserId!.Value).Distinct().ToList();
         var names = (await store.List<UserAccount>(u => assigneeIds.Contains(u.UserId), ct)).ToDictionary(u => u.UserId, u => u.FullName);
         var taskTypeIds = tasks.Where(t => t.TaskTypeId != null).Select(t => t.TaskTypeId!.Value).Distinct().ToList();
+        var responseId = await IncidentMitigation.ResponseId(store, ct);
         var taskTypeCodes = (await store.List<TaskType>(t => taskTypeIds.Contains(t.TaskTypeId), ct)).ToDictionary(t => t.TaskTypeId, t => t.Code);
         // Only AI-originated Incidents have a detection row; never touch that table otherwise (it may not be migrated yet).
         var aiIds = incidents.Where(i => i.SourceType == FallenPersonIncidents.SourceType).Select(i => i.IncidentId).ToList();
@@ -77,8 +78,7 @@ public sealed class IncidentActions(ISetupStore store, ICurrentUser current, ICl
                 .Select(t => new IncidentTaskView(t.TaskId, t.Title, t.Status, t.IsMandatory, t.VerificationMode,
                     t.CurrentAssigneeUserId is { } id ? names.GetValueOrDefault(id) : null, t.VerifiedAt,
                     t.TaskTypeId is { } typeId ? taskTypeCodes.GetValueOrDefault(typeId) : null,
-                    // BR-21 / K5: TT-12 and TT-16 are the designated mitigation Tasks (IncidentMitigation).
-                    t.TaskTypeId is { } mitigationTypeId && IncidentMitigation.IsMitigation(taskTypeCodes.GetValueOrDefault(mitigationTypeId)))).ToArray();
+                    t.TaskTypeId is { } mitigationTypeId && mitigationTypeId == responseId)).ToArray();
             var type = types.GetValueOrDefault(i.IncidentTypeId);
             return new IncidentListView(i.IncidentId, i.Title, i.Description, i.SourceType, type?.Code, type?.Name, i.ZoneId, zones.GetValueOrDefault(i.ZoneId) ?? "",
                 i.Status, i.StatusReason, i.CreatedAt, i.UpdatedAt, i.ClosedAt, i.MitigatedAt, i.ResolutionDeadlineAt,
