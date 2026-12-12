@@ -10,36 +10,31 @@ public interface IFallDetectionSchema
 }
 
 /// <summary>
-/// "FallDetection" section: the detection criteria (BR-49) and whether the switch starts on when the backend starts.
+/// Fallback detection criteria (BR-49). The incident type controls activation.
 /// The AI service must have the pose model before the switch is turned on.
 /// </summary>
 public sealed class FallDetectionOptions
 {
-    public bool Enabled { get; set; }
     public double SustainSeconds { get; set; } = 5;
     public double ClearSeconds { get; set; } = 10;
     public double MinConfidence { get; set; } = 0.5;
     public bool Valid => SustainSeconds is >= 1 and <= 60 && ClearSeconds is >= 1 and <= 300 && MinConfidence is >= 0 and <= 1;
 }
 
-/// <summary>
-/// One runtime switch for every monitored Zone. While off, the AI never loads or runs the pose model and no fall
-/// Incident is created; turning it on reconfigures the running monitoring sessions on the next worker tick.
-/// </summary>
-public sealed class FallDetectionSwitch(bool enabled = false, FallDetectionParameters? defaults = null)
+/// <summary>One snapshot per monitoring tick or API request. Defaults to off until loaded.</summary>
+public sealed class FallDetectionSwitch(FallDetectionParameters? defaults = null)
 {
-    private volatile bool enabled = enabled;
-    private volatile FallDetectionParameters parameters = defaults ?? FallDetectionParameters.Default;
-    private volatile bool loaded;
-    public bool Enabled => enabled;
-    /// <summary>Criteria sent to the AI service; loaded from SystemSetting once, then changed through the API.</summary>
-    public FallDetectionParameters Parameters => parameters;
-    public bool ParametersLoaded => loaded;
-    public void Set(bool value) => enabled = value;
-    public void Use(FallDetectionParameters value) { parameters = value; loaded = true; }
+    public bool Enabled { get; private set; }
+    public FallDetectionParameters Parameters { get; private set; } = defaults ?? FallDetectionParameters.Default;
+    public bool ParametersLoaded { get; private set; }
+    public void Use(bool enabled, FallDetectionParameters parameters)
+    {
+        Enabled = enabled;
+        Parameters = parameters;
+        ParametersLoaded = true;
+    }
 }
 
-/// <summary>Fall criteria (BR-49): lying time before an episode opens, time up/out of view before it ends, minimum person confidence.</summary>
 public sealed record FallDetectionParameters(int SustainSeconds, int ClearSeconds, int MinConfidencePercent)
 {
     public static readonly FallDetectionParameters Default = new(5, 10, 50);
@@ -64,8 +59,12 @@ public sealed class FallDetectionSettingsLoader(ISetupStore store, FallDetection
     public async Task EnsureLoaded(CancellationToken ct)
     {
         if (fallSwitch.ParametersLoaded) return;
-        fallSwitch.Use(await Read(store, fallSwitch.Parameters, ct));
+        var enabled = await IsActive(store, ct);
+        fallSwitch.Use(enabled, await Read(store, fallSwitch.Parameters, ct));
     }
+
+    internal static async Task<bool> IsActive(ISetupStore store, CancellationToken ct) =>
+        await store.Count<IncidentType>(type => type.Code == FallenPersonIncidents.IncidentTypeCode && type.Status == "ACTIVE", ct) == 1;
 
     internal static async Task<FallDetectionParameters> Read(ISetupStore store, FallDetectionParameters fallback, CancellationToken ct)
     {
@@ -80,33 +79,15 @@ public sealed class FallDetectionSettingsLoader(ISetupStore store, FallDetection
 }
 
 public sealed record FallDetectionStatusView(bool Enabled, int SustainSeconds, int ClearSeconds, int MinConfidencePercent);
-public sealed record FallDetectionUpdateRequest(bool Enabled);
 public sealed record FallDetectionParametersRequest(int SustainSeconds, int ClearSeconds, int MinConfidencePercent);
 
-/// <summary>The Admin runs the fall detector from the FALLEN_PERSON incident type (switch and criteria). Every change is audited.</summary>
+/// <summary>Activation follows the incident type. Admins edit the detection criteria here.</summary>
 public sealed class FallDetectionControl(FallDetectionSwitch fallSwitch, ISetupStore store, ICurrentUser current, IClock clock)
 {
     public async Task<FallDetectionStatusView> Get(CancellationToken ct)
     {
         UseCase.LiveView(current);
         await new FallDetectionSettingsLoader(store, fallSwitch).EnsureLoaded(ct);
-        return View();
-    }
-
-    public async Task<FallDetectionStatusView> Set(FallDetectionUpdateRequest request, CancellationToken ct)
-    {
-        UseCase.Admin(current);
-        await new FallDetectionSettingsLoader(store, fallSwitch).EnsureLoaded(ct);
-        var before = fallSwitch.Enabled;
-        if (before == request.Enabled) return View();
-        await store.Transaction(async () =>
-        {
-            await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), UserId = current.UserId, Action = "SET_FALL_DETECTION",
-                EntityType = "FallDetection", CreatedAt = clock.UtcNow, ResultStatus = "SUCCESS",
-                OldValuesJson = JsonSerializer.Serialize(new { enabled = before }), NewValuesJson = JsonSerializer.Serialize(new { enabled = request.Enabled }) }, ct);
-            return true;
-        }, ct);
-        fallSwitch.Set(request.Enabled);
         return View();
     }
 
@@ -142,7 +123,7 @@ public sealed class FallDetectionControl(FallDetectionSwitch fallSwitch, ISetupS
                 OldValuesJson = JsonSerializer.Serialize(before), NewValuesJson = JsonSerializer.Serialize(requested) }, ct);
             return true;
         }, ct);
-        fallSwitch.Use(requested);
+        fallSwitch.Use(await FallDetectionSettingsLoader.IsActive(store, ct), requested);
         return View();
     }
 

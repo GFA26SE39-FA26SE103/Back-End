@@ -1,5 +1,13 @@
 # MF-01 API contract
 
+## Fallen Person detection
+
+The existing Admin incident type Activate/Deactivate action controls detection for all monitored cameras.
+Both demo resets and new FALLEN_PERSON types start INACTIVE. An absent type also disables detection.
+Existing ACTIVE rows enable detection on the next monitoring tick, including after restart.
+GET /api/monitoring/fall-detection returns the catalogue state and criteria.
+PUT /api/monitoring/fall-detection/parameters saves criteria only. The separate PUT on the base route has been removed.
+
 ## Web session renewal
 
 `POST /api/auth/renew` accepts the current bearer token and an empty body. An active account with a valid, unexpired token receives the same response shape as a successful login, with a new access token and expiry based on `Jwt:LifetimeMinutes` (default 60). Expired tokens, changed roles or credentials, and disabled accounts receive HTTP 401. The response uses `Cache-Control: no-store`.
