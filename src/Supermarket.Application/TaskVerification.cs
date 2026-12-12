@@ -13,7 +13,7 @@ public sealed class TaskVerification(ISetupStore store, IClock clock, TaskNotifi
 {
     public const string AutoVerified = "TASK_AUTO_VERIFIED", VerificationException = "TASK_VERIFICATION_EXCEPTION";
 
-    public async Task<string> TryAuto(WorkTask task, CancellationToken ct)
+    public async Task<string> TryAuto(WorkTask task, CancellationToken ct, IReadOnlyList<TaskEvidence>? currentSubmission = null)
     {
         if (task.VerificationMode != TaskVerificationMode.Auto || task.Status != WorkTaskStatus.Submitted)
             return AutoVerificationOutcome.NotAuto;
@@ -25,7 +25,8 @@ public sealed class TaskVerification(ISetupStore store, IClock clock, TaskNotifi
         if (ev.Status != "CLEARED" || ev.LastObservedAt < ev.ClearedAt.Value || observed >= warning)
             return await Fallback(task, "The recovery metric is missing, stale or inconsistent.", ct);
 
-        var pending = await store.List<TaskEvidence>(e => e.TaskId == task.TaskId && e.ReviewStatus == TaskEvidenceReview.Pending, ct);
+        // Submit has not committed its note or photo updates yet. A later Clear reads persisted evidence.
+        var pending = currentSubmission ?? await store.List<TaskEvidence>(e => e.TaskId == task.TaskId && e.ReviewStatus == TaskEvidenceReview.Pending, ct);
         var submission = pending.Where(e => e.EvidenceType == TaskEvidenceType.CompletionNote).OrderByDescending(e => e.CreatedAt).FirstOrDefault();
         if (submission is null)
             return await Fallback(task, "The completion submission required for automatic verification is missing.", ct);

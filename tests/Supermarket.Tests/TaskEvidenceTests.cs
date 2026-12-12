@@ -61,6 +61,32 @@ public sealed class TaskEvidenceTests
         Assert.Single(w.Store.Values.OfType<TaskEvidence>(), e => e.EvidenceType == TaskEvidenceType.CompletionNote);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClearedCongestionVerifiesCurrentSubmissionOnlyAfterStaffSubmits(bool withPhoto)
+    {
+        var w = new World(); var staff = w.Staff("An");
+        var task = await w.InProgress(staff);
+        var ev = w.AutoEvent(task, cleared: true, validMetric: true);
+        ev.MetricValue = 0;
+        ev.MetadataJson = """{"measurementMode":"PEOPLE_COUNT","thresholdUnit":"PEOPLE","metric":0,"warningThreshold":2}""";
+        await w.Dispatch.Cleared(ev, default);
+        Assert.Equal(WorkTaskStatus.InProgress, task.Status);
+        w.Clock.UtcNow = Now.AddSeconds(20);
+        if (withPhoto) await w.Upload(staff, task, TaskEvidenceType.AfterPhoto);
+
+        var result = await w.Evidence(staff).Submit(task.TaskId, new("Area cleared"), default);
+
+        Assert.Equal(WorkTaskStatus.Verified, result.Status);
+        Assert.Equal(TaskVerificationMethod.OperationalMetric, result.Evidence.VerificationMethod);
+        var rows = w.Store.Values.OfType<TaskEvidence>().Where(e => e.TaskId == task.TaskId).ToList();
+        Assert.Equal(withPhoto ? 2 : 1, rows.Count);
+        Assert.All(rows, e => Assert.Equal(TaskEvidenceReview.Verified, e.ReviewStatus));
+        Assert.Single(w.Notifications(task, TaskVerification.AutoVerified));
+        Assert.Empty(w.Notifications(task, TaskVerification.VerificationException));
+    }
+
     [Fact]
     public async Task MetricBackedOperationalTaskAutoVerifiesOnlyAfterAValidRecovery()
     {

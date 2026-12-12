@@ -105,15 +105,21 @@ public sealed class TaskEvidenceWork(ISetupStore store, ICurrentUser current, IC
                 draft.ReviewStatus = TaskEvidenceReview.Pending;
                 await store.Update(draft, ct);
             }
-            await store.Add(new TaskEvidence { EvidenceId = Guid.NewGuid(), TaskId = taskId, SubmittedByUserId = current.UserId, EvidenceType = TaskEvidenceType.CompletionNote,
-                Note = note, ReviewStatus = TaskEvidenceReview.Pending, CreatedAt = now }, ct);
+            var submission = new TaskEvidence { EvidenceId = Guid.NewGuid(), TaskId = taskId, SubmittedByUserId = current.UserId,
+                EvidenceType = TaskEvidenceType.CompletionNote, Note = note, ReviewStatus = TaskEvidenceReview.Pending, CreatedAt = now };
+            await store.Add(submission, ct);
+            drafts.Add(submission);
             if (missingPhotoReason is not null)
-                await store.Add(new TaskEvidence { EvidenceId = Guid.NewGuid(), TaskId = taskId, SubmittedByUserId = current.UserId,
+            {
+                var reason = new TaskEvidence { EvidenceId = Guid.NewGuid(), TaskId = taskId, SubmittedByUserId = current.UserId,
                     EvidenceType = TaskEvidenceType.MissingPhotoReason, Note = missingPhotoReason,
-                    ReviewStatus = TaskEvidenceReview.Pending, CreatedAt = now }, ct);
+                    ReviewStatus = TaskEvidenceReview.Pending, CreatedAt = now };
+                await store.Add(reason, ct);
+                drafts.Add(reason);
+            }
             task.Status = WorkTaskStatus.Submitted; task.SubmittedAt = now;
             await store.Update(task, ct);
-            var outcome = await verification.TryAuto(task, ct);
+            var outcome = await verification.TryAuto(task, ct, drafts);
             if (outcome is AutoVerificationOutcome.NotAuto)
                 await notifier.Send(Submitted, "Task waiting for verification", $"{task.Title}: {Name(await store.Find<UserAccount>(current.UserId, ct))} submitted the work.",
                     task, await notifier.Operators(ct), "OPERATOR", ct);
