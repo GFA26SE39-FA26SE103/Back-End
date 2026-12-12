@@ -128,14 +128,7 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
             if (r.AreaM2Specified)
                 Rules.Require(r.AreaM2 is null || MonitoringPolicy.ValidDensityArea(r.AreaM2), "INVALID_ZONE_AREA",
                     "Zone area must be between 0.01 and 9999999999.99 m² with at most two decimal places.");
-            if (r.AreaM2Specified && r.AreaM2 != x.AreaM2)
-            {
-                var active = (await store.List<MonitoringConfiguration>(m => m.ZoneId == x.ZoneId && m.Status == "ACTIVE", ct)).SingleOrDefault();
-                if (active is not null && (await store.List<MonitoringRule>(rule => rule.ConfigId == active.ConfigId
-                        && rule.Enabled && rule.ThresholdUnit == MonitoringPolicy.DensityUnit, ct)).Count > 0)
-                    throw new ApplicationException("MONITORING_ACTIVE", "Deactivate crowd density monitoring before changing the zone area.");
-                x.AreaM2 = r.AreaM2;
-            }
+            if (r.AreaM2Specified) x.AreaM2 = r.AreaM2;
             x.Name = Rules.Text(r.Name, 100, "Name");
             x.ZoneType = r.ZoneType;
             x.ColorHex = r.ColorHex?.ToUpperInvariant();
@@ -168,9 +161,7 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
                 var eventTypes = (await store.List<OperationalEventType>(ct: ct)).ToDictionary(x => x.EventTypeId);
                 var view = MonitoringSetup.ConfigurationView(config, rules, eventTypes);
                 monitoring = new(view.Name, view.Status,
-                    view.Rules.Select(x => new ZoneRuleUsageView(x.RuleId,
-                        x.EventCode == "CONGESTION" && x.ThresholdUnit == MonitoringPolicy.DensityUnit ? "Crowd Density" : x.EventName,
-                        x.Enabled)).ToArray());
+                    view.Rules.Select(x => new ZoneRuleUsageView(x.RuleId, x.EventName, x.Enabled)).ToArray());
             }
         }
         string[] staffNames = [];

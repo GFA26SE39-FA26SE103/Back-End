@@ -27,14 +27,11 @@ public sealed partial class MonitoringSetup(ISetupStore store, ICurrentUser curr
             var options = congestion
                 ? new[] {
                     new MonitoringMeasurementOptionView("PEOPLE_COUNT", "PEOPLE", supported,
-                        "Counts people currently detected inside the ROI.", definition?.Warning, definition?.Critical),
-                    new MonitoringMeasurementOptionView(MonitoringPolicy.DensityMode, MonitoringPolicy.DensityUnit, supported,
-                        "Divides the current ROI count by the measured zone area.",
-                        MonitoringPolicy.CrowdDensity.Warning, MonitoringPolicy.CrowdDensity.Critical)
+                        "Counts people currently detected inside the ROI.", definition?.Warning, definition?.Critical)
                 }
                 : new[] { new MonitoringMeasurementOptionView(t.MeasurementType, unit ?? "PENDING", supported,
                     supported ? null : checkoutMode && !checkout.AiContractEnabled ? "Checkout AI is disabled in this environment." : "Measurement runtime is unavailable.", definition?.Warning, definition?.Critical) };
-            return new MonitoringEventTypeView(t.EventTypeId, t.Code, t.Name, t.Description, t.MeasurementType,
+            return new MonitoringEventTypeView(t.EventTypeId, t.Code, t.Name, t.Description, congestion ? "PEOPLE_COUNT" : t.MeasurementType,
                 t.Status, supported, unit, definition?.Warning, definition?.Critical,
                 supported ? null : checkoutMode && !checkout.AiContractEnabled ? "Checkout AI is disabled in this environment." : "Measurement runtime is unavailable.", options);
         }).ToArray();

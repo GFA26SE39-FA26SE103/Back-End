@@ -162,7 +162,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                                 // A partially committed frame is replayed at the global cursor.
                                 // Preserve successful rules and retry only the failed rule.
                                 if(state.SessionId==batch.SessionId && state.ConfigFingerprint==snapshot.Fingerprint && state.Sequence>=batch.Sequence) continue;
-                                var metric=rule.CameraMetric(zone,measurement);
+                                var metric=rule.CameraMetric(measurement);
                                 var evaluation=MonitoringRuleEvaluator.Evaluate(rule.Settings(),state,new(batch.SessionId,batch.ContinuityId,batch.Sequence,batch.SourceElapsedMs,metric,snapshot.Fingerprint,gap));
                                 var second=batch.SourceElapsedMs/1000;
                                 var sample=!job.Samples.TryGetValue(rule.RuleId,out var sampled) || sampled!=second;

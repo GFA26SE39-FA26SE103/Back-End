@@ -38,14 +38,8 @@ public sealed record IncidentFeedItem(Guid IncidentId,Guid ZoneId,string ZoneNam
 public sealed record IncidentFeedView(IncidentFeedItem[] Items,bool HasMore,DateTime? NextCreatedAt,Guid? NextIncidentId);
 public static class MonitoringSettings
 {
-    public static decimal CameraMetric(this MonitoringRuleSnapshot rule, MonitoringZoneSnapshot zone, AiZoneMeasurement measurement)
-    {
-        if (rule.Mode == "QUEUE_LENGTH") return measurement.QueueCount;
-        if (rule.Mode != MonitoringPolicy.DensityMode) return measurement.PeopleCount;
-        if (!MonitoringPolicy.ValidDensityArea(zone.AreaM2))
-            throw new ApplicationException("DENSITY_AREA_REQUIRED", "Crowd density requires a measured zone area.", 503);
-        return measurement.PeopleCount / zone.AreaM2!.Value;
-    }
+    public static decimal CameraMetric(this MonitoringRuleSnapshot rule, AiZoneMeasurement measurement) =>
+        rule.Mode == "QUEUE_LENGTH" ? measurement.QueueCount : measurement.PeopleCount;
 
     public static MonitoringEvaluationSettings Settings(this MonitoringRuleSnapshot r)
     {

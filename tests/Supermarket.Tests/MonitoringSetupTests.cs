@@ -60,14 +60,13 @@ public sealed class MonitoringSetupTests
     }
 
     [Fact]
-    public async Task DensityReviewRequiresAreaAndRechecksCurrentSourceAtActivation()
+    public async Task CountNeedsNoAreaAndRechecksCurrentSourceAtActivation()
     {
         var h = new Harness();
-        h.AddRule("OVERCROWDING_CONGESTION", "CROWD_DENSITY", "PEOPLE_PER_M2");
-        var review = await h.Setup.Review(h.Zone.ZoneId, default);
-        Assert.False(review.CanActivate);
-        Assert.Contains(review.Issues,i=>i.Code=="DENSITY_AREA_REQUIRED");
-        h.Zone.AreaM2 = 5;
+        h.AddCongestionCountRule();
+        var type = Assert.Single(await h.Setup.EventTypes(default));
+        Assert.Equal("PEOPLE_COUNT", type.MeasurementType);
+        Assert.Equal("PEOPLE_COUNT", Assert.Single(type.MeasurementOptions!).Mode);
         Assert.True((await h.Setup.Review(h.Zone.ZoneId, default)).CanActivate);
         h.Connection.LastTestResult = "FAILED";
         var error = await Assert.ThrowsAsync<AppError>(() => h.Setup.Activate(h.Zone.ZoneId, true, h.Configuration.UpdatedAt, default));
@@ -76,21 +75,19 @@ public sealed class MonitoringSetupTests
     }
 
     [Fact]
-    public async Task DensityRejectsTwoRoisOnOneCamera()
+    public async Task CountAllowsTwoRoisOnOneCamera()
     {
         var h = new Harness();
-        h.Zone.AreaM2 = 5;
-        h.AddRule("OVERCROWDING_CONGESTION", "CROWD_DENSITY", "PEOPLE_PER_M2");
+        h.AddCongestionCountRule();
         var roi = h.Store.Values.OfType<CameraZoneMapping>().Single();
         h.Store.Values.Add(new CameraZoneMapping { CameraZoneId = Guid.NewGuid(), CameraId = roi.CameraId,
             ZoneId = roi.ZoneId, RoiPolygon = roi.RoiPolygon });
 
         var review = await h.Setup.Review(h.Zone.ZoneId, default);
-        Assert.False(review.CanActivate);
-        Assert.Contains(review.Issues, issue => issue.Code == "DENSITY_SINGLE_ROI_REQUIRED");
+        Assert.True(review.CanActivate);
         h.Configuration.Status = "ACTIVE";
         var snapshot = Assert.Single(await new MonitoringSnapshotReader(h.Store).ReadAll(default));
-        Assert.Equal("DENSITY_SINGLE_ROI_REQUIRED", snapshot.IssueCode);
+        Assert.Null(snapshot.IssueCode);
     }
 
     [Fact]

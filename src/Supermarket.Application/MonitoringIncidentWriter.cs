@@ -32,7 +32,7 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
             if(MonitoringPolicy.IsCheckoutMode(rule.Mode) && command.MetricOverride is null
                 || !MonitoringPolicy.IsCheckoutMode(rule.Mode) && command.MetricOverride is not null)
                 throw new ApplicationException("CHECKOUT_MEASUREMENT_INVALID","Checkout rules require a validated aggregate metric.",503);
-            var metric=command.MetricOverride??rule.CameraMetric(zone,command.Measurement);
+            var metric=command.MetricOverride??rule.CameraMetric(command.Measurement);
             var metadata=Metadata(command,metric);
 
             var active=(await store.List<OperationalEvent>(e=>e.RuleId==rule.RuleId && e.ZoneId==zone.ZoneId && e.ClearedAt==null,ct)).SingleOrDefault();
@@ -107,8 +107,6 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
         command.Zone.ConfigId,configurationVersion=command.Zone.ConfigVersion,command.Zone.Confidence,
         videoSourceType=command.Snapshot.Connection.SourceType,command.Batch.SessionId,command.Batch.ContinuityId,command.Batch.Sequence,
         command.Batch.SourceElapsedMs,command.Batch.ConfigurationFingerprint,metric,command.Measurement.PeopleCount,command.Measurement.QueueCount },Json)!.AsObject();
-        if (command.Rule.Mode == MonitoringPolicy.DensityMode)
-            metadata["areaM2"] = JsonSerializer.SerializeToNode(command.Zone.AreaM2, Json);
         if(command.CheckoutEvidence is not null) metadata["checkout"]=JsonSerializer.SerializeToNode(command.CheckoutEvidence,Json);
         return metadata.ToJsonString(Json);
     }

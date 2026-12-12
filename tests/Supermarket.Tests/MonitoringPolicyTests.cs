@@ -7,7 +7,7 @@ public sealed class MonitoringPolicyTests
     [Theory]
     [InlineData("CROWD_DENSITY")]
     [InlineData("PEOPLE_COUNT")]
-    public void CongestionSelectsTheMeasurementByUnit(string catalogMeasurement)
+    public void CongestionOnlySupportsCountEvenForLegacyCatalogs(string catalogMeasurement)
     {
         var type=new OperationalEventType { EventTypeId=Guid.NewGuid(),Code="CONGESTION", MeasurementType=catalogMeasurement };
         var count=new MonitoringRule { EventTypeId=type.EventTypeId,WarningThreshold=1,CriticalThreshold=2,ThresholdUnit="PEOPLE" };
@@ -16,8 +16,8 @@ public sealed class MonitoringPolicyTests
         Assert.True(definition.Supported); Assert.Equal("PEOPLE_COUNT",definition.Mode);
         Assert.Equal("PEOPLE",definition.Unit);
         var density=new MonitoringRule { EventTypeId=type.EventTypeId,WarningThreshold=.60m,CriticalThreshold=1,ThresholdUnit="PEOPLE_PER_M2" };
-        MonitoringPolicy.ValidateForActivation(density,type);
-        Assert.Equal(new RuntimeMeasurementDefinition("CROWD_DENSITY","PEOPLE_PER_M2",true,null), MonitoringPolicy.RuntimeDefinition(density,type));
+        Assert.Equal("INVALID_RULE_UNIT", Assert.Throws<DomainException>(() => MonitoringPolicy.ValidateForActivation(density,type)).Code);
+        Assert.False(MonitoringPolicy.RuntimeDefinition(density,type).Supported);
     }
 
     [Fact]

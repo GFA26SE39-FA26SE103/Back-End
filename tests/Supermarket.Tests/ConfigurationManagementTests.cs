@@ -238,7 +238,7 @@ public sealed class ConfigurationManagementTests
     {
         var (h, _, _) = World();
         h.Configuration.Status = "DRAFT";
-        h.AddRule("OVERCROWDING_CONGESTION", "CROWD_DENSITY", MonitoringPolicy.DensityUnit);
+        h.AddCongestionCountRule();
         var staff = new UserAccount { UserId = Guid.NewGuid(), FullName = "Floor Staff A" };
         var shift = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = staff.UserId };
         h.Store.Values.AddRange([staff, shift, new StaffZoneAssignment { ZoneId = h.Zone.ZoneId, ShiftAssignmentId = shift.ShiftAssignmentId }]);
@@ -254,7 +254,7 @@ public sealed class ConfigurationManagementTests
         var usage = Assert.IsType<ZoneUsageView>(await response.Content.ReadFromJsonAsync<ZoneUsageView>());
         var monitoring = Assert.IsType<ZoneMonitoringUsageView>(usage.Monitoring);
         Assert.Equal("DRAFT", monitoring.Status);
-        Assert.Contains(monitoring.Rules, rule => rule.Name == "Crowd Density" && rule.Enabled);
+        Assert.Contains(monitoring.Rules, rule => rule.Name == "OVERCROWDING_CONGESTION" && rule.Enabled);
         Assert.Equal("Floor Staff A", Assert.Single(usage.RecentStaffNames));
         Assert.Equal(1, Assert.Single(usage.Dependencies, dependency => dependency.Kind == "SHIFT").Count);
         Assert.DoesNotContain(usage.Dependencies, dependency => dependency.Kind == "CHECKOUT");

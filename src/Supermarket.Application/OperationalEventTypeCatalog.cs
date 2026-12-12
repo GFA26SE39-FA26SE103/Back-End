@@ -81,7 +81,7 @@ public sealed class OperationalEventTypeCatalog(ISetupStore store, ICurrentUser 
         {
             ("LONG_QUEUE", "QUEUE_LENGTH") => true,
             ("EXCESSIVE_WAIT", "WAITING_TIME") => true,
-            ("CONGESTION", "PEOPLE_COUNT" or MonitoringPolicy.DensityMode) => true,
+            ("CONGESTION", "PEOPLE_COUNT" or MonitoringPolicy.LegacyDensityMeasurement) => true,
             ("CHECKOUT_CAPACITY", "CHECKOUT_CAPACITY") => true,
             _ => false
         };
