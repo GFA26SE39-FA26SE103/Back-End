@@ -72,8 +72,11 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
             action.IsEnabled = request.IsEnabled && request.Action.IsEnabled;
             if (isNew) await store.Add(action, ct);
             else await store.Update(action, ct);
+            var before = SlaPolicyHistory.Of(policy) with { AlertLevel = level };
             policy.Version++;
             await store.Update(policy, ct);
+            await SlaPolicyHistory.Record(store, currentUser, SlaPolicyHistory.AlertActionUpdated, policy, before,
+                SlaPolicyHistory.Of(policy) with { AlertLevel = level }, ct);
             // Newly added actions may not be query-visible until the transaction commits.
             var names = targetRole is null ? new Dictionary<Guid, string>() : new Dictionary<Guid, string> { [targetRole.RoleId] = targetRole.Name };
             return BuildView(rule, configuration, policy, level, [action], names);
@@ -95,8 +98,11 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
             var action = UseCase.Found(actions.SingleOrDefault());
             await store.Remove(action, ct);
             // Even deleting the last action must preserve shared SLA timing and historical FKs.
+            var before = SlaPolicyHistory.Of(policy) with { AlertLevel = level };
             policy.Version++;
             await store.Update(policy, ct);
+            await SlaPolicyHistory.Record(store, currentUser, SlaPolicyHistory.AlertActionDeleted, policy, before,
+                SlaPolicyHistory.Of(policy) with { AlertLevel = level }, ct);
             return true;
         }, ct);
     }

@@ -45,7 +45,7 @@ public sealed class SetupOverview(ISetupStore store, ICurrentUser current, ICloc
                     if (!configurations.TryGetValue(z.ZoneId, out var configuration))
                         return new SetupZone(z.ZoneId, z.Code, z.Name, z.Status, null, false, false,
                             MonitoringSetup.MappedCameras(z, mappings, cameras, connections),
-                            [new("CONFIGURATION_MISSING", "Create an AI configuration and add incident rules.")], []);
+                            [new("CONFIGURATION_MISSING", "Create a monitoring configuration and add rules.")], []);
                     var rows = rules[configuration.ConfigId].ToArray();
                     var review = MonitoringSetup.EvaluateReview(z, MonitoringSetup.ConfigurationView(configuration, rows, eventTypes), rows, eventTypes, mappings, cameras, connections);
                     return new SetupZone(z.ZoneId, z.Code, z.Name, z.Status,
@@ -100,8 +100,8 @@ public sealed class SetupOverview(ISetupStore store, ICurrentUser current, ICloc
                 new("camera-source", "Camera sources", cameraViews.Count(c => c.HasConnection && c.ConnectionValid), cameras.Count, "Registered cameras with a valid saved source."),
                 new("test-enable", "Test & enable", cameraViews.Count(c => c.Status == "ACTIVE" && c.ConnectionValid && c.IsEnabled && c.LastTestResult == "SUCCESS" && c.LastTestedAt is not null), cameras.Count, "Tested, enabled sources. Open Cameras to preview; preview completion is not recorded."),
                 new("mapping-roi", "Camera mapping & ROI", zoneViews.Count(z => z.Cameras.Any(c => c.RoiPolygon.Length >= 3)), zones.Count, "Zones with a same-floor camera mapping and valid camera-frame ROI."),
-                new("rules", "Incident rules", zoneViews.Count(z => z.Configuration?.RuleCount > 0), zones.Count, "Zones with saved incident rules. Readiness also checks enabled supported rules and required area."),
-                new("activation", "Configuration activation", totals.ActiveConfigurationCount, zones.Count, "Active configurations per zone; remaining zones can be configured independently.")
+                new("rules", "Monitoring rules", zoneViews.Count(z => z.Configuration?.RuleCount > 0), zones.Count, "Zones with saved monitoring rules. Readiness also checks enabled supported rules and required area."),
+                new("activation", "Monitoring rules active", totals.ActiveConfigurationCount, zones.Count, "Active configurations per zone; remaining zones can be configured independently.")
             ];
             var eventViews = events.OrderByDescending(e => e.DetectedAt).Select(e => new SetupHealthEvent(e.HealthEventId, e.CameraId,
                 cameras[e.CameraId].Code, e.EventType, e.Status, e.DetectedAt)).ToArray();

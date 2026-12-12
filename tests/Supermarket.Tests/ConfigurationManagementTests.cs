@@ -229,9 +229,7 @@ public sealed class ConfigurationManagementTests
             new StoreSetup(h.Store, new MonitoringSetupTests.User("ADMIN")).DeleteZone(h.Zone.ZoneId, default));
 
         Assert.Equal("ZONE_IN_USE", error.Code);
-        Assert.Contains("monitoring configurations (1)", error.Message);
-        Assert.Contains("camera coverage mappings (1)", error.Message);
-        Assert.DoesNotContain("checkout counters", error.Message);
+        Assert.Equal($"Cannot delete {h.Zone.Name}. Still used by monitoring.", error.Message);
         Assert.Equal(before, JsonSerializer.Serialize(h.Store.Values));
     }
 

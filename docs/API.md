@@ -1,5 +1,11 @@
 # MF-01 API contract
 
+## Web session renewal
+
+`POST /api/auth/renew` accepts the current bearer token and an empty body. An active account with a valid, unexpired token receives the same response shape as a successful login, with a new access token and expiry based on `Jwt:LifetimeMinutes` (default 60). Expired tokens, changed roles or credentials, and disabled accounts receive HTTP 401. The response uses `Cache-Control: no-store`.
+
+The web client renews on user input and batches frequent interactions. Camera polling, notifications, and other background requests do not extend the idle deadline. Remember me continues to control browser storage.
+
 ## Manager current-operations dashboard — 2026-12-11
 
 `GET /api/manager/dashboard` is MANAGER-only and sends `Cache-Control: no-store`. It returns `{asOf,timeZone,summary,cameraSummary,attentionTasks,openIssues,cameraAttention,cameras}` for the configured single supermarket. No date filter is applied: older records that remain open are included. Records dated after `asOf`, ended Events/Incidents, and terminal Tasks are excluded. Historical inactive Zones remain in scope for outstanding work; outside-store records are excluded.
@@ -100,7 +106,7 @@ Response gồm:
 
 - `generatedAt`, `hasDefaultStore`: thời điểm lấy snapshot UTC và tình trạng record store mặc định.
 - `totals`: floor/zone/camera counts, configured zones, ACTIVE configurations, configurations đủ điều kiện Review/Activate, cameras ONLINE trong nhóm ACTIVE + connection enabled và unresolved health events.
-- `steps[]`: `code, name, completed, total, description` cho floor-map/zone, source, test/enable, mapping/ROI, incident rules và activation. Mỗi bước đếm record đã lưu; `0/0` không có nghĩa setup hoàn tất. Test success không chứng minh Admin đã xem preview; preview completion chưa được lưu.
+- `steps[]`: `code, name, completed, total, description` cho floor-map/zone, source, test/enable, mapping/ROI, monitoring rules và activation. Mỗi bước đếm record đã lưu; `0/0` không có nghĩa setup hoàn tất. Test success không chứng minh Admin đã xem preview; preview completion chưa được lưu.
 - `floors[]`: thông tin floor, `hasMap`, `zones[]`. Từng zone có configuration summary hoặc null, `setupReady`, `canActivate`, sanitized mapped-camera/ROI summaries, issues và warnings. `setupReady` dùng chung policy với Monitoring Review/Activate; `canActivate` còn yêu cầu configuration chưa ACTIVE. Review và Activate vẫn phải đọc lại dữ liệu khi Admin thao tác.
 - `cameras[]`: lifecycle `status`, transport `healthStatus`, `monitoringReadiness`, `processingAvailability`, `activeHealthIssues`, `lastSeenAt`, source type/protocol, connection validation/enabled/test result/time và issues. Không trả stream URI, username hoặc credentials. Test time và last received frame là hai thời điểm khác nhau.
 - `healthEvents[]`: unresolved events, mới nhất trước, gồm ID/camera code/type/status/detectedAt; không chứa probe error hoặc secret.
@@ -157,7 +163,7 @@ Mỗi quan hệ được lưu hai chiều. API xóa cả hai chiều của liên
 
 Khi cấu hình Redis, `GET /api/floors/{floorId}/zones` dùng danh sách zone theo từng tầng với thời hạn tối đa 3 phút. Backend xóa cache của tầng sau khi tạo, sửa hoặc xóa zone thành công. Khi Redis lỗi, API lấy dữ liệu từ SQL Server.
 
-`GET /api/zones/{zoneId}/usage` chỉ dành cho Admin. Trả `dependencies` gồm `kind`, `label` và `count` của các liên kết đang chặn xóa; `monitoring` gồm tên, trạng thái cấu hình và danh sách rule đã lưu; `recentStaffNames` gồm tối đa ba tên từ các phân công gần đây. Khi xóa, API kiểm tra lại các liên kết trong transaction và trả `409 ZONE_IN_USE` với số bản ghi theo nhóm nếu zone còn được dùng.
+`GET /api/zones/{zoneId}/usage` chỉ dành cho Admin. Trả `dependencies` gồm `kind`, `label` và `count` của các liên kết đang chặn xóa; `monitoring` gồm tên, trạng thái cấu hình và danh sách rule đã lưu; `recentStaffNames` gồm tối đa ba tên từ các phân công gần đây. Khi xóa, API kiểm tra lại các liên kết trong transaction và trả `409 ZONE_IN_USE` với tên nhóm liên kết đầu tiên nếu zone còn được dùng. Xem danh sách đầy đủ qua API usage.
 
 ### Measured Zone area
 
@@ -489,6 +495,7 @@ Team decision 11/11/2026: SLA priority stays `LOW` / `MEDIUM` / `HIGH` / `CRITIC
 | ADMIN | `PUT /api/task-types/{taskTypeId}/sla-policy` | Cùng body và quy tắc version như trên; `StandaloneTaskSlaPolicyService` dùng policy này. |
 | ADMIN | `GET /api/sla-policies/{policyId}/escalation` | `{policyId, problemDomain, version, warningRoles, breachRoles, usesDefault}`. Khi chưa cấu hình thì mặc định warning → OPERATOR, breach → OPERATOR + MANAGER. |
 | ADMIN | `PUT /api/sla-policies/{policyId}/escalation` | Body `{expectedVersion, warningRoles, breachRoles}`, mỗi danh sách ≥1 role trong `OPERATOR`/`MANAGER`. Ghi lại các dòng `SLAPolicyAction` có `action_type` `SLA_WARNING_NOTIFY`/`SLA_BREACH_ESCALATE`, `condition_json {"sla_milestone":"WARNING"\|"BREACH"}` và `target_role_id`, rồi tăng version của policy. `SlaMonitor` gửi mốc warning/breach theo các role này. Các dòng này không bao giờ khớp action WARNING/CRITICAL theo alert_level. |
+| ADMIN | `GET /api/admin/audit-logs?entityType=SLAPolicy&entityId={policyId}` | Lịch sử version của một SLA policy. Mỗi lần version tăng (tạo, sửa timing, sửa escalation, sửa/xoá alert action) ghi một dòng AuditLog trong cùng transaction: `CREATE_SLA_POLICY`, `UPDATE_SLA_POLICY`, `UPDATE_SLA_ESCALATION`, `UPDATE_SLA_ALERT_ACTION`, `DELETE_SLA_ALERT_ACTION`; `oldValuesJson`/`newValuesJson` chứa `version` và toàn bộ timing. Version lưu trước khi có tính năng này không có lịch sử. |
 | ADMIN | `PUT /api/monitoring-rules/{ruleId}/response-policies/WARNING` | `action.targetRoleCode` tuỳ chọn: `OPERATOR` (mặc định, lưu `target_role_id = null`) hoặc `MANAGER`. Thông báo `OPERATIONAL_EVENT_WARNING` gửi cho role này. Gửi `targetRoleCode` cho CRITICAL trả `INVALID_TARGET_ROLE`. View action trả thêm `targetRoleCode`. |
 | OPERATOR | `GET /api/incidents?state=open\|ended\|all` | Mặc định `open`, mới nhất trước, tối đa 200 dòng. Mỗi dòng có type, zone, status/statusReason, `mitigatedAt` (BR-21), `closedAt` (BR-22), SLA priority và deadline, số mandatory Task đã VERIFIED và danh sách Task (`taskTypeCode`; `isMitigation` = true với TT-12, Task mà khi được MANUAL-verify sẽ ghi `mitigatedAt`). |
 | OPERATOR | `GET /api/incidents/{incidentId}` | Một dòng như trên. |

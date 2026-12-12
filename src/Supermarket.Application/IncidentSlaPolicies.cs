@@ -35,13 +35,16 @@ public sealed class IncidentSlaPolicies(ISetupStore store, ICurrentUser current)
                 policy = new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "INCIDENT", IncidentTypeId = incidentTypeId, Version = 1 };
                 Apply(policy, request);
                 await store.Add(policy, ct);
+                await SlaPolicyHistory.Record(store, current, SlaPolicyHistory.Created, policy, null, SlaPolicyHistory.Of(policy), ct);
             }
             else
             {
                 if (request.ExpectedVersion != policy.Version) throw VersionConflict();
+                var before = SlaPolicyHistory.Of(policy);
                 policy.Version++;
                 Apply(policy, request);
                 await store.Update(policy, ct);
+                await SlaPolicyHistory.Record(store, current, SlaPolicyHistory.TimingUpdated, policy, before, SlaPolicyHistory.Of(policy), ct);
             }
             return View(policy, type);
         }, ct);

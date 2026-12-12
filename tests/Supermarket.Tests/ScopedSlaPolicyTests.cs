@@ -61,6 +61,34 @@ public sealed class ScopedSlaPolicyTests
     }
 
     [Fact]
+    public async Task EverySavedVersionLeavesAHistoryRowWithTheValuesBeforeAndAfter()
+    {
+        var store = new MonitoringSetupTests.MemoryStore();
+        var type = new IncidentType { IncidentTypeId = Guid.NewGuid(), Code = "SPILL", Name = "Spill" };
+        store.Values.AddRange([type, new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" }, new Role { RoleId = Guid.NewGuid(), Name = "MANAGER" }]);
+        var policies = new IncidentSlaPolicies(store, Admin);
+
+        var v1 = await policies.Save(type.IncidentTypeId, new(null, true, "HIGH", 60, 900, 30, 80), default);
+        await policies.Save(type.IncidentTypeId, new(1, false, "CRITICAL", 45, 900, 30, 80), default);
+        await new SlaEscalationPolicies(store, Admin).Save(v1.PolicyId, new(2, ["MANAGER"], ["MANAGER"]), default);
+        await Assert.ThrowsAsync<AppError>(() => policies.Save(type.IncidentTypeId, new(1, true, "LOW", 45, 900, 30, 80), default));
+
+        var rows = store.Values.OfType<AuditLog>().ToList();
+        Assert.Equal(["CREATE_SLA_POLICY", "UPDATE_SLA_POLICY", "UPDATE_SLA_ESCALATION"], rows.Select(r => r.Action));
+        Assert.All(rows, r => { Assert.Equal("SLAPolicy", r.EntityType); Assert.Equal(v1.PolicyId, r.EntityId); Assert.Equal(Admin.UserId, r.UserId); });
+        Assert.Null(rows[0].OldValuesJson);
+        using var before = System.Text.Json.JsonDocument.Parse(rows[1].OldValuesJson!);
+        using var after = System.Text.Json.JsonDocument.Parse(rows[1].NewValuesJson!);
+        Assert.Equal((1, "HIGH", 60), (before.RootElement.GetProperty("version").GetInt32(), before.RootElement.GetProperty("priorityCode").GetString(),
+            before.RootElement.GetProperty("responseTargetSec").GetInt32()));
+        Assert.Equal((2, "CRITICAL", 45, "Spill"), (after.RootElement.GetProperty("version").GetInt32(), after.RootElement.GetProperty("priorityCode").GetString(),
+            after.RootElement.GetProperty("responseTargetSec").GetInt32(), after.RootElement.GetProperty("entityName").GetString()));
+        using var escalation = System.Text.Json.JsonDocument.Parse(rows[2].NewValuesJson!);
+        Assert.Equal(3, escalation.RootElement.GetProperty("version").GetInt32());
+        Assert.Equal("MANAGER", escalation.RootElement.GetProperty("warningRoles")[0].GetString());
+    }
+
+    [Fact]
     public async Task ConfiguredEscalationReplacesTheDefaultSlaRecipients()
     {
         var w = new MonitorWorld();
