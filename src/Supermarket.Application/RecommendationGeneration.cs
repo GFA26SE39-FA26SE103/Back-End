@@ -11,7 +11,7 @@ public sealed record RecommendationChoice(string Action, string Confidence, stri
 public sealed record HistoricalRecommendationSignal(int CandidateIndex, string Source, string RecordType, string ReviewAction,
     int? LocalHour, int RecordCount, int DaysWithRecords, int PeriodDays);
 public sealed record HistoricalRecommendationDraft(int CandidateIndex, string Title, string Description);
-public sealed record HistoricalRecommendationDrafts(string Model, HistoricalRecommendationDraft[] Recommendations);
+public sealed record HistoricalRecommendationDrafts(string Model, HistoricalRecommendationDraft[] Recommendations, string? ReasoningEffort = null);
 
 public interface IRecommendationModel
 {

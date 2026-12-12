@@ -103,7 +103,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                         Title = draft.Title.Trim(), Description = draft.Description.Trim(),
                         SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern,
                             HistoricalRecords = analysis.Groups.Single(group => group.Evidence == pattern).Records,
-                            HistoricalModel = drafts.Model, AdviceVersion }, Json)
+                            HistoricalModel = drafts.Model, drafts.ReasoningEffort, AdviceVersion }, Json)
                     };
                     await store.Add(row, ct);
                 }

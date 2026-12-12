@@ -265,6 +265,9 @@ ERD V6 đã có `SystemSetting`, `Notification`, `NotificationRecipient`, `UserD
 
 | Quyền | Route | Ghi chú |
 |---|---|---|
+| ADMIN | `GET /admin/settings/recommendations` | Returns the model allowlist and supported effort levels, overrides, server default model, key source, and opaque revision. Never returns the key or ciphertext. |
+| ADMIN | `POST /admin/settings/recommendations/test` | Tests a candidate using a synthetic Responses API request. Returns 204 on success without persisting changes. |
+| ADMIN | `PUT /admin/settings/recommendations` | Tests the candidate before saving the overrides and audit entry atomically. A stale revision returns 409. See [AI settings](RECOMMENDATIONS.md#admin-settings). |
 | ADMIN | `GET /admin/settings/notifications` | Trả bốn policy FCM hiệu lực, `pushConfigured` và aggregate `updatedAt`. Nếu các row chưa được seed, effective defaults là master `false`, ba category `true`. Không trả credential/token. |
 | ADMIN | `PUT /admin/settings/notifications` | Body `{pushEnabled, taskOfferPushEnabled, taskUpdatePushEnabled, shiftSwapPushEnabled, expectedUpdatedAt}`. Upsert nguyên tử bốn key `notification.*`, ghi một `AuditLog`; stale version trả 409 `SETTINGS_CHANGED`. Bật master trước khi provider được cấu hình trả 422 `PUSH_NOT_CONFIGURED`. |
 | ADMIN, STAFF, OPERATOR, MANAGER | `GET /me/notifications` | Tối đa 100 `IN_APP` notification mới nhất của chính caller; không nhận `userId` từ client. |
