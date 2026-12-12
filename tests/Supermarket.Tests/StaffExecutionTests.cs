@@ -132,6 +132,7 @@ public sealed class StaffExecutionTests
             var specialty = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-01", Name = "Checkout Operations" };
             var taskType = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-01", Name = "Open Additional Checkout",
                 SourceCategory = "Long queue", RequiredSpecialtyId = specialty.SpecialtyId };
+            Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = eventTypeId, TaskTypeId = taskType.TaskTypeId });
             Store.Values.AddRange([zone, camera, configuration, rule, specialty, taskType,
                 new OperationalEventType { EventTypeId = eventTypeId, Code = "LONG_QUEUE", Name = "Long queue", MeasurementType = "QUEUE_LENGTH" },
                 new Shift { ShiftId = shiftId, WeekStart = new(2026, 10, 5), Name = "Morning", StartTime = new(8, 0), EndTime = new(16, 0) }]);

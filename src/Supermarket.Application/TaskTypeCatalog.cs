@@ -35,7 +35,7 @@ public sealed class TaskTypeCatalog(ISetupStore store, ICurrentUser current, ICl
             if ((await store.List<TaskType>(t => t.Name == name, ct)).Any(t => t.TaskTypeId != type.TaskTypeId))
                 throw new ApplicationException("TASK_TYPE_DUPLICATE", "This task type name is already in use.", 409);
             if (id is not null && type.Status == "ACTIVE" && request.Status == "INACTIVE")
-                await CheckDependencies(type.Code, ct);
+                await CheckDependencies(type.TaskTypeId, type.Code, ct);
 
             var before = id is null ? null : JsonSerializer.Serialize(View(type));
             type.Name = name;
@@ -53,11 +53,16 @@ public sealed class TaskTypeCatalog(ISetupStore store, ICurrentUser current, ICl
         }, ct);
     }
 
-    private async Task CheckDependencies(string code, CancellationToken ct)
+    private async Task CheckDependencies(Guid id, string code, CancellationToken ct)
     {
         var incidents = await store.List<IncidentType>(i => i.Status == "ACTIVE", ct);
-        if (incidents.Any(i => StaffReportWork.RequiresTaskType(i.Code, code)))
+        var incidentLinks = await store.List<IncidentTypeTaskType>(m => m.TaskTypeId == id, ct);
+        if (incidents.Any(i => incidentLinks.Any(m => m.IncidentTypeId == i.IncidentTypeId)))
             throw new ApplicationException("TASK_TYPE_IN_USE", "An active incident type requires this task type.", 409);
+        var eventLinks = await store.List<OperationalEventTypeTaskType>(m => m.TaskTypeId == id, ct);
+        if (eventLinks.Count > 0 && (await store.List<OperationalEventType>(e => e.Status == "ACTIVE", ct))
+            .Any(e => eventLinks.Any(m => m.EventTypeId == e.EventTypeId)))
+            throw new ApplicationException("TASK_TYPE_IN_USE", "An active event type references this task type.", 409);
         var policies = await store.List<SlaPolicy>(p => p.IsEnabled && p.ProblemDomain == SlaPolicyRules.OperationalEventDomain, ct);
         var policyIds = policies.Select(p => p.PolicyId).ToArray();
         var actions = await store.List<SlaPolicyAction>(a => a.IsEnabled && policyIds.Contains(a.PolicyId), ct);

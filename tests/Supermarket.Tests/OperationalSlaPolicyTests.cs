@@ -153,8 +153,10 @@ public sealed class OperationalSlaPolicyTests
             Event = new OperationalEvent { EventId = Guid.NewGuid(), ZoneId = zone.ZoneId, EventTypeId = type.EventTypeId, RuleId = rule.RuleId, Priority = "WARNING" };
             Policy = new SlaPolicy { PolicyId = Guid.NewGuid(), Version = 1, IsEnabled = true, ProblemDomain = "OPERATIONAL_EVENT", EventTypeId = type.EventTypeId, PriorityCode = "HIGH", ResponseTargetSec = 180, ResolutionTargetSec = 1800, OfferTimeoutSec = 45, WarningPercent = 80 };
             var role = new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" };
+            var taskTypeId = Guid.NewGuid();
+            Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = type.EventTypeId, TaskTypeId = taskTypeId });
             Store.Values.AddRange([zone, config, type, rule, Policy, role, new UserAccount { UserId = Guid.NewGuid(), RoleId = role.RoleId, Status = "ACTIVE" },
-                new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-01" },
+                new TaskType { TaskTypeId = taskTypeId, Code = "TT-01" },
                 new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = Policy.PolicyId, IsEnabled = true, ExecutionMode = "AUTOMATIC", ActionType = "NOTIFY_OPERATOR", ConditionJson = "{\"alert_level\":\"WARNING\"}" },
                 new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = Policy.PolicyId, IsEnabled = true, ExecutionMode = "AUTOMATIC", ActionType = "CREATE_OPERATIONAL_TASK", ConditionJson = "{\"alert_level\":\"CRITICAL\"}", ActionParametersJson = "{\"taskTypeCode\":\"TT-01\"}" }]);
             var notifier = new TaskNotifier(Store, Clock);

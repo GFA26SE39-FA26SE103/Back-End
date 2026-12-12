@@ -18,4 +18,12 @@ public sealed class OperationalEventTypesController(OperationalEventTypeCatalog 
         await catalog.Delete(eventTypeId, ct);
         return NoContent();
     }
+
+    [HttpGet("{id:guid}/task-types")]
+    public Task<TaskTypeSelection> GetTaskTypes(Guid id, [FromServices] TaskTypeMappings mappings, CancellationToken ct)
+        => mappings.Get(id, false, ct);
+
+    [HttpPut("{id:guid}/task-types")]
+    public Task<TaskTypeSelection> SetTaskTypes(Guid id, TaskTypeSelection body, [FromServices] TaskTypeMappings mappings, CancellationToken ct)
+        => mappings.Replace(id, false, body, ct);
 }

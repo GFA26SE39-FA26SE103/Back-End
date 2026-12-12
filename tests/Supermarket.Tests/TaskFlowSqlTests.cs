@@ -66,6 +66,7 @@ public sealed class TaskFlowSqlTests(SqlApiFixture fixture)
                     EventTypeId = ids.EventType, Code = $"D7_QUEUE_{ids.Token}", Name = "Long queue",
                     MeasurementType = "QUEUE_LENGTH", Status = "ACTIVE"
                 });
+                await store.Add(new OperationalEventTypeTaskType { EventTypeId = ids.EventType, TaskTypeId = taskType.TaskTypeId });
                 await store.Add(new MonitoringConfiguration
                 {
                     ConfigId = ids.Configuration, ZoneId = ids.SourceZone, Name = "D7 monitoring",

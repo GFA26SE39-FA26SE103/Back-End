@@ -135,6 +135,7 @@ public sealed class ScopedSlaPolicyTests
         h.Store.Values.AddRange([new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" }, manager,
             new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-03", Name = "Redirect Customer Flow" }]);
         var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());
+        h.Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = rule.EventTypeId!.Value, TaskTypeId = h.Store.Values.OfType<TaskType>().Single().TaskTypeId });
         h.Store.Values.Add(new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "OPERATIONAL_EVENT", EventTypeId = rule.EventTypeId, IsEnabled = true, Version = 1,
             PriorityCode = "HIGH", ResponseTargetSec = 180, ResolutionTargetSec = 1800, OfferTimeoutSec = 45, WarningPercent = 80 });
         var policies = new OperationalResponsePolicies(h.Store, Admin);

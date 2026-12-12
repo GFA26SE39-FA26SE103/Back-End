@@ -185,6 +185,19 @@ public sealed class StaffReportWorkTests
     }
 
     [Fact]
+    public async Task IncidentChoicesUseStoredLinksNotSourceCategory()
+    {
+        var (work, store) = World("ACTIVE");
+        var custom = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "CUSTOM-1", SourceCategory = "Manual", Name = "Custom" };
+        store.Values.Add(custom);
+        var admin = new TaskTypeMappings(store, new MonitoringSetupTests.User("ADMIN"));
+        await admin.Replace(TypeId, true, new([custom.TaskTypeId]), default);
+        Assert.Equal(custom.TaskTypeId, Assert.Single((await admin.Get(TypeId, true, default)).TaskTypeIds));
+        Assert.Contains("CUSTOM-1", Assert.Single(await work.IncidentTypes(default)).AllowedTaskTypeCodes);
+        Assert.Contains(await work.TaskTypes(default), t => t.Code == "CUSTOM-1");
+    }
+
+    [Fact]
     public async Task CorrectiveTaskCatalogExposesIncidentTaskTypes()
     {
         var (work, _) = World("ACTIVE");
@@ -192,7 +205,7 @@ public sealed class StaffReportWorkTests
         Assert.Equal(["TT-11", "TT-12"], taskTypes.Select(type => type.Code).ToArray());
         Assert.True(taskTypes.Single(type => type.Code == "TT-11").RoutineEligible);
         Assert.False(taskTypes.Single(type => type.Code == "TT-12").RoutineEligible);
-        Assert.Equal(["TT-12", "TT-13", "TT-14", "TT-15", "TT-16"],
+        Assert.Equal(["TT-12"],
             Assert.Single(await work.IncidentTypes(default)).AllowedTaskTypeCodes);
     }
 
@@ -202,6 +215,7 @@ public sealed class StaffReportWorkTests
         var (work, store) = World("ACTIVE");
         store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard",
             SourceCategory = "Safety Hazards", RequiredSpecialtyId = Guid.NewGuid() });
+        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = store.Values.OfType<TaskType>().Single(t => t.Code == "TT-13").TaskTypeId });
         var error = await Assert.ThrowsAsync<AppError>(() => work.Submit(Input("SAFETY_HAZARD") with { TaskTypeCodes = ["TT-13"] }, [], default));
         Assert.Equal("TASK_TYPE_PAIR_REQUIRED", error.Code);
         Assert.Empty(store.Values.OfType<Incident>());
@@ -224,6 +238,7 @@ public sealed class StaffReportWorkTests
         store.Values.Add(Policy());
         store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard",
             SourceCategory = "Safety Hazards", RequiredSpecialtyId = Guid.NewGuid() });
+        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = store.Values.OfType<TaskType>().Single(t => t.Code == "TT-13").TaskTypeId });
         var view = await work.Submit(Input("SAFETY_HAZARD") with
             { ConfirmedScenarioCode = "EXPOSED_ELECTRICAL_WIRE", TaskTypeCodes = ["TT-12", "TT-13"] }, [], default);
         Assert.Equal("EXPOSED_ELECTRICAL_WIRE", view.ConfirmedScenarioCode);
@@ -370,6 +385,7 @@ public sealed class StaffReportWorkTests
         var (staff, store) = World("ACTIVE");
         store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Resolve Electrical Hazard",
             SourceCategory = "Safety Hazards", RequiredSpecialtyId = Guid.NewGuid() });
+        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = store.Values.OfType<TaskType>().Single(t => t.Code == "TT-13").TaskTypeId });
         store.Values.Add(Policy());
         var report = await staff.Submit(Input("SAFETY_HAZARD") with { TaskTypeCodes = ["TT-12", "TT-13"] }, [], default);
         var tasks = store.Values.OfType<WorkTask>().ToArray();
@@ -494,6 +510,7 @@ public sealed class StaffReportWorkTests
         store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-12", Name = "Isolate Hazardous Area", SourceCategory = "Safety Hazards", RequiredSpecialtyId = Guid.NewGuid() });
         store.Values.Add(new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-11", Name = "Clean Affected Area", SourceCategory = "Cleanliness Problems", RequiredSpecialtyId = Guid.NewGuid() });
         var clock = new Clock();
+        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = store.Values.OfType<TaskType>().Single(t => t.Code == "TT-12").TaskTypeId });
         return (CreateWork(store, new User("STAFF"), clock), store);
     }
 

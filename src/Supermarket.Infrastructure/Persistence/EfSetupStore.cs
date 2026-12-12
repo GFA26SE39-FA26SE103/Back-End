@@ -121,9 +121,9 @@ public sealed class EfSetupStore(AppDbContext db, IClock clock) : ISetupStore
         }
         public async Task Update(TDomain entity, bool remove, CancellationToken ct)
         {
-            var key = db.Model.FindEntityType(typeof(TDb))!.FindPrimaryKey()!.Properties.Single().Name;
-            var id = typeof(TDomain).GetProperty(key)!.GetValue(entity)!;
-            var row = await db.Set<TDb>().FindAsync([id], ct) ?? throw new AppError("NOT_FOUND", "The resource was not found.", 404);
+            var keys = db.Model.FindEntityType(typeof(TDb))!.FindPrimaryKey()!.Properties
+                .Select(p => typeof(TDomain).GetProperty(p.Name)!.GetValue(entity)).ToArray();
+            var row = await db.Set<TDb>().FindAsync(keys, ct) ?? throw new AppError("NOT_FOUND", "The resource was not found.", 404);
             if (entity is TrackedEntity tracked)
             {
                 var entry = db.Entry(row);

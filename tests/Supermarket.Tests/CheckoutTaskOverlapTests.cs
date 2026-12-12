@@ -139,6 +139,7 @@ public sealed class CheckoutTaskOverlapTests
             var policy = new SlaPolicy { PolicyId = Guid.NewGuid(), Version = 1, IsEnabled = true,
                 ProblemDomain = "OPERATIONAL_EVENT", EventTypeId = type.EventTypeId, PriorityCode = "HIGH",
                 ResponseTargetSec = 180, ResolutionTargetSec = 1800, OfferTimeoutSec = 45, WarningPercent = 80 };
+            Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = type.EventTypeId, TaskTypeId = TaskType.TaskTypeId });
             Store.Values.AddRange([type, rule, ev, policy,
                 new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, IsEnabled = true,
                     ExecutionMode = "AUTOMATIC", ActionType = "CREATE_OPERATIONAL_TASK",

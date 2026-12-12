@@ -279,6 +279,7 @@ public sealed class FallenPersonIncidentTests
             Store.Values.Add(new UserAccount { UserId = OperatorId, RoleId = operatorRole, Status = "ACTIVE" });
             Store.Values.Add(new Camera { CameraId = CameraId, Name = "Aisle Cam" });
             Store.Values.Add(new Zone { ZoneId = ZoneId, Name = "Beverage Aisle", Status = "ACTIVE" });
+            Store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = FallenTypeId, TaskTypeId = Tt16Id });
             Store.Values.Add(new IncidentType { IncidentTypeId = FallenTypeId, Code = "FALLEN_PERSON", Name = "Fallen Person", Status = "ACTIVE" });
             Store.Values.Add(new TaskType { TaskTypeId = Tt16Id, Code = "TT-16", Name = "Respond to Fallen Person", SourceCategory = "Safety Hazards",
                 RequiredSpecialtyId = null });

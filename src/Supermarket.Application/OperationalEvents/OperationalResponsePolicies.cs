@@ -32,7 +32,8 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
         if (policy is null) return [];
         var actions = await store.List<SlaPolicyAction>(a => a.PolicyId == policy.PolicyId, ct);
         var roles = await RoleNames(actions, ct);
-        return AlertLevels.Select(level => BuildView(rule, configuration, policy, level, Actions(actions, level), roles)).ToList();
+        var allowed = await TaskTypeMappings.ActiveEventCodes(store, rule.EventTypeId!.Value, ct);
+        return AlertLevels.Select(level => BuildView(rule, configuration, policy, level, Actions(actions, level), roles, allowed)).ToList();
     }
 
     public Task<ResponsePolicyView> Save(Guid ruleId, string priority, ResponsePolicySaveRequest request, CancellationToken ct)
@@ -55,8 +56,8 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
             if (parameters.TaskTypeCode is not null)
             {
                 var taskTypes = await store.List<TaskType>(t => t.Code == parameters.TaskTypeCode, ct);
-                if (taskTypes.Count != 1 || taskTypes[0].Status != "ACTIVE" || taskTypes[0].SourceCategory == TaskTypeCatalog.ManualCategory)
-                    throw new DomainException("INVALID_TASK_TYPE", "The response policy must reference one task type.");
+                if (taskTypes.Count != 1 || taskTypes[0].Status != "ACTIVE" || !await TaskTypeMappings.AllowsEvent(store, rule.EventTypeId, taskTypes[0].TaskTypeId, ct))
+                    throw new DomainException("INVALID_TASK_TYPE", "Select an active task type mapped to this event type.");
             }
             var actions = Actions(await store.List<SlaPolicyAction>(a => a.PolicyId == policy.PolicyId, ct), level);
             if (actions.Count > 1) throw ActionAmbiguous();
@@ -145,7 +146,7 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
         => level == "WARNING" ? OperationalSlaPolicyRules.NotifyOperator : OperationalSlaPolicyRules.CreateTask;
 
     private static ResponsePolicyView BuildView(MonitoringRule rule, MonitoringConfiguration configuration, SlaPolicy policy,
-        string level, IReadOnlyList<SlaPolicyAction> actions, IReadOnlyDictionary<Guid, string> roleNames)
+        string level, IReadOnlyList<SlaPolicyAction> actions, IReadOnlyDictionary<Guid, string> roleNames, HashSet<string>? allowed = null)
     {
         var issues = new List<string>();
         if (!ResponsePolicyRules.IsOperationalEventRule(rule)) issues.Add("INVALID_POLICY_RULE");
@@ -165,6 +166,8 @@ public sealed class OperationalResponsePolicies(ISetupStore store, ICurrentUser 
         var parameters = Parameters(action?.ActionParametersJson);
         if (level == "CRITICAL" && action is not null && string.IsNullOrWhiteSpace(parameters?.TaskTypeCode))
             issues.Add("TASK_TYPE_MISSING");
+        else if (level == "CRITICAL" && parameters?.TaskTypeCode is string code && allowed is not null && !allowed.Contains(code.Trim()))
+            issues.Add("TASK_TYPE_NOT_MAPPED");
         return new(policy.PolicyId, rule.RuleId, level, policy.IsEnabled && action?.IsEnabled == true, policy.Version, policy.UpdatedAt,
             action is null ? null : new(action.ActionId, action.IsEnabled, action.ActionType, action.ExecutionMode, parameters?.Title, parameters?.Instructions, parameters?.TaskTypeCode,
                 action.TargetRoleId is Guid roleId && roleNames.TryGetValue(roleId, out var roleName) ? roleName : level == "WARNING" ? "OPERATOR" : null),

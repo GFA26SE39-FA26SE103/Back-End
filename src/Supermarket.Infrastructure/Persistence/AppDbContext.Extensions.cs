@@ -5,6 +5,25 @@ public partial class AppDbContext
 {
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<IncidentTypeTaskType>(entity =>
+        {
+            entity.ToTable("IncidentTypeTaskType");
+            entity.HasKey(m => new { m.IncidentTypeId, m.TaskTypeId });
+            entity.Property(m => m.IncidentTypeId).HasColumnName("incident_type_id");
+            entity.Property(m => m.TaskTypeId).HasColumnName("task_type_id");
+            entity.HasOne<IncidentType>().WithMany().HasForeignKey(m => m.IncidentTypeId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasOne<TaskType>().WithMany().HasForeignKey(m => m.TaskTypeId).OnDelete(DeleteBehavior.NoAction);
+        });
+        modelBuilder.Entity<OperationalEventTypeTaskType>(entity =>
+        {
+            entity.ToTable("OperationalEventTypeTaskType");
+            entity.HasKey(m => new { m.EventTypeId, m.TaskTypeId });
+            entity.Property(m => m.EventTypeId).HasColumnName("event_type_id");
+            entity.Property(m => m.TaskTypeId).HasColumnName("task_type_id");
+            entity.HasOne<OperationalEventType>().WithMany().HasForeignKey(m => m.EventTypeId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasOne<TaskType>().WithMany().HasForeignKey(m => m.TaskTypeId).OnDelete(DeleteBehavior.NoAction);
+        });
+
         // dbo.IncidentDetection (migration 20261203_01): AI-originated FALLEN_PERSON source and evidence.
         // Configured here before the loop below so its UpdatedAt also becomes a concurrency token.
         modelBuilder.Entity<IncidentDetection>(entity =>

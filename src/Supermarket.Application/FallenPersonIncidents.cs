@@ -272,7 +272,10 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
     /// <summary>BR-52: one mandatory TT-16 Task, offered at once through the normal specialty/ring dispatch.</summary>
     private async Task<WorkTask?> Respond(Incident incident, CancellationToken ct)
     {
-        var types = await store.List<TaskType>(t => t.Code == ResponseTaskTypeCode, ct);
+        var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == incident.IncidentTypeId, ct);
+        if (links.Count != 1) return null;
+        var mappedId = links[0].TaskTypeId;
+        var types = await store.List<TaskType>(t => t.TaskTypeId == mappedId && t.Code == ResponseTaskTypeCode, ct);
         if (types.Count != 1 || types[0].Status != "ACTIVE" || types[0].RequiredSpecialtyId == Guid.Empty) return null;
         var type = types[0];
         var snapshot = IncidentSlaPolicyService.ReadSnapshot(incident.SlaSnapshotJson)

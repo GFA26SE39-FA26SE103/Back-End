@@ -751,6 +751,7 @@ public sealed class StaffTaskTests
         var rule = new MonitoringRuleSnapshot(Guid.NewGuid(), Guid.NewGuid(), "LONG_QUEUE", "Queue", "QUEUE_LENGTH", "PEOPLE", 1, 2, 1, 10, eventTypeId, "LONG_QUEUE", 1);
         w.Store.Values.Add(new MonitoringConfiguration { ConfigId = configId, ZoneId = w.Zone.ZoneId, Name = "Episode monitoring", Status = "ACTIVE" });
         w.Store.Values.Add(new MonitoringRule { RuleId = rule.RuleId, ConfigId = configId, EventTypeId = eventTypeId, OutcomeType = "OPERATIONAL_EVENT", Enabled = true });
+        w.Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = eventTypeId, TaskTypeId = w.Store.Values.OfType<TaskType>().Single().TaskTypeId });
         w.Store.Values.Add(new OperationalEventType { EventTypeId = eventTypeId, Code = "LONG_QUEUE", Name = "Long queue", MeasurementType = "QUEUE_LENGTH" });
         w.Policy(rule.RuleId);
         var writer = new MonitoringIncidentWriter(w.Store, new Snapshots(), w.Clock, new MonitoringIncidentWriterTests.EventHistory(w.Store), w.Dispatch);
@@ -820,6 +821,7 @@ public sealed class StaffTaskTests
             var specialty = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-01", Name = "Checkout Operations" };
             var taskType = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-01", Name = "Open Additional Checkout",
                 SourceCategory = "Long queue", RequiredSpecialtyId = specialty.SpecialtyId };
+            Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = eventTypeId, TaskTypeId = taskType.TaskTypeId });
             Store.Values.AddRange([Market, Floor, Zone, OtherZone, Camera, OtherCamera, configuration, rule, specialty, taskType,
                 new OperationalEventType { EventTypeId = eventTypeId, Code = "LONG_QUEUE", Name = "Long queue", MeasurementType = "QUEUE_LENGTH" },
                 new Shift { ShiftId = shiftId, SupermarketId = Market.SupermarketId, WeekStart = new(2026, 10, 5), Name = "Morning", StartTime = new(8, 0), EndTime = new(16, 0) }]);

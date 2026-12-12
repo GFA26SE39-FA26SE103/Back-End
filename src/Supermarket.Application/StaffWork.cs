@@ -536,7 +536,7 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
         {
             var code = configuredCode.Trim().ToUpperInvariant();
             var matches = await store.List<TaskType>(t => t.Code == code, ct);
-            return matches.Count == 1 && matches[0].Status == "ACTIVE" && matches[0].SourceCategory != TaskTypeCatalog.ManualCategory ? matches[0] : null;
+            return matches.Count == 1 && matches[0].Status == "ACTIVE" && await TaskTypeMappings.AllowsEvent(store, eventType?.EventTypeId, matches[0].TaskTypeId, ct) ? matches[0] : null;
         }
         // Source-category labels cannot distinguish TT-03 from TT-04. Require an explicit mapping.
         return null;

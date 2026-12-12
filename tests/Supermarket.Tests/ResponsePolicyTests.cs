@@ -98,7 +98,9 @@ public sealed class ResponsePolicyTests
     {
         var config = new MonitoringConfiguration { ConfigId = Guid.NewGuid(), ZoneId = Guid.NewGuid(), Status = "ACTIVE" };
         var rule = new MonitoringRule { RuleId = Guid.NewGuid(), ConfigId = config.ConfigId, OutcomeType = "OPERATIONAL_EVENT", EventTypeId = Guid.NewGuid(), Enabled = true };
-        var store = new DeferredWriteStore(config, rule, ApprovedPolicy(rule.EventTypeId!.Value), DefaultTaskType());
+        var taskType = DefaultTaskType();
+        var store = new DeferredWriteStore(config, rule, ApprovedPolicy(rule.EventTypeId!.Value), taskType,
+            new OperationalEventTypeTaskType { EventTypeId = rule.EventTypeId.Value, TaskTypeId = taskType.TaskTypeId });
         var policies = new OperationalResponsePolicies(store, new MonitoringSetupTests.User("ADMIN"));
 
         var saved = await policies.Save(rule.RuleId, "CRITICAL", new(true, 1, new(true, "Check congestion", null, "TT-01")), default);
@@ -141,10 +143,18 @@ public sealed class ResponsePolicyTests
         var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());
         var policies = new OperationalResponsePolicies(h.Store, new MonitoringSetupTests.User("ADMIN"));
 
+        var control = new TaskTypeMappings(h.Store, new MonitoringSetupTests.User("ADMIN"));
+        var task = h.Store.Values.OfType<TaskType>().Single(t => t.Code == "TT-03");
+        await Assert.ThrowsAsync<DomainException>(() => policies.Save(rule.RuleId, "CRITICAL",
+            new(true, 1, new(true, "Relieve congestion", null, "tt-03")), default));
+        await control.Replace(rule.EventTypeId!.Value, false, new([task.TaskTypeId]), default);
         var saved = await policies.Save(rule.RuleId, "CRITICAL",
             new(true, 1, new(true, "Relieve congestion", null, "tt-03")), default);
 
         Assert.Equal("TT-03", saved.Action!.TaskTypeCode);
+        Assert.Equal("TASK_TYPE_IN_USE", (await Assert.ThrowsAsync<AppError>(() =>
+            control.Replace(rule.EventTypeId.Value, false, new([]), default))).Code);
+        Assert.Equal(task.TaskTypeId, Assert.Single((await control.Get(rule.EventTypeId.Value, false, default)).TaskTypeIds));
         using var json = JsonDocument.Parse(Assert.Single(h.Store.Values.OfType<SlaPolicyAction>()).ActionParametersJson!);
         Assert.Equal("TT-03", json.RootElement.GetProperty("taskTypeCode").GetString());
     }
@@ -456,7 +466,9 @@ public sealed class ResponsePolicyTests
         var h = new MonitoringSetupTests.Harness();
         h.AddRule("OVERCROWDING_CONGESTION", "PEOPLE_COUNT");
         h.Configuration.Status = "ACTIVE";
-        h.Store.Values.Add(DefaultTaskType());
+        var taskType = DefaultTaskType();
+        h.Store.Values.Add(taskType);
+        h.Store.Values.Add(new OperationalEventTypeTaskType { EventTypeId = Assert.Single(h.Store.Values.OfType<MonitoringRule>()).EventTypeId!.Value, TaskTypeId = taskType.TaskTypeId });
         h.Store.Values.Add(ApprovedPolicy(Assert.Single(h.Store.Values.OfType<MonitoringRule>()).EventTypeId!.Value));
         return h;
     }

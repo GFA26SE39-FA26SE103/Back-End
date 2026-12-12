@@ -49,6 +49,8 @@ public sealed class OperationalEventTypeCatalog(ISetupStore store, ICurrentUser 
             var measurement = Rules.Text(request.MeasurementType, 100, "Measurement type").ToUpperInvariant();
             Rules.Status(request.Status, "ACTIVE", "INACTIVE");
             ValidateRuntime(entity.Code, measurement, request.Status);
+            if (request.Status == "ACTIVE" && entity.Status != "ACTIVE")
+                await TaskTypeMappings.EnsureActive(store, id, false, ct);
             var rules = await store.List<MonitoringRule>(x => x.EventTypeId == id, ct);
             Rules.Require(request.Status == "ACTIVE" || rules.All(x => !x.Enabled), "OPERATIONAL_EVENT_TYPE_IN_USE",
                 "Disable monitoring rules before deactivating this event type.");

@@ -16,4 +16,12 @@ public sealed class IncidentTypesController(MonitoringSetup setup, IncidentTypeC
         await catalog.Delete(incidentTypeId, ct);
         return NoContent();
     }
+
+    [HttpGet("{id:guid}/task-types")]
+    public Task<TaskTypeSelection> GetTaskTypes(Guid id, [FromServices] TaskTypeMappings mappings, CancellationToken ct)
+        => mappings.Get(id, true, ct);
+
+    [HttpPut("{id:guid}/task-types")]
+    public Task<TaskTypeSelection> SetTaskTypes(Guid id, TaskTypeSelection body, [FromServices] TaskTypeMappings mappings, CancellationToken ct)
+        => mappings.Replace(id, true, body, ct);
 }

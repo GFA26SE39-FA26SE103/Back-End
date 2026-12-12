@@ -17,7 +17,6 @@ public sealed class IncidentTypeCatalog(ISetupStore store, ICurrentUser current)
             Rules.Require(MonitoringPolicy.OperationalEventCode(code) is null,
                 "AI_TYPE_CODE_RESERVED", "AI-detected IncidentTypes are frozen and cannot be created through this catalog.");
             Rules.Status(request.Status, "ACTIVE", "INACTIVE");
-            if (request.Status == "ACTIVE") await EnsureTaskTypesActive(code, ct);
             UseCase.Unique((await store.List<IncidentType>(x => x.Code == code, ct)).Count > 0);
             Rules.Optional(request.Description, 1000, "Description");
             var entity = new IncidentType { IncidentTypeId = Guid.NewGuid(), Code = code, Name = Rules.Text(request.Name, 120, "Name"),
@@ -34,7 +33,7 @@ public sealed class IncidentTypeCatalog(ISetupStore store, ICurrentUser current)
         {
             Rules.Status(request.Status, "ACTIVE", "INACTIVE");
             var entity = UseCase.Found(await store.Find<IncidentType>(id, ct));
-            if (request.Status == "ACTIVE" && entity.Status != "ACTIVE") await EnsureTaskTypesActive(entity.Code, ct);
+            if (request.Status == "ACTIVE" && entity.Status != "ACTIVE") await TaskTypeMappings.EnsureActive(store, id, true, ct);
             entity.Name = Rules.Text(request.Name, 120, "Name");
             Rules.Optional(request.Description, 1000, "Description");
             entity.Description = request.Description?.Trim();
@@ -43,12 +42,6 @@ public sealed class IncidentTypeCatalog(ISetupStore store, ICurrentUser current)
             await store.Update(entity, ct);
             return View(entity);
         }, ct);
-    }
-
-    private async Task EnsureTaskTypesActive(string code, CancellationToken ct)
-    {
-        if ((await store.List<TaskType>(t => t.Status == "INACTIVE", ct)).Any(t => StaffReportWork.RequiresTaskType(code, t.Code)))
-            throw new ApplicationException("TASK_TYPE_INACTIVE", "Activate the linked corrective task types first.", 409);
     }
 
     // Preserve references from reports, policies and incidents; deletion means deactivation.

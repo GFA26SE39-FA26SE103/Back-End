@@ -69,24 +69,12 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
     private const string AlreadyCovered = "ALREADY_COVERED";
     private const string SeparateTask = "SEPARATE_TASK";
     private static readonly HashSet<string> RoutineTaskCodes = ["TT-01", "TT-02", "TT-05", "TT-09", "TT-11"];
-    private static readonly HashSet<string> IncidentTaskCategories =
-        ["Spills", "Equipment Faults", "Pathway Obstruction", "Cleanliness Problems", "Safety Hazards"];
-    private static readonly Dictionary<string, string[]> IncidentTaskTypeCodes = new()
-    {
-        ["SPILL_BROKEN_EQUIPMENT"] = ["TT-06", "TT-07", "TT-08", "TT-09"],
-        ["EQUIPMENT_MALFUNCTION"] = ["TT-07", "TT-08", "TT-09"],
-        ["PATHWAY_OBSTRUCTION"] = ["TT-10"],
-        ["CLEANLINESS_ISSUE"] = ["TT-11"],
-        ["SAFETY_HAZARD"] = ["TT-12", "TT-13", "TT-14", "TT-15", "TT-16"]
-    };
-    internal static bool RequiresTaskType(string incidentCode, string taskCode) =>
-        (incidentCode == FallenPersonIncidents.IncidentTypeCode && taskCode == FallenPersonIncidents.ResponseTaskTypeCode)
-        || (IncidentTaskTypeCodes.TryGetValue(incidentCode, out var codes) && codes.Contains(taskCode));
-
     public async Task<StaffReportTaskTypeView[]> TaskTypes(CancellationToken ct)
     {
         UseCase.Staff(current);
-        var types = (await store.List<TaskType>(t => t.Status == "ACTIVE", ct)).Where(type => IncidentTaskCategories.Contains(type.SourceCategory) || RoutineTaskCodes.Contains(type.Code)).ToArray();
+        var mapped = (await store.List<IncidentTypeTaskType>(ct: ct)).Select(m => m.TaskTypeId).ToHashSet();
+        var types = (await store.List<TaskType>(t => t.Status == "ACTIVE", ct))
+            .Where(t => mapped.Contains(t.TaskTypeId) || RoutineTaskCodes.Contains(t.Code)).ToArray();
         if (types.Length > 100) throw new ApplicationException("TASK_TYPE_RESULTS_LIMIT", "Too many corrective Task types.", 503);
         return types.OrderBy(type => type.Code)
             .Select(type => new StaffReportTaskTypeView(type.TaskTypeId, type.Code, type.Name, type.SourceCategory)
@@ -95,10 +83,13 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
     public async Task<StaffReportIncidentTypeView[]> IncidentTypes(CancellationToken ct)
     {
         UseCase.Staff(current);
+        var active = (await store.List<TaskType>(t => t.Status == "ACTIVE", ct)).ToDictionary(t => t.TaskTypeId);
+        var links = (await store.List<IncidentTypeTaskType>(ct: ct)).Where(m => active.ContainsKey(m.TaskTypeId))
+            .ToLookup(m => m.IncidentTypeId, m => active[m.TaskTypeId].Code);
         return (await store.List<IncidentType>(x => x.Status == "ACTIVE", ct))
             .Where(x => MonitoringPolicy.OperationalEventCode(x.Code) is null && x.Code != FallenPersonIncidents.IncidentTypeCode)
             .OrderBy(x => x.Name).Select(x => new StaffReportIncidentTypeView(x.IncidentTypeId, x.Code, x.Name, x.Description)
-                { AllowedTaskTypeCodes = IncidentTaskTypeCodes.GetValueOrDefault(x.Code) ?? [] }).ToArray();
+                { AllowedTaskTypeCodes = links[x.IncidentTypeId].Order(StringComparer.Ordinal).ToArray() }).ToArray();
     }
 
     public async Task<StaffReportZoneView[]> Zones(Guid? floorId, CancellationToken ct)
@@ -175,7 +166,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             throw new ApplicationException("INCIDENT_TYPE_REQUIRED", "Select an Incident type for this report.", 422);
         var scenario = ValidateScenario(input.ConfirmedScenarioCode, category, input.IncidentTypeCode);
         var incidentType = await ResolveIncidentType(input.IncidentTypeCode, ct);
-        var taskTypes = category == PotentialIncident ? await ResolveTaskTypes(input.TaskTypeCodes, incidentType!.Code, ct)
+        var taskTypes = category == PotentialIncident ? await ResolveTaskTypes(input.TaskTypeCodes, incidentType!.IncidentTypeId, ct)
             : [await ResolveRoutineTaskType(AssertSingleRoutineCode(input.TaskTypeCodes), ct)];
         if (scenario == "EXPOSED_ELECTRICAL_WIRE" &&
             !taskTypes.Select(type => type.Code).SequenceEqual(["TT-12", "TT-13"]))
@@ -373,7 +364,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             var policyError = await AssignSlaOrException(incident, ct);
             await store.Add(incident, ct);
             if (policyError is not null) await notifier.IncidentPolicyException(incident, policyError, ct);
-            else await CreateCorrectiveTasks(incident, await ResolveTaskTypes(ReadTaskCodes(report.OriginalInputJson), type.Code, ct), null, ct);
+            else await CreateCorrectiveTasks(incident, await ResolveTaskTypes(ReadTaskCodes(report.OriginalInputJson), type.IncidentTypeId, ct), null, ct);
             return new StaffReportIncidentView(incident.IncidentId, reportId, typeId);
         }, ct);
     }
@@ -441,7 +432,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         return normalized;
     }
 
-    private async Task<List<TaskType>> ResolveTaskTypes(string[]? supplied, string incidentTypeCode, CancellationToken ct)
+    private async Task<List<TaskType>> ResolveTaskTypes(string[]? supplied, Guid incidentTypeId, CancellationToken ct)
     {
         var codes = NormalizedTaskCodes(supplied);
         if (codes.Length == 0) throw new ApplicationException("TASK_TYPE_REQUIRED", "Confirm at least one corrective Task type.", 422);
@@ -450,9 +441,10 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         if (codes.Contains("TT-13") && !codes.Contains("TT-12"))
             throw new ApplicationException("TASK_TYPE_PAIR_REQUIRED", "Electrical hazard resolution also requires TT-12 isolation.", 422);
         var types = await store.List<TaskType>(type => codes.Contains(type.Code), ct);
-        if (types.Count != codes.Length || types.Any(type => type.Status != "ACTIVE" || type.RequiredSpecialtyId == Guid.Empty || !IncidentTaskCategories.Contains(type.SourceCategory)))
+        if (types.Count != codes.Length || types.Any(type => type.Status != "ACTIVE" || type.RequiredSpecialtyId == Guid.Empty))
             throw new ApplicationException("TASK_TYPE_INVALID", "Choose valid corrective Task types from the approved catalog.", 422);
-        if (!IncidentTaskTypeCodes.TryGetValue(incidentTypeCode, out var allowed) || codes.Any(code => !allowed.Contains(code)))
+        var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == incidentTypeId, ct);
+        if (types.Any(t => !links.Any(m => m.TaskTypeId == t.TaskTypeId)))
             throw new ApplicationException("TASK_TYPE_INVALID_FOR_INCIDENT", "The confirmed Task type does not match this Incident type.", 422);
         return types.OrderBy(type => type.Code).ToList();
     }
