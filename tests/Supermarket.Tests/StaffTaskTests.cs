@@ -100,6 +100,8 @@ public sealed class StaffTaskTests
         var retry = await world.Operator(operatorId).CreateManual(request, default);
         var task = Assert.Single(world.Store.Values.OfType<WorkTask>());
         Assert.Equal(task.TaskId, retry.TaskId);
+        var created = Assert.Single(world.Notifications(task, TaskNotifier.Created));
+        Assert.Equal([operatorId], world.Recipients(created));
         Assert.Equal(TaskOrigin.Manual, task.OriginType);
         Assert.Equal(policy.PolicyId, task.SlaPolicyId);
         Assert.Equal("HIGH", first.SlaPriorityCode);
@@ -258,6 +260,9 @@ public sealed class StaffTaskTests
         var task = Assert.Single(w.Tasks);
         Assert.Equal("MEDIUM", task.Priority);
         Assert.Equal(ev.EventId, task.EventId);
+        var created = Assert.Single(w.Notifications(task, TaskNotifier.Created));
+        Assert.Equal([op], w.Recipients(created));
+        Assert.Equal(ev.EventId, created.EventId);
         Assert.Empty(w.Notifications(task, TaskNotifier.PriorityRaised));
         Assert.Single(w.Notifications(task, TaskNotifier.Offer));
         Assert.Single(w.Offers(task));

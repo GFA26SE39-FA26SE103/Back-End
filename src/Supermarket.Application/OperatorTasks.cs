@@ -83,6 +83,7 @@ public sealed class OperatorTasks(ISetupStore store, ICurrentUser current, ICloc
             await taskSla.Apply(created, ct);
             TaskVerificationRules.Initialize(created, active, created.Priority);
             await store.Add(created, ct);
+            await notifier.NotifyCreated(created, zone.Name, ct);
             await dispatch.OfferStandaloneTask(created, ct);
             return created;
         }, ct);

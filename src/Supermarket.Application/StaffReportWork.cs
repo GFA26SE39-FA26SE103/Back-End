@@ -247,6 +247,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 if (routineTask is not null)
                 {
                     await store.Add(routineTask, ct);
+                    await notifier.NotifyCreated(routineTask, zone.Name, ct);
                     if (selfTypeId is not null)
                     {
                         await dispatch.TakeOwnReportTask(routineTask, current.UserId, ct);
@@ -456,6 +457,8 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         Guid? selfTaskId = null;
         var incidentSnapshot = IncidentSlaPolicyService.ReadSnapshot(incident.SlaSnapshotJson)
             ?? throw new ApplicationException("INCIDENT_SLA_POLICY_INVALID", "Incident SLA snapshot is unavailable.", 503);
+        var operators = await notifier.Operators(ct);
+        var zone = await store.Find<Zone>(incident.ZoneId, ct);
         foreach (var type in taskTypes)
         {
             var now = clock.UtcNow;
@@ -469,6 +472,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 SlaPolicyId = snapshot.PolicyId, SlaSnapshotJson = JsonSerializer.Serialize(snapshot, IncidentSlaPolicyService.JsonOptions),
                 ResponseDeadlineAt = snapshot.ResponseDeadlineAt, ResolutionDeadlineAt = snapshot.ResolutionDeadlineAt };
             await store.Add(task, ct);
+            await notifier.NotifyCreated(task, zone?.Name, ct, operators);
             if (selfTaskId is null && type.TaskTypeId == selfTypeId)
             {
                 await dispatch.TakeOwnReportTask(task, current.UserId, ct);

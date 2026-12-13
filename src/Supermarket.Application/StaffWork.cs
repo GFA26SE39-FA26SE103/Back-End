@@ -94,6 +94,16 @@ public sealed class TaskNotifier(ISetupStore store, IClock clock)
                 NotificationId = notification.NotificationId, UserId = userId, DeliveryChannel = "IN_APP",
                 DeliveryStatus = "SENT", RecipientReason = code, DeliveredAt = now }, ct);
     }
+    public const string Created = "TASK_CREATED";
+    public async Task NotifyCreated(WorkTask task, string? zoneName, CancellationToken ct, IReadOnlyList<Guid>? operators = null)
+    {
+        var recipients = operators ?? await Operators(ct);
+        if (recipients.Count == 0) return;
+        var message = string.IsNullOrWhiteSpace(zoneName) || task.Title.EndsWith(zoneName, StringComparison.OrdinalIgnoreCase)
+            ? task.Title : $"{task.Title} · {zoneName}";
+        await Send(Created, "New task", message, task, recipients, "OPERATOR", ct);
+    }
+
     public const string Offer = "TASK_OFFER", DispatchRing = "TASK_DISPATCH_RING", OfferWithdrawn = "TASK_OFFER_WITHDRAWN", Assigned = "TASK_ASSIGNED", NeedsAssignment = "TASK_NEEDS_ASSIGNMENT",
         PriorityRaised = "TASK_PRIORITY_RAISED", EventCleared = "EVENT_CLEARED", Cancelled = "TASK_CANCELLED";
     public async Task<Notification> Send(string type, string title, string message, WorkTask task, IEnumerable<Guid> recipients, string reason, CancellationToken ct, Guid? cameraId = null)
@@ -254,6 +264,7 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
             ResponseDeadlineAt = snapshot.ResponseDeadlineAt, ResolutionDeadlineAt = snapshot.ResolutionDeadlineAt };
         TaskVerificationRules.Initialize(task, taskType, policy.PriorityCode);
         await store.Add(task, ct);
+        await notifier.NotifyCreated(task, zone?.Name, ct);
         await Advance(task, ev.CameraId, ct);
     }
 
