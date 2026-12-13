@@ -270,9 +270,35 @@ public sealed class ShiftPlanningTests
     }
 
     [Fact]
+    public async Task CashiersCanOnlyBePlacedInCheckout()
+    {
+        var w = new World();
+        var plan = w.Planning(w.User("MANAGER", "Lan"));
+        w.Produce.Status = "ACTIVE";
+        w.Produce.ZoneType = "STORE_AISLE";
+        var cashier = w.Staff("Cashier");
+        var other = w.User("STAFF", "Other");
+        var rejected = await Assert.ThrowsAsync<AppError>(() => plan.Assign(new(cashier, w.Morning.ShiftId, Thu, [w.Produce.ZoneId]), default));
+        Assert.Equal(("CASHIER_CHECKOUT_ONLY", 422), (rejected.Code, rejected.Status));
+        var checkout = await plan.Assign(new(cashier, w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
+        Assert.True(checkout.CheckoutOnly);
+        Assert.Equal("CASHIER_CHECKOUT_ONLY", (await Assert.ThrowsAsync<AppError>(() =>
+            plan.Update(checkout.ShiftAssignmentId, new(null, [w.Produce.ZoneId]), default))).Code);
+        var aisle = await plan.Assign(new(other, w.Evening.ShiftId, Thu, [w.Produce.ZoneId]), default);
+        Assert.Equal("CASHIER_CHECKOUT_ONLY", (await Assert.ThrowsAsync<AppError>(() =>
+            plan.Update(aisle.ShiftAssignmentId, new(cashier, null), default))).Code);
+        await w.FillCoverage(Thu, w.Store.Values.OfType<UserAccount>().Single(u => u.FullName == "Lan").UserId);
+        w.Checkout.ZoneType = "STORE_AISLE";
+        Assert.Equal("CASHIER_CHECKOUT_ONLY", (await Assert.ThrowsAsync<AppError>(() => plan.Publish(new(Thu, Thu), default))).Code);
+    }
+
+    [Fact]
     public async Task ReassigningAPublishedShiftNotifiesBothStaffAndTheZoneCanBeReplaced()
     {
         var w = new World(); var manager = w.User("MANAGER", "Lan"); var plan = w.Planning(manager);
+        var floor = w.Store.Values.OfType<StaffSpecialty>().Single();
+        floor.Code = "SPC-02";
+        floor.Name = "Floor Staff";
         var an = w.Staff("An"); var binh = w.Staff("Binh"); var chi = w.Staff("Chi");
         var a = await plan.Assign(new(an, w.Morning.ShiftId, Thu, [w.Checkout.ZoneId]), default);
         await plan.Assign(new(binh, w.Evening.ShiftId, Thu, [w.Checkout.ZoneId]), default);
@@ -745,7 +771,7 @@ public sealed class ShiftPlanningTests
         public Shift Morning { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Morning", StartTime = new(6, 0), EndTime = new(10, 0), Status = "ACTIVE" };
         public Shift Evening { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Evening", StartTime = new(14, 0), EndTime = new(18, 0), Status = "ACTIVE" };
         public Shift Mid { get; } = new() { ShiftId = Guid.NewGuid(), WeekStart = Monday, Name = "Mid", StartTime = new(8, 0), EndTime = new(12, 0), Status = "ACTIVE" };
-        public Zone Checkout { get; } = new() { ZoneId = Guid.NewGuid(), Code = "B", Name = "Zone B · Checkout", MinStaff = 1 };
+        public Zone Checkout { get; } = new() { ZoneId = Guid.NewGuid(), Code = "B", Name = "Zone B · Checkout", ZoneType = "CHECKOUT", MinStaff = 1 };
         public Zone Produce { get; } = new() { ZoneId = Guid.NewGuid(), Code = "C", Name = "Zone C · Produce", MinStaff = 0, Status = "INACTIVE" };
         private readonly SwapPlanner planner;
         private readonly TaskNotifier notifier;
@@ -767,7 +793,7 @@ public sealed class ShiftPlanningTests
                 {
                     var ids = Store.Values.OfType<StaffZoneAssignment>().Where(z => z.ZoneId == zone.ZoneId && z.UnassignedAt == null).Select(z => z.ShiftAssignmentId).ToHashSet();
                     var count = Store.Values.OfType<ShiftAssignment>().Count(a => a.WorkDate == day && a.ShiftId == shift.ShiftId && a.Status != "CANCELLED" && ids.Contains(a.ShiftAssignmentId));
-                    for (; count < ShiftRules.MinimumZoneStaff; count++) await Planning(manager).Assign(new(Staff($"Reserve {Guid.NewGuid()}"), shift.ShiftId, day, [zone.ZoneId]), default);
+                    for (; count < ShiftRules.MinimumZoneStaff; count++) await Planning(manager).Assign(new(User("STAFF", $"Reserve {Guid.NewGuid()}"), shift.ShiftId, day, [zone.ZoneId]), default);
                 }
         }
         public DateTime Local(DateOnly day, int hour) => new DateTime(day.Year, day.Month, day.Day, hour, 0, 0, DateTimeKind.Utc).AddHours(-7);

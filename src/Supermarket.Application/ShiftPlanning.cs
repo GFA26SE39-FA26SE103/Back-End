@@ -151,6 +151,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
         var userIds = rows.Select(a => a.UserId).Distinct().ToList();
         var names = (await store.List<UserAccount>(u => userIds.Contains(u.UserId), ct)).ToDictionary(u => u.UserId, u => u.FullName);
         var zones = await ActiveZones(context, ct);
+        var cashierIds = await CashierSpecialties(ct);
         var now = clock.UtcNow;
         var pending = context.Pending.Where(r => r.ExpiresAt is null || r.ExpiresAt > now).ToList();
         var views = rows.Select(a => planner.Slot(context, a)).OfType<SwapSlot>().OrderBy(s => s.StartsAt).ThenBy(s => names.GetValueOrDefault(s.Assignment.UserId))
@@ -159,7 +160,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
                 SwapPlanner.ZoneIds(context, s.Assignment.ShiftAssignmentId).Where(zones.ContainsKey).Select(z => new ShiftZoneView(z, zones[z].Name)).ToArray(),
                 Editable(s, now),
                 pending.FirstOrDefault(r => r.RequesterShiftAssignmentId == s.Assignment.ShiftAssignmentId || r.TargetShiftAssignmentId == s.Assignment.ShiftAssignmentId)?.SwapRequestId,
-                s.Assignment.UpdatedAt))
+                s.Assignment.UpdatedAt, context.Staff.GetValueOrDefault(s.Assignment.UserId)?.SpecialtyId is { } id && cashierIds.Contains(id)))
             .ToArray();
         var coverage = Coverage(context, zones, start, end);
         return new(start, end, views, coverage, rows.Count(a => a.Status == ShiftAssignmentStatus.Draft), coverage.Count(c => c.BelowMinimum));
@@ -215,7 +216,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
             ShiftRules.WorkShift(shift.Name, shift.StartTime, shift.EndTime);
             await RequireAvailableWorkShiftTime(shift.SupermarketId, shift.WeekStart, shift.StartTime, shift.EndTime, shift.ShiftId, ct);
             var user = context.Staff.GetValueOrDefault(request.UserId) ?? throw new ApplicationException("NOT_STAFF", "Only active Staff accounts can be scheduled.", 422);
-            await RequireZones(zoneIds, ct);
+            await RequirePlacement(user, zoneIds, ct);
             var existing = (await store.List<ShiftAssignment>(a => a.UserId == request.UserId && a.ShiftId == request.ShiftId && a.WorkDate == request.WorkDate, ct)).SingleOrDefault();
             if (existing is not null && existing.Status != ShiftAssignmentStatus.Cancelled)
                 throw new ApplicationException("ALREADY_ASSIGNED", $"{user.FullName} is already on this shift.");
@@ -244,27 +245,24 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
             var slot = UseCase.Found(planner.Slot(context, row));
             await Changeable(slot, ct);
             ShiftRules.WorkShift(slot.Shift.Name, slot.Shift.StartTime, slot.Shift.EndTime);
-            if (zoneIds is not null) await RequireZones(zoneIds, ct);
+            var target = context.Staff.GetValueOrDefault(request.UserId ?? row.UserId)
+                ?? throw new ApplicationException("NOT_STAFF", "Only active Staff accounts can be scheduled.", 422);
+            var targetZones = zoneIds ?? SwapPlanner.ZoneIds(context, row.ShiftAssignmentId).ToArray();
+            await RequirePlacement(target, targetZones, ct);
             if (row.Status == ShiftAssignmentStatus.Scheduled)
-                await RequirePublishedCoverage(row.WorkDate, row.ShiftId, row.ShiftAssignmentId, request.UserId ?? row.UserId,
-                    zoneIds ?? SwapPlanner.ZoneIds(context, row.ShiftAssignmentId).ToArray(), ct);
+                await RequirePublishedCoverage(row.WorkDate, row.ShiftId, row.ShiftAssignmentId, target.UserId, targetZones, ct);
             var previousUser = row.UserId;
             if (request.UserId is { } userId && userId != row.UserId)
             {
-                var user = context.Staff.GetValueOrDefault(userId) ?? throw new ApplicationException("NOT_STAFF", "Only active Staff accounts can be scheduled.", 422);
                 if ((await store.List<ShiftAssignment>(a => a.UserId == userId && a.ShiftId == row.ShiftId && a.WorkDate == row.WorkDate, ct)).Count > 0)
-                    throw new ApplicationException("ALREADY_ASSIGNED", $"{user.FullName} already has a row for this shift; assign or reactivate it directly.");
+                    throw new ApplicationException("ALREADY_ASSIGNED", $"{target.FullName} already has a row for this shift; assign or reactivate it directly.");
                 Allowed(row.Status == ShiftAssignmentStatus.Scheduled
                     ? planner.Checks(context, new(SwapType.Cover, row.UserId, slot, userId, null), clock.UtcNow)
-                    : planner.PersonChecks(context, user.FullName, userId, slot, null));
+                    : planner.PersonChecks(context, target.FullName, userId, slot, null));
                 row.UserId = userId;
                 await store.Update(row, ct);
             }
-            if (zoneIds is not null)
-            {
-                await RequireZones(zoneIds, ct);
-                await SetZones(row.ShiftAssignmentId, zoneIds, ct);
-            }
+            if (zoneIds is not null) await SetZones(row.ShiftAssignmentId, zoneIds, ct);
             if (row.Status == ShiftAssignmentStatus.Scheduled)
             {
                 var when = Describe(slot);
@@ -337,6 +335,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
             if (gaps.Count > 0)
                 throw new ApplicationException("COVERAGE_GAPS", $"{gaps.Count} Zone shift(s) are below the minimum staff: "
                     + string.Join("; ", gaps.Take(5).Select(g => $"{g.ZoneName} · {g.ShiftName} {g.WorkDate:dd/MM} {g.Planned}/{g.MinStaff}")) + (gaps.Count > 5 ? "; …" : "."));
+            var cashierIds = await CashierSpecialties(ct);
             // Recheck the current roster, leave and hours before publishing seeded or previously valid drafts.
             foreach (var shift in context.Shifts.Values.Where(s => s.Status == WorkShiftStatus.Active
                          && s.WeekStart >= ShiftRules.WeekStart(request.From) && s.WeekStart <= ShiftRules.WeekStart(request.To)))
@@ -355,6 +354,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
                 var assignedZones = SwapPlanner.ZoneIds(context, slot.Assignment.ShiftAssignmentId);
                 if (assignedZones.Count != 1 || !zones.TryGetValue(assignedZones[0], out var assignedZone) || assignedZone.Status != "ACTIVE")
                     throw new ApplicationException("ZONE_REQUIRED", "Each Staff assignment must have exactly one active Zone.", 422);
+                if (slot.Assignment.Status == ShiftAssignmentStatus.Draft) CheckPlacement(user, assignedZone, cashierIds);
             }
             foreach (var slot in drafts)
             {
@@ -483,10 +483,20 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
             throw new ApplicationException("MULTIPLE_ZONES_NOT_ALLOWED", "Assign exactly one Zone to each Staff shift.", 422);
         return ids;
     }
-    private async Task RequireZones(Guid[] zoneIds, CancellationToken ct)
+    private async Task<HashSet<Guid>> CashierSpecialties(CancellationToken ct) =>
+        (await store.List<StaffSpecialty>(ct: ct)).Where(IsCashier).Select(s => s.SpecialtyId).ToHashSet();
+
+    private static void CheckPlacement(UserAccount user, Zone zone, HashSet<Guid> cashierIds)
+    {
+        if (zone.ZoneType != "CHECKOUT" && user.SpecialtyId is { } id && cashierIds.Contains(id))
+            throw new ApplicationException("CASHIER_CHECKOUT_ONLY", "Cashiers can only be assigned to checkout zones.", 422);
+    }
+
+    private async Task RequirePlacement(UserAccount user, Guid[] zoneIds, CancellationToken ct)
     {
         var found = await store.List<Zone>(z => zoneIds.Contains(z.ZoneId) && z.Status == "ACTIVE", ct);
-        if (found.Count != zoneIds.Length) throw new ApplicationException("ZONE_NOT_FOUND", "Every Zone must exist and be active.", 422);
+        if (zoneIds.Length != 1 || found.Count != 1) throw new ApplicationException("ZONE_NOT_FOUND", "Choose one active Zone.", 422);
+        CheckPlacement(user, found.Single(), await CashierSpecialties(ct));
     }
     /// <summary>Keeps the selected Zone row, ends other active rows and adds the selected Zone when needed.</summary>
     private async Task SetZones(Guid assignmentId, Guid[] zoneIds, CancellationToken ct)

@@ -19,7 +19,7 @@ public sealed record ApplyAssignmentSuggestionsRequest(DateOnly WeekStart, strin
 public sealed record ApplyAssignmentSuggestionsResult(int Created, int RemainingGaps);
 
 public sealed record ScheduledShiftView(Guid ShiftAssignmentId, Guid UserId, string FullName, Guid ShiftId, string ShiftName, DateOnly WorkDate,
-    DateTime StartsAt, DateTime EndsAt, string Status, DateTime? CheckInAt, ShiftZoneView[] Zones, bool Editable, Guid? PendingSwapRequestId, DateTime UpdatedAt);
+    DateTime StartsAt, DateTime EndsAt, string Status, DateTime? CheckInAt, ShiftZoneView[] Zones, bool Editable, Guid? PendingSwapRequestId, DateTime UpdatedAt, bool CheckoutOnly = false);
 /// <summary>BR-02 coverage of one Zone in one shift on one day. Planned counts DRAFT and SCHEDULED rows; Published counts SCHEDULED only.</summary>
 public sealed record ZoneCoverageView(DateOnly WorkDate, Guid ShiftId, string ShiftName, Guid ZoneId, string ZoneName, int MinStaff, int Planned, int Published, bool BelowMinimum);
 /// <summary>Manager-owned staffing baseline. It applies to this Zone in every active Work Shift.</summary>
