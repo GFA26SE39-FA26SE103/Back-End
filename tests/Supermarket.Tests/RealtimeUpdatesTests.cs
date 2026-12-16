@@ -11,6 +11,33 @@ namespace Supermarket.Tests;
 
 public sealed class RealtimeUpdatesTests
 {
+    [Fact]
+    public void EventLifecycleAndIncidentChangesAreDetectedWithoutFrameMetricBroadcasts()
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        var ev = new Db.OperationalEvent { EventId = Guid.NewGuid(), Status = "ACTIVE", Priority = "WARNING", MetadataJson = "{}" };
+        db.Attach(ev);
+        ev.MetricValue = 8;
+        Assert.False(RealtimeChangeCollector.Capture(db).EventsChanged);
+        ev.Priority = "CRITICAL";
+        Assert.True(RealtimeChangeCollector.Capture(db).EventsChanged);
+        db.ChangeTracker.Clear();
+        db.Incidents.Add(new Db.Incident { IncidentId = Guid.NewGuid() });
+        Assert.True(RealtimeChangeCollector.Capture(db).IncidentsChanged);
+    }
+
+    [Fact]
+    public void RuntimeBufferIsBoundedAndCoalescesRepeatedCameraUpdates()
+    {
+        var buffer = new CameraInvalidationBuffer(2);
+        var first = Guid.NewGuid(); var second = Guid.NewGuid(); var third = Guid.NewGuid();
+        for (var i = 0; i < 100; i++) buffer.Changed(first);
+        Assert.Equal([first], buffer.Drain());
+        buffer.Changed(first); buffer.Changed(second); buffer.Changed(third);
+        Assert.Equal([second, third], buffer.Drain());
+        Assert.Empty(buffer.Drain());
+    }
+
     private sealed class Clock : IClock { public DateTime UtcNow => DateTime.UtcNow; }
     private sealed class Publisher : IRealtimePublisher
     {

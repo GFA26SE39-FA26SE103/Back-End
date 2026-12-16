@@ -399,9 +399,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 });
 builder.Services.AddSignalR(o => { o.MaximumReceiveMessageSize = 4096; o.MaximumParallelInvocationsPerClient = 1; });
 builder.Services.AddOptions<RealtimeOptions>().Bind(builder.Configuration.GetSection("Realtime"))
-    .Validate(o => o.RevalidateSeconds is >= 5 and <= 300 && o.MaxConnections is >= 1 and <= 10000, "Invalid realtime connection limits.").ValidateOnStart();
+    .Validate(o => o.RevalidateSeconds is >= 5 and <= 300 && o.MaxConnections is >= 1 and <= 10000
+        && o.RuntimeIntervalMs is >= 250 and <= 10000 && o.RuntimeQueueCapacity is >= 16 and <= 2048, "Invalid realtime connection limits.").ValidateOnStart();
 builder.Services.AddSingleton<RealtimeSessionGuard>();
 builder.Services.AddHostedService(s => s.GetRequiredService<RealtimeSessionGuard>());
+builder.Services.AddSingleton<CameraRuntimeBroadcaster>();
+builder.Services.AddSingleton<ICameraRuntimeUpdates>(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
+builder.Services.AddHostedService(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
 builder.Services.AddSingleton<IRealtimePublisher, SignalRRealtimePublisher>();
 builder.Services.AddAuthorization();
 builder.Services.AddControllers();

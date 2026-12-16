@@ -7,7 +7,7 @@ using AppError=Supermarket.Application.ApplicationException;
 namespace Supermarket.Infrastructure.Monitoring;
 
 public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOptions<MonitoringWorkerOptions> configured,IClock clock,
-    CheckoutMonitoringRuntime? checkout=null):IMonitoringRuntimeState,IMonitoringSessionOwnership,IRecordedMonitoringReplay
+    CheckoutMonitoringRuntime? checkout=null,ICameraRuntimeUpdates? realtime=null):IMonitoringRuntimeState,IMonitoringSessionOwnership,IRecordedMonitoringReplay
 {
     private readonly MonitoringWorkerOptions options=configured.Value;
     private readonly Dictionary<Guid,Job> jobs=[];
@@ -92,7 +92,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             {
                 var removed=jobs[id];
                 if(removed.Started) try { await ai.Stop(id,removed.OwnerId,ct); } catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; } catch(Exception) { /* Lease expires if service is down. */ }
-                jobs.Remove(id); views.TryRemove(id,out _);
+                jobs.Remove(id); views.TryRemove(id,out _); realtime?.Changed(id);
             }
             foreach(var snapshot in snapshots)
             {
@@ -309,6 +309,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
         }).ToArray();
         views[job.Snapshot.CameraId]=new(job.Snapshot.CameraId,state,reason,code,job.Snapshot.Connection.SourceType,job.SessionId,job.SourceMs,job.ObservedAt,stale,job.AnnotationContext,zones,
             (job.Snapshot.CheckoutMappings?.Length??0)>0);
+        realtime?.Changed(job.Snapshot.CameraId);
     }
     public async Task Shutdown(CancellationToken ct)
     {

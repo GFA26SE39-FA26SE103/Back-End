@@ -80,3 +80,16 @@ groups, account/credential revocation, shared client connection, initial retry,
 reconnect/resync, logout and polling fallback. Existing Task/inbox/evidence/SLA
 tests remain regression anchors. Production WebSocket routing and multi-instance
 behavior require deployment validation; a local test pass is not that validation.
+
+
+## Phase 2: event/incident and camera runtime invalidation
+
+- `EventsChanged`: Admin/Operator/Manager viewers; event create/delete, priority/status/clear transitions and evidence changes. Metric-only updates do not broadcast global event changes.
+- `IncidentsChanged`: Admin/Operator/Manager invalidation hints (Admin camera feed; global incident REST stays Operator/Manager-only); incident/detection writes. Existing task and personal notification channels are unchanged.
+- Admin/Operator clients call `WatchCamera(cameraId)` for an existing camera, at most 16 subscriptions per connection, and `UnwatchCamera(cameraId)` when leaving. No arbitrary group names are accepted. Manager camera watches are rejected.
+- `CameraRuntimeChanged(cameraId)` contains only an ID. Runtime snapshots, incident feeds, evidence and all business mutations remain authorized REST operations. Camera updates coalesce in a bounded queue (default 256 entries, drop oldest on overflow), flush every 1000 ms, and never transport frames or alter AI owner leases.
+- Configuration: `Realtime:RuntimeIntervalMs` (250-10000, default 1000), `Realtime:RuntimeQueueCapacity` (16-2048, default 256). Existing connection/session limits apply.
+- FE rejoins watched cameras after reconnect; rejected watches retain normal runtime polling. Connected camera runtime reconciles every 5 seconds; disconnected/unsubscribed cameras retain the existing 1-second default polling. Domain lists retain 30-second safety reconciliation and existing disconnected fallback. Requests remain single-flight with coalesced refresh hints.
+- This phase does not migrate camera health, scheduling, mobile, heatmaps or Python transport. No database/schema or deployment changes are required by these additions. Existing reverse-proxy WebSocket/timeout requirements still apply. No production deployment verified.
+
+Observation timestamps and metric-only changes on Event lists use the 30-second reconciliation rather than per-frame global invalidations. Camera-scoped runtime hints provide the faster live measurement path.

@@ -16,6 +16,22 @@ namespace Supermarket.Tests;
 public sealed class OperationsHubTests
 {
     [Fact]
+    public async Task CameraSubscriptionsAreAuthorizedAndCannotBeChosenByManagers()
+    {
+        var manager = new Store("MANAGER");
+        var managerHub = new OperationsHub(manager, new PasswordRecoveryOptions()) {
+            Context = new Caller(manager.User.UserId, "MANAGER", manager.User.PasswordHash), Groups = new Groups() };
+        await Assert.ThrowsAsync<HubException>(() => managerHub.WatchCamera(manager.Camera.CameraId));
+        var store = new Store("OPERATOR"); var groups = new Groups();
+        var hub = new OperationsHub(store, new PasswordRecoveryOptions()) {
+            Context = new Caller(store.User.UserId, "OPERATOR", store.User.PasswordHash), Groups = groups };
+        await hub.WatchCamera(store.Camera.CameraId);
+        Assert.Contains(OperationsHub.CameraGroup(store.Camera.CameraId), groups.Joined);
+        await Assert.ThrowsAsync<HubException>(() => hub.WatchCamera(Guid.NewGuid()));
+        await hub.UnwatchCamera(store.Camera.CameraId);
+    }
+
+    [Fact]
     public void OnlyDesktopRolesAreAuthorizedAndClientsCannotChooseGroups()
     {
         var auth = Assert.Single(typeof(OperationsHub).GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>());
@@ -35,6 +51,7 @@ public sealed class OperationsHubTests
         var hub = new OperationsHub(store, new PasswordRecoveryOptions { Enabled = true }) { Context = context, Groups = groups };
         await hub.OnConnectedAsync();
         Assert.Equal(receivesTasks, groups.Joined.Contains(OperationsHub.TasksGroup));
+        Assert.Contains(OperationsHub.EventsGroup, groups.Joined);
         Assert.False(context.Aborted);
         store.User.Status = "INACTIVE";
         await Assert.ThrowsAsync<HubException>(() => hub.Ping());
@@ -92,13 +109,14 @@ public sealed class OperationsHubTests
     {
         private readonly Role role;
         public UserAccount User { get; }
+        public Camera Camera { get; } = new() { CameraId = Guid.NewGuid(), Status = "ACTIVE" };
         public Store(string name)
         {
             role = new Role { RoleId = Guid.NewGuid(), Name = name };
             User = new UserAccount { UserId = Guid.NewGuid(), RoleId = role.RoleId, Status = "ACTIVE", PasswordHash = "test-hash" };
         }
         public Task<T?> Find<T>(Guid id, CancellationToken ct = default) where T : Entity, new() =>
-            Task.FromResult((id == User.UserId ? User as T : id == role.RoleId ? role as T : null));
+            Task.FromResult((id == User.UserId ? User as T : id == role.RoleId ? role as T : id == Camera.CameraId ? Camera as T : null));
         public Task<List<T>> List<T>(Expression<Func<T, bool>>? filter = null, CancellationToken ct = default) where T : Entity, new() => throw new NotSupportedException();
         public Task Add<T>(T entity, CancellationToken ct = default) where T : Entity, new() => throw new NotSupportedException();
         public Task Update<T>(T entity, CancellationToken ct = default) where T : Entity, new() => throw new NotSupportedException();

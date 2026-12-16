@@ -13,6 +13,8 @@ public sealed class RealtimeOptions
 {
     public int RevalidateSeconds { get; set; } = 30;
     public int MaxConnections { get; set; } = 512;
+    public int RuntimeIntervalMs { get; set; } = 1000;
+    public int RuntimeQueueCapacity { get; set; } = 256;
 }
 
 /// <summary>Bounded, server-owned revocation checks. Clients cannot keep revoked sessions alive by skipping Ping.</summary>
