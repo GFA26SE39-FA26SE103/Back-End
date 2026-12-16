@@ -34,6 +34,12 @@ public sealed class RealtimeSessionGuard(IServiceScopeFactory scopes, IOptions<R
     }
     public void Remove(string id) { lock (gate) sessions.Remove(id); }
 
+    public Guid[] ActiveStaffUsers()
+    {
+        lock (gate) return sessions.Values.Where(c => c.User?.IsInRole("STAFF") == true && !c.ConnectionAborted.IsCancellationRequested)
+            .Select(c => Guid.TryParse(c.UserIdentifier, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).Distinct().ToArray();
+    }
+
     public static async Task<bool> Authorized(ISetupStore store, PasswordRecoveryOptions recovery, ClaimsPrincipal? principal, CancellationToken ct)
     {
         var id = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -41,7 +47,7 @@ public sealed class RealtimeSessionGuard(IServiceScopeFactory scopes, IOptions<R
         if (user?.Status != "ACTIVE" || AccountOnboarding.IsTemporary(user.PasswordHash)) return false;
         var role = await store.Find<Role>(user.RoleId, ct);
         var roleName = principal?.FindFirstValue(ClaimTypes.Role);
-        if (roleName is not ("ADMIN" or "OPERATOR" or "MANAGER") || role?.Name != roleName) return false;
+        if (roleName is not ("ADMIN" or "OPERATOR" or "MANAGER" or "STAFF") || role?.Name != roleName) return false;
         var stamp = principal?.FindFirstValue("credential_stamp");
         return stamp is not null ? PasswordCredentialStamp.Matches(stamp, user.PasswordHash) : !recovery.Enabled;
     }

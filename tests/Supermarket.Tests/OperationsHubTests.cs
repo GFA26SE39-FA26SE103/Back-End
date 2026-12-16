@@ -32,10 +32,10 @@ public sealed class OperationsHubTests
     }
 
     [Fact]
-    public void OnlyDesktopRolesAreAuthorizedAndClientsCannotChooseGroups()
+    public void OnlyApplicationRolesAreAuthorizedAndClientsCannotChooseGroups()
     {
         var auth = Assert.Single(typeof(OperationsHub).GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>());
-        Assert.Equal("ADMIN,OPERATOR,MANAGER", auth.Roles);
+        Assert.Equal("ADMIN,OPERATOR,MANAGER,STAFF", auth.Roles);
         Assert.Null(typeof(OperationsHub).GetMethod("JoinGroup"));
     }
 
@@ -43,6 +43,7 @@ public sealed class OperationsHubTests
     [InlineData("ADMIN", false)]
     [InlineData("OPERATOR", true)]
     [InlineData("MANAGER", true)]
+    [InlineData("STAFF", false)]
     public async Task TaskSubscriptionIsAssignedByTheServer(string role, bool receivesTasks)
     {
         var store = new Store(role);
@@ -51,9 +52,14 @@ public sealed class OperationsHubTests
         var hub = new OperationsHub(store, new PasswordRecoveryOptions { Enabled = true }) { Context = context, Groups = groups };
         await hub.OnConnectedAsync();
         Assert.Equal(receivesTasks, groups.Joined.Contains(OperationsHub.TasksGroup));
-        Assert.Contains(OperationsHub.EventsGroup, groups.Joined);
+        Assert.Equal(role != "STAFF", groups.Joined.Contains(OperationsHub.EventsGroup));
         Assert.Equal(role == "ADMIN", groups.Joined.Contains("operations:health"));
         Assert.Equal(role == "MANAGER", groups.Joined.Contains("operations:workforce"));
+        if (role == "STAFF")
+        {
+            Assert.Empty(groups.Joined);
+            await Assert.ThrowsAsync<HubException>(() => hub.WatchCamera(store.Camera.CameraId));
+        }
         Assert.False(context.Aborted);
         store.User.Status = "INACTIVE";
         await Assert.ThrowsAsync<HubException>(() => hub.Ping());

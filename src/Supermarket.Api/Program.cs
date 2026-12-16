@@ -408,6 +408,7 @@ builder.Services.AddSingleton<ICameraRuntimeUpdates>(s => s.GetRequiredService<C
 builder.Services.AddSingleton<IHealthUpdates>(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
 builder.Services.AddHostedService(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
 builder.Services.AddSingleton<IRealtimePublisher, SignalRRealtimePublisher>();
+builder.Services.AddSingleton<ReadModelRevision>();
 builder.Services.AddAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();

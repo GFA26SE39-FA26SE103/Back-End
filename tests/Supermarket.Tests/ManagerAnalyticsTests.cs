@@ -75,6 +75,21 @@ public sealed class ManagerAnalyticsTests
     }
 
     [Fact]
+    public async Task CommittedReadModelRevisionBypassesOldAnalyticsCacheEntries()
+    {
+        var queries = new Queries(Bucket("EVENT", "ACTIVE"));
+        var cache = new RedisReadCache(NullLogger<RedisReadCache>.Instance, new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
+        var revision = new ReadModelRevision();
+        var analytics = new ManagerAnalytics(queries, Store(), new MonitoringSetupTests.User("MANAGER"), new Clock(),
+            new(StoreCalendar.Zone(null)), cache, revision);
+        await analytics.Overview(new(), default); await analytics.Trends(new(), default);
+        Assert.Equal(1, queries.Reads);
+        revision.Changed();
+        await analytics.Overview(new(), default);
+        Assert.Equal(2, queries.Reads);
+    }
+
+    [Fact]
     public async Task DefaultWindowUsesSevenLocalDaysAndUtcBoundaries()
     {
         var queries = new Queries();

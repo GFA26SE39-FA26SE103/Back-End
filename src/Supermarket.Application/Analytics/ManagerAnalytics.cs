@@ -3,7 +3,7 @@ using Supermarket.Domain;
 namespace Supermarket.Application;
 
 public sealed class ManagerAnalytics(IAnalyticsQueries queries, ISetupStore store, ICurrentUser user, IClock clock,
-    StoreCalendar calendar, IReadCache? cache = null)
+    StoreCalendar calendar, IReadCache? cache = null, ReadModelRevision? revision = null)
 {
     private static readonly TimeSpan DashboardCacheLifetime = TimeSpan.FromSeconds(30);
     private sealed record DashboardSnapshot(DateTime GeneratedAt, List<AnalyticsBucket> Rows);
@@ -42,7 +42,7 @@ public sealed class ManagerAnalytics(IAnalyticsQueries queries, ISetupStore stor
         var window = await Window(query, ct);
         if (cache is null) return (window, await queries.Read(window, ct));
 
-        var key = FormattableString.Invariant($"manager-analytics:v1:{window.From:yyyy-MM-dd}:{window.To:yyyy-MM-dd}:{window.TimeZone}:{window.ZoneId:N}");
+        var key = FormattableString.Invariant($"manager-analytics:v2:{revision?.CacheKey ?? "0"}:{window.From:yyyy-MM-dd}:{window.To:yyyy-MM-dd}:{window.TimeZone}:{window.ZoneId:N}");
         var snapshot = await cache.GetOrCreate(key, DashboardCacheLifetime,
             async token => new DashboardSnapshot(window.GeneratedAt, await queries.Read(window, token)), ct);
         return (window with { GeneratedAt = snapshot.GeneratedAt }, snapshot.Rows);

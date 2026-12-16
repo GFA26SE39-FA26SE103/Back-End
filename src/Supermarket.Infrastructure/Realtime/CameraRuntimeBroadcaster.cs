@@ -37,7 +37,10 @@ public sealed class CameraRuntimeBroadcaster(IHubContext<OperationsHub> hub, IOp
             budget.CancelAfter(TimeSpan.FromSeconds(2));
             if (health.Take())
             {
-                try { await hub.Clients.Group(OperationsHub.HealthGroup).SendAsync("HealthChanged", budget.Token); }
+                try {
+                    await hub.Clients.Group(OperationsHub.HealthGroup).SendAsync("HealthChanged", budget.Token);
+                    await hub.Clients.Group(OperationsHub.ManagerGroup).SendAsync("ManagerChanged", budget.Token);
+                }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
                 catch (Exception error) { log.LogWarning("Health invalidation failed ({ErrorType}); REST reconciliation remains active.", error.GetType().Name); }
             }

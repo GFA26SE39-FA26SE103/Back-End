@@ -11,6 +11,51 @@ namespace Supermarket.Tests;
 
 public sealed class RealtimeUpdatesTests
 {
+    [Fact]
+    public void ReassignmentInvalidatesBothStaffWithoutBroadcastingTheTask()
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        var previous = Guid.NewGuid(); var next = Guid.NewGuid();
+        var task = new Db.Task { TaskId = Guid.NewGuid(), CurrentAssigneeUserId = previous };
+        db.Attach(task); task.CurrentAssigneeUserId = next;
+        var changes = RealtimeChangeCollector.Capture(db);
+        Assert.Contains(previous, changes.StaffUsers ?? []);
+        Assert.Contains(next, changes.StaffUsers ?? []);
+        Assert.Empty(changes.NotificationUsers);
+    }
+
+    [Fact]
+    public void OffersAndShiftChangesTargetTheirStaffUsers()
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        var offered = Guid.NewGuid(); var scheduled = Guid.NewGuid();
+        db.TaskOffers.Add(new Db.TaskOffer { OfferId = Guid.NewGuid(), StaffUserId = offered });
+        db.ShiftAssignments.Add(new Db.ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = scheduled });
+        var changes = RealtimeChangeCollector.Capture(db);
+        Assert.Contains(offered, changes.StaffUsers ?? []);
+        Assert.Contains(scheduled, changes.StaffUsers ?? []);
+        Assert.False(changes.StaffPoolChanged);
+    }
+
+    [Fact]
+    public void CatalogAndRecommendationWritesHaveSeparateInvalidations()
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        db.TaskTypes.Add(new Db.TaskType { TaskTypeId = Guid.NewGuid() });
+        Assert.True(RealtimeChangeCollector.Capture(db).ConfigChanged);
+        db.ChangeTracker.Clear();
+        db.Recommendations.Add(new Db.Recommendation { RecommendationId = Guid.NewGuid() });
+        Assert.True(RealtimeChangeCollector.Capture(db).RecommendationsChanged);
+        Assert.False(RealtimeChangeCollector.Capture(db).ConfigChanged);
+    }
+
+    [Fact]
+    public void CacheRevisionAdvancesOnInvalidation()
+    {
+        var revision = new ReadModelRevision(); var before = revision.Current;
+        revision.Changed(); Assert.NotEqual(before, revision.Current);
+        Assert.NotEqual(revision.CacheKey, new ReadModelRevision().CacheKey);
+    }
     [Theory]
     [InlineData(typeof(Db.Shift))]
     [InlineData(typeof(Db.ShiftAssignment))]
