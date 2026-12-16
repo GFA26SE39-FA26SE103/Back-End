@@ -16,6 +16,29 @@ namespace Supermarket.Tests;
 /// <summary>ST-FE12-015 and IT-FE12-016: four-state service checks, event opening after repeated failures and qualified recovery.</summary>
 public sealed class ServiceHealthTests
 {
+    private sealed class HealthUpdates : IHealthUpdates
+    {
+        public int Count;
+        public void Changed() => Count++;
+    }
+
+    [Fact]
+    public async Task LiveChecksSignalRefreshEvenWhenHistoryIsUnavailable()
+    {
+        var probe = new ScriptedProbe();
+        var updates = new HealthUpdates();
+        var health = new ServiceHealth(new ServiceHealthState(), probe, new FlakyHistory { Down = true },
+            new ServiceHealthOptions(), new Clock(), updates);
+        probe.Set("Database", "UNAVAILABLE");
+        await health.Check("check-1", default);
+        await health.Check("check-2", default);
+        Assert.Equal(2, updates.Count);
+        var snapshot = await health.Read(default);
+        Assert.False(snapshot.HistoryAvailable);
+        Assert.Equal("UNAVAILABLE", snapshot.Services.Single(x => x.Service == "Database").Status);
+        Assert.Equal(2, updates.Count); // Reading never creates another invalidation.
+    }
+
     private static readonly StoreCalendar Calendar = new(StoreCalendar.Zone(null));
 
     [Fact]

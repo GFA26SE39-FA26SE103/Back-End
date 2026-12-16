@@ -405,6 +405,7 @@ builder.Services.AddSingleton<RealtimeSessionGuard>();
 builder.Services.AddHostedService(s => s.GetRequiredService<RealtimeSessionGuard>());
 builder.Services.AddSingleton<CameraRuntimeBroadcaster>();
 builder.Services.AddSingleton<ICameraRuntimeUpdates>(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
+builder.Services.AddSingleton<IHealthUpdates>(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
 builder.Services.AddHostedService(s => s.GetRequiredService<CameraRuntimeBroadcaster>());
 builder.Services.AddSingleton<IRealtimePublisher, SignalRRealtimePublisher>();
 builder.Services.AddAuthorization();

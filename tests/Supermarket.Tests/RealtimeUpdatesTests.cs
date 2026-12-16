@@ -11,6 +11,36 @@ namespace Supermarket.Tests;
 
 public sealed class RealtimeUpdatesTests
 {
+    [Theory]
+    [InlineData(typeof(Db.Shift))]
+    [InlineData(typeof(Db.ShiftAssignment))]
+    [InlineData(typeof(Db.StaffZoneAssignment))]
+    [InlineData(typeof(Db.StaffUnavailability))]
+    [InlineData(typeof(Db.ShiftSwapRequest))]
+    [InlineData(typeof(Db.Zone))]
+    [InlineData(typeof(Db.UserAccount))]
+    public void WorkforceWritesInvalidateScheduleWithoutCreatingNotifications(Type entityType)
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        db.Add(Activator.CreateInstance(entityType)!);
+        var changes = RealtimeChangeCollector.Capture(db);
+        Assert.True(changes.WorkforceChanged);
+        Assert.Empty(changes.NotificationUsers);
+    }
+
+    [Theory]
+    [InlineData(typeof(Db.Camera))]
+    [InlineData(typeof(Db.CameraConnection))]
+    [InlineData(typeof(Db.CameraHealthEvent))]
+    public void CameraHealthWritesInvalidateHealthSnapshot(Type entityType)
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        db.Add(Activator.CreateInstance(entityType)!);
+        var changes = RealtimeChangeCollector.Capture(db);
+        Assert.True(changes.HealthChanged);
+        Assert.False(changes.TasksChanged);
+    }
+
     [Fact]
     public void EventLifecycleAndIncidentChangesAreDetectedWithoutFrameMetricBroadcasts()
     {
@@ -36,6 +66,30 @@ public sealed class RealtimeUpdatesTests
         buffer.Changed(first); buffer.Changed(second); buffer.Changed(third);
         Assert.Equal([second, third], buffer.Drain());
         Assert.Empty(buffer.Drain());
+    }
+
+    [Fact]
+    public void HealthInvalidationUsesOneDirtyBitRegardlessOfProbeBurstSize()
+    {
+        var signal = new HealthInvalidationSignal();
+        Assert.False(signal.Take());
+        for (var i = 0; i < 10000; i++) signal.Changed();
+        Assert.True(signal.Take());
+        Assert.False(signal.Take());
+        signal.Changed();
+        Assert.True(signal.Take());
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task HealthAndWorkforceOnlyChangesAreNotDroppedBySafePublisher(bool health, bool workforce)
+    {
+        var publisher = new Publisher();
+        await RealtimeChangeCollector.PublishSafely(publisher, new(false, [], HealthChanged: health, WorkforceChanged: workforce));
+        var changes = Assert.Single(publisher.Published);
+        Assert.Equal(health, changes.HealthChanged);
+        Assert.Equal(workforce, changes.WorkforceChanged);
     }
 
     private sealed class Clock : IClock { public DateTime UtcNow => DateTime.UtcNow; }

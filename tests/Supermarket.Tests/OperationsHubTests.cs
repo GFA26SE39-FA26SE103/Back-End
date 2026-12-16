@@ -52,6 +52,8 @@ public sealed class OperationsHubTests
         await hub.OnConnectedAsync();
         Assert.Equal(receivesTasks, groups.Joined.Contains(OperationsHub.TasksGroup));
         Assert.Contains(OperationsHub.EventsGroup, groups.Joined);
+        Assert.Equal(role == "ADMIN", groups.Joined.Contains("operations:health"));
+        Assert.Equal(role == "MANAGER", groups.Joined.Contains("operations:workforce"));
         Assert.False(context.Aborted);
         store.User.Status = "INACTIVE";
         await Assert.ThrowsAsync<HubException>(() => hub.Ping());

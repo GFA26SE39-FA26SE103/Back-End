@@ -51,7 +51,7 @@ public sealed class ServiceHealthState
 }
 
 public sealed class ServiceHealth(ServiceHealthState state, IServiceProbe probe, IServiceHealthHistory history,
-    ServiceHealthOptions options, IClock clock)
+    ServiceHealthOptions options, IClock clock, IHealthUpdates? realtime = null)
 {
     public async Task<ServiceHealthView> Read(CancellationToken ct)
     {
@@ -65,10 +65,12 @@ public sealed class ServiceHealth(ServiceHealthState state, IServiceProbe probe,
     public async Task Check(string reference, CancellationToken ct)
     {
         await state.Gate.WaitAsync(ct);
+        var observed = false;
         try
         {
             var checks = await Task.WhenAll(ServiceHealthState.Names.Select(name => probe.Observe(name, reference, ct)));
             state.Latest = checks;
+            observed = true;
             foreach (var check in checks)
             {
                 if (state.Streaks[check.Service].Qualifies(Enum.Parse<ServiceCondition>(check.Status), options.FailuresToOpen, options.SuccessesToResolve))
@@ -81,7 +83,12 @@ public sealed class ServiceHealth(ServiceHealthState state, IServiceProbe probe,
             catch (HealthHistoryUnavailableException) { return; }
             foreach (var entries in state.Pending.Values) entries.Clear();
         }
-        finally { state.Gate.Release(); }
+        finally
+        {
+            state.Gate.Release();
+            // Read() can expose new live checks even while issue-history persistence is unavailable.
+            if (observed) realtime?.Changed();
+        }
     }
 }
 

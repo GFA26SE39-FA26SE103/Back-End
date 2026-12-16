@@ -20,12 +20,14 @@ public sealed class CameraInvalidationBuffer(int capacity) : ICameraRuntimeUpdat
     }
 }
 
-/// <summary>Coalesced camera-scoped hints only; does not move frames, inference or owner leases to SignalR.</summary>
+/// <summary>Coalesced camera and admin-health hints; never transports frames or changes inference/owner leases.</summary>
 public sealed class CameraRuntimeBroadcaster(IHubContext<OperationsHub> hub, IOptions<RealtimeOptions> options, ILogger<CameraRuntimeBroadcaster> log)
-    : BackgroundService, ICameraRuntimeUpdates
+    : BackgroundService, ICameraRuntimeUpdates, IHealthUpdates
 {
     private readonly CameraInvalidationBuffer buffer = new(options.Value.RuntimeQueueCapacity);
+    private readonly HealthInvalidationSignal health = new();
     public void Changed(Guid cameraId) => buffer.Changed(cameraId);
+    void IHealthUpdates.Changed() => health.Changed();
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.Value.RuntimeIntervalMs));
@@ -33,6 +35,12 @@ public sealed class CameraRuntimeBroadcaster(IHubContext<OperationsHub> hub, IOp
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             budget.CancelAfter(TimeSpan.FromSeconds(2));
+            if (health.Take())
+            {
+                try { await hub.Clients.Group(OperationsHub.HealthGroup).SendAsync("HealthChanged", budget.Token); }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+                catch (Exception error) { log.LogWarning("Health invalidation failed ({ErrorType}); REST reconciliation remains active.", error.GetType().Name); }
+            }
             foreach (var id in buffer.Drain())
             {
                 try { await hub.Clients.Group(OperationsHub.CameraGroup(id)).SendAsync("CameraRuntimeChanged", id, budget.Token); }
@@ -41,4 +49,12 @@ public sealed class CameraRuntimeBroadcaster(IHubContext<OperationsHub> hub, IOp
             }
         }
     }
+}
+
+/// <summary>One dirty bit, regardless of camera count or probe frequency.</summary>
+public sealed class HealthInvalidationSignal : IHealthUpdates
+{
+    private int pending;
+    public void Changed() => Interlocked.Exchange(ref pending, 1);
+    public bool Take() => Interlocked.Exchange(ref pending, 0) != 0;
 }

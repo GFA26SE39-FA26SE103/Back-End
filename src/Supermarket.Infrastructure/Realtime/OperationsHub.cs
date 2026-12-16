@@ -12,6 +12,8 @@ public sealed class OperationsHub(ISetupStore store, PasswordRecoveryOptions rec
     public const string Path = "/hubs/operations";
     public const string TasksGroup = "operations:tasks";
     public const string EventsGroup = "operations:events";
+    public const string HealthGroup = "operations:health";
+    public const string WorkforceGroup = "operations:workforce";
     public static string CameraGroup(Guid cameraId) => $"operations:camera:{cameraId:D}";
 
     public override async Task OnConnectedAsync()
@@ -25,6 +27,10 @@ public sealed class OperationsHub(ISetupStore store, PasswordRecoveryOptions rec
         if (Context.User!.IsInRole("OPERATOR") || Context.User.IsInRole("MANAGER"))
             await Groups.AddToGroupAsync(Context.ConnectionId, TasksGroup, Context.ConnectionAborted);
         await Groups.AddToGroupAsync(Context.ConnectionId, EventsGroup, Context.ConnectionAborted);
+        if (Context.User.IsInRole("ADMIN"))
+            await Groups.AddToGroupAsync(Context.ConnectionId, HealthGroup, Context.ConnectionAborted);
+        if (Context.User.IsInRole("MANAGER"))
+            await Groups.AddToGroupAsync(Context.ConnectionId, WorkforceGroup, Context.ConnectionAborted);
         await base.OnConnectedAsync();
     }
 
@@ -63,10 +69,12 @@ public sealed class OperationsHub(ISetupStore store, PasswordRecoveryOptions rec
     }
 }
 
-public sealed class SignalRRealtimePublisher(IHubContext<OperationsHub> hub) : IRealtimePublisher
+public sealed class SignalRRealtimePublisher(IHubContext<OperationsHub> hub, IHealthUpdates? health = null) : IRealtimePublisher
 {
     public async Task Publish(RealtimeChanges changes, CancellationToken ct)
     {
+        if (changes.HealthChanged) health?.Changed();
+        if (changes.WorkforceChanged) await hub.Clients.Group(OperationsHub.WorkforceGroup).SendAsync("WorkforceChanged", ct);
         if (changes.TasksChanged) await hub.Clients.Group(OperationsHub.TasksGroup).SendAsync("TasksChanged", ct);
         if (changes.EventsChanged) await hub.Clients.Group(OperationsHub.EventsGroup).SendAsync("EventsChanged", ct);
         if (changes.IncidentsChanged) await hub.Clients.Group(OperationsHub.EventsGroup).SendAsync("IncidentsChanged", ct);
