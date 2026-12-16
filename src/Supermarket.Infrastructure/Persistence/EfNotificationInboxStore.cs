@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Supermarket.Infrastructure.Realtime;
 using Supermarket.Application;
 using Supermarket.Infrastructure.Persistence.Scaffolded;
 
 namespace Supermarket.Infrastructure.Persistence;
 
-public sealed class EfNotificationInboxStore(AppDbContext db) : INotificationInboxStore
+public sealed class EfNotificationInboxStore(AppDbContext db, IRealtimePublisher? realtime = null, ILogger<EfNotificationInboxStore>? log = null) : INotificationInboxStore
 {
     public async Task<NotificationView[]> Latest(Guid userId, int limit, CancellationToken ct)
     {
@@ -31,14 +33,22 @@ public sealed class EfNotificationInboxStore(AppDbContext db) : INotificationInb
         ReadAt = row.ReadAt is { } readAt ? DateTime.SpecifyKind(readAt, DateTimeKind.Utc) : null
     };
 
-    public Task<int> MarkAllRead(Guid userId, DateTime readAt, CancellationToken ct)
-        => db.NotificationRecipients
+    public async Task<int> MarkAllRead(Guid userId, DateTime readAt, CancellationToken ct)
+    {
+        var count = await db.NotificationRecipients
             .Where(recipient => recipient.UserId == userId && recipient.DeliveryChannel == "IN_APP" && recipient.ReadAt == null)
             .ExecuteUpdateAsync(update => update.SetProperty(recipient => recipient.ReadAt, readAt), ct);
+        if (count > 0) await RealtimeChangeCollector.PublishSafely(realtime, new(false, [userId]), log);
+        return count;
+    }
 
-    public Task<int> MarkRead(Guid userId, Guid notificationId, DateTime readAt, CancellationToken ct)
-        => db.NotificationRecipients
+    public async Task<int> MarkRead(Guid userId, Guid notificationId, DateTime readAt, CancellationToken ct)
+    {
+        var count = await db.NotificationRecipients
             .Where(recipient => recipient.UserId == userId && recipient.NotificationId == notificationId
                 && recipient.DeliveryChannel == "IN_APP" && recipient.ReadAt == null)
             .ExecuteUpdateAsync(update => update.SetProperty(recipient => recipient.ReadAt, readAt), ct);
+        if (count > 0) await RealtimeChangeCollector.PublishSafely(realtime, new(false, [userId]), log);
+        return count;
+    }
 }

@@ -2,6 +2,8 @@ using System.Data;
 using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Supermarket.Infrastructure.Realtime;
 using Supermarket.Application;
 using Supermarket.Domain;
 using Supermarket.Infrastructure.Persistence.Scaffolded;
@@ -10,7 +12,7 @@ using AppError = Supermarket.Application.ApplicationException;
 using Task = System.Threading.Tasks.Task;
 namespace Supermarket.Infrastructure.Persistence;
 
-public sealed class EfSetupStore(AppDbContext db, IClock clock) : ISetupStore
+public sealed class EfSetupStore(AppDbContext db, IClock clock, IRealtimePublisher? realtime = null, ILogger<EfSetupStore>? log = null) : ISetupStore
 {
     private ISet<T> Set<T>() where T : Entity, new()
     {
@@ -36,8 +38,10 @@ public sealed class EfSetupStore(AppDbContext db, IClock clock) : ISetupStore
         try
         {
             var result = await work();
+            var changes = RealtimeChangeCollector.Capture(db);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            await RealtimeChangeCollector.PublishSafely(realtime, changes, log);
             return result;
         }
         catch (DbUpdateConcurrencyException) { throw new AppError("CONCURRENT_UPDATE", "The resource changed; reload and retry."); }

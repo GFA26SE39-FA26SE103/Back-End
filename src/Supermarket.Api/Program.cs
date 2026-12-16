@@ -23,6 +23,7 @@ using Supermarket.Infrastructure.Monitoring;
 using Supermarket.Infrastructure.Notifications;
 using Supermarket.Infrastructure.PasswordRecovery;
 using Supermarket.Infrastructure.Tasks;
+using Supermarket.Infrastructure.Realtime;
 using UserAccount = Supermarket.Domain.UserAccount;
 using Role = Supermarket.Domain.Role;
 
@@ -362,6 +363,15 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
     o.TokenValidationParameters = new TokenValidationParameters { ValidateIssuer = true, ValidateAudience = true, ValidateLifetime = true, ValidateIssuerSigningKey = true, ValidIssuer = jwt.Issuer, ValidAudience = jwt.Audience, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Key)), ClockSkew = TimeSpan.FromSeconds(30) };
     o.Events = new JwtBearerEvents
     {
+        OnMessageReceived = context =>
+        {
+            // Browsers use a query token for WebSocket/SSE. Never accept it for REST endpoints.
+            if (context.Request.Path.StartsWithSegments(OperationsHub.Path)
+                && !context.Request.Headers.ContainsKey("Authorization")
+                && context.Request.Query.TryGetValue("access_token", out var token) && token.Count == 1)
+                context.Token = token[0];
+            return System.Threading.Tasks.Task.CompletedTask;
+        },
         OnTokenValidated = async context =>
         {
             var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -387,11 +397,17 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         }
     };
 });
+builder.Services.AddSignalR(o => { o.MaximumReceiveMessageSize = 4096; o.MaximumParallelInvocationsPerClient = 1; });
+builder.Services.AddOptions<RealtimeOptions>().Bind(builder.Configuration.GetSection("Realtime"))
+    .Validate(o => o.RevalidateSeconds is >= 5 and <= 300 && o.MaxConnections is >= 1 and <= 10000, "Invalid realtime connection limits.").ValidateOnStart();
+builder.Services.AddSingleton<RealtimeSessionGuard>();
+builder.Services.AddHostedService(s => s.GetRequiredService<RealtimeSessionGuard>());
+builder.Services.AddSingleton<IRealtimePublisher, SignalRRealtimePublisher>();
 builder.Services.AddAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiErrors>();
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173"]).AllowAnyHeader().AllowAnyMethod().WithExposedHeaders("X-Frame-Sequence", "X-Session-Id")));
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173"]).AllowAnyHeader().AllowAnyMethod().AllowCredentials().WithExposedHeaders("X-Frame-Sequence", "X-Session-Id")));
 builder.Services.AddRateLimiter(o => { o.RejectionStatusCode = 429; o.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })); });
 builder.Services.AddRateLimiter(o =>
 {
@@ -422,6 +438,8 @@ app.UseAuthentication();
 app.UseAuthorization();
 if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:Enabled")) { app.UseSwagger(); app.UseSwaggerUI(); }
 app.MapControllers();
+if (builder.Configuration.GetValue("Realtime:Enabled", true))
+    app.MapHub<OperationsHub>(OperationsHub.Path, o => o.CloseOnAuthenticationExpiration = true);
 app.MapGet("/health/live", () => Results.Ok(new { status = "UP" })).AllowAnonymous();
 app.MapGet("/health/ready", async (AppDbContext db, CancellationToken ct) =>
 {

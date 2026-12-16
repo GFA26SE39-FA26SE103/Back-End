@@ -1,0 +1,82 @@
+# SignalR Phase 1 — Tasks and notifications
+
+## Contract and boundaries
+
+`/hubs/operations` is an authenticated ASP.NET Core SignalR endpoint for ADMIN,
+OPERATOR and MANAGER. Browser access tokens are accepted in the query string only
+under this hub path; normal REST endpoints still require a bearer header.
+
+Server-owned subscriptions:
+
+* `TasksChanged` (no payload): OPERATOR and MANAGER only, matching current desktop
+  task-read roles. Covers Task, offer, assignment-history and evidence mutations
+  made through the EF business transaction. The client reloads authorized REST data.
+* `NotificationsChanged` (no payload): only the authenticated notification recipient,
+  across that user's connections. Includes new inbox items and read/read-all changes.
+
+Clients cannot choose groups or receive raw Task/notification data from the hub.
+`Ping` revalidates account status, role and credential stamp. An independent,
+server-owned guard also rechecks every 30 seconds without client cooperation.
+Its default connection ceiling is 512. Configure these with
+`Realtime:RevalidateSeconds` (5–300) and `Realtime:MaxConnections` (1–10000).
+Token expiry closes
+the connection; the Web client reconnects on renewed credentials and tears down on
+logout/account change. Revocation is rechecked at connection and on the 30-second
+heartbeat/server guard; REST independently checks authorization on every data request.
+
+REST commands, snapshots, evidence/video delivery, background workers and Mobile
+FCM are unchanged. Event/Incident/health/telemetry push and multi-instance inference
+ownership are not implemented by this phase.
+
+## Consistency and fallback
+
+The EF store captures invalidations, saves and commits, then publishes. Rollback
+does not publish. Read/read-all use their own post-write publication. Socket failure
+is logged and must not fail an already committed REST command. Publication has a
+two-second budget. Notifications remain persisted in SQL; socket receipt never
+marks an inbox item read and does not consume FCM delivery status.
+
+This phase deliberately has **no durable SignalR outbox or event replay** and needs
+no schema migration. Invalidations are hints, not exactly-once events. Initial
+connection/reconnection and page visibility recovery resync existing REST loaders.
+Covered Task feeds reconcile every 30 seconds even when connected; disconnected
+feeds retain their original 4-second/backoff polling. Notifications use 5-second
+fallback and 30-second connected reconciliation. A commit immediately before a
+process crash can therefore be recovered without making business state depend on
+socket delivery. The inbox's existing latest-100 limit still applies.
+
+The client shares one reference-counted connection per signed-in Web application
+instance (not one per page). Initial-start retry is bounded to a 30-second backoff;
+automatic reconnect is separate. Bursts coalesce into REST refreshes and loaders
+remain single-flight. Open assignment dialogs remain paused until closed; telemetry
+does not use this hub. Polling for uncovered domains is deliberately unchanged.
+
+## Server deployment checklist
+
+1. Deploy Backend, then Frontend; old deployments/blocked sockets fall back to REST.
+2. Use the same Backend origin already configured through `VITE_API_URL`.
+3. Ensure the reverse proxy forwards `/hubs/operations`, including `/negotiate`, to
+   the API, permits WebSocket upgrades, and does not buffer streaming transports.
+   Idle timeout must permit SignalR heartbeats; verify the deployed proxy rather
+   than assuming the app's media/WebRTC proxy configuration covers the hub.
+4. HTTPS and explicit `Cors:Origins` must include the real Web origin; never use a
+   wildcard with credentials. Browser client uses bearer auth, not auth cookies.
+5. Do not log `access_token` query values at Nginx/CDN/application boundaries.
+   The app's existing Microsoft.AspNetCore log level is Warning; check overrides.
+6. Phase 1 assumes one API instance. Multiple instances require a reviewed SignalR
+   backplane/service and cross-instance invalidation. Redis cache alone is not it.
+7. Confirm a Staff acceptance updates both desktop task views without waiting for
+   polling; disconnect/reconnect and repeat. Verify notifications stay private.
+
+Rollback switches: `Realtime__Enabled=false` on Backend stops mapping the hub;
+`VITE_REALTIME_ENABLED=false` at Web build time disables the connection. REST
+fallback remains usable. No Mobile/AI/FCM/DB changes are required.
+
+## Verification
+
+Focused tests cover post-commit publication, rollback, socket failure after commit,
+recipient read-state isolation, task/offer/evidence invalidation, server-owned role
+groups, account/credential revocation, shared client connection, initial retry,
+reconnect/resync, logout and polling fallback. Existing Task/inbox/evidence/SLA
+tests remain regression anchors. Production WebSocket routing and multi-instance
+behavior require deployment validation; a local test pass is not that validation.

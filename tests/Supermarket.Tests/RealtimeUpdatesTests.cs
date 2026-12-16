@@ -1,0 +1,131 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Supermarket.Application;
+using Supermarket.Domain;
+using Supermarket.Infrastructure.Persistence;
+using Supermarket.Infrastructure.Realtime;
+using Xunit;
+using Db = Supermarket.Infrastructure.Persistence.Scaffolded;
+
+namespace Supermarket.Tests;
+
+public sealed class RealtimeUpdatesTests
+{
+    private sealed class Clock : IClock { public DateTime UtcNow => DateTime.UtcNow; }
+    private sealed class Publisher : IRealtimePublisher
+    {
+        public List<RealtimeChanges> Published { get; } = [];
+        public Func<System.Threading.Tasks.Task>? Check;
+        public async System.Threading.Tasks.Task Publish(RealtimeChanges changes, CancellationToken ct)
+        {
+            Published.Add(changes);
+            if (Check is not null) await Check();
+        }
+    }
+
+    private static async Task<SqliteConnection> Open()
+    {
+        var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE Notification (notification_id TEXT PRIMARY KEY, task_id TEXT, incident_id TEXT, camera_id TEXT,
+                notification_type TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL, severity TEXT, created_at TEXT NOT NULL, event_id TEXT);
+            CREATE TABLE NotificationRecipient (notification_recipient_id TEXT PRIMARY KEY, notification_id TEXT NOT NULL,
+                user_id TEXT NOT NULL, delivery_channel TEXT NOT NULL, delivery_status TEXT NOT NULL, recipient_reason TEXT,
+                delivered_at TEXT, read_at TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, provider_status TEXT);
+            """;
+        await command.ExecuteNonQueryAsync();
+        return connection;
+    }
+
+    private static Db.AppDbContext Context(SqliteConnection connection) =>
+        new(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite(connection).Options);
+
+    private static async Task<Guid> AddNotice(EfSetupStore store, Guid user)
+    {
+        var id = Guid.NewGuid();
+        await store.Add(new Notification { NotificationId = id, NotificationType = "TASK_CREATED", Title = "New task", Message = "Task", CreatedAt = DateTime.UtcNow });
+        await store.Add(new NotificationRecipient { NotificationRecipientId = Guid.NewGuid(), NotificationId = id, UserId = user,
+            DeliveryChannel = "IN_APP", DeliveryStatus = "SENT" });
+        return id;
+    }
+
+    [Fact]
+    public async Task CommitPublishesOnlyAfterRowsAreSavedAndSocketFailureDoesNotUndoCommit()
+    {
+        await using var connection = await Open();
+        await using var db = Context(connection);
+        var user = Guid.NewGuid();
+        var publisher = new Publisher { Check = async () =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM NotificationRecipient";
+            Assert.Equal(1L, await command.ExecuteScalarAsync());
+            throw new InvalidOperationException("Socket disconnected");
+        } };
+        var store = new EfSetupStore(db, new Clock(), publisher);
+        var id = await store.Transaction(() => AddNotice(store, user));
+        Assert.Equal(user, Assert.Single(Assert.Single(publisher.Published).NotificationUsers));
+        Assert.Equal(id, (await db.Notifications.SingleAsync()).NotificationId);
+    }
+
+    [Fact]
+    public async Task RollbackDoesNotPublishOrPersist()
+    {
+        await using var connection = await Open();
+        await using var db = Context(connection);
+        var publisher = new Publisher();
+        var store = new EfSetupStore(db, new Clock(), publisher);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.Transaction<int>(async () =>
+        {
+            await AddNotice(store, Guid.NewGuid());
+            throw new InvalidOperationException("Rejected");
+        }));
+        Assert.Empty(publisher.Published);
+        Assert.Empty(await db.Notifications.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ReadStateTargetsOnlyTheCallerAndDoesNotRepublishNoOpReads()
+    {
+        await using var connection = await Open();
+        await using var db = Context(connection);
+        var owner = Guid.NewGuid();
+        var store = new EfSetupStore(db, new Clock());
+        var id = await store.Transaction(() => AddNotice(store, owner));
+        var publisher = new Publisher();
+        var inbox = new EfNotificationInboxStore(db, publisher);
+        Assert.Equal(0, await inbox.MarkRead(Guid.NewGuid(), id, DateTime.UtcNow, default));
+        Assert.Empty(publisher.Published);
+        Assert.Equal(1, await inbox.MarkRead(owner, id, DateTime.UtcNow, default));
+        Assert.Equal(owner, Assert.Single(Assert.Single(publisher.Published).NotificationUsers));
+        Assert.Equal(0, await inbox.MarkRead(owner, id, DateTime.UtcNow, default));
+        Assert.Single(publisher.Published);
+    }
+
+    [Fact]
+    public void LateDetectionEvidenceInvalidatesTasksButPerFrameMetricsDoNot()
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        var ev = new Db.OperationalEvent { EventId = Guid.NewGuid(), MetadataJson = "{}" };
+        db.Attach(ev);
+        ev.MetricValue = 4;
+        ev.MetadataJson = "{\"peopleCount\":4}";
+        Assert.False(RealtimeChangeCollector.Capture(db).TasksChanged);
+        ev.MetadataJson = System.Text.Json.JsonSerializer.Serialize(new { evidenceFrames = new[] {
+            new EventEvidenceRecord("CRITICAL", Guid.NewGuid(), Guid.NewGuid(), 1, DateTime.UtcNow, "evidence-token") } });
+        Assert.True(RealtimeChangeCollector.Capture(db).TasksChanged);
+    }
+
+    [Fact]
+    public void TaskOfferAndEvidenceMutationsInvalidateTasksWithoutInventingNotifications()
+    {
+        using var db = new Db.AppDbContext(new DbContextOptionsBuilder<Db.AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        db.TaskOffers.Add(new Db.TaskOffer { OfferId = Guid.NewGuid(), TaskId = Guid.NewGuid() });
+        db.TaskEvidences.Add(new Db.TaskEvidence { EvidenceId = Guid.NewGuid(), TaskId = Guid.NewGuid() });
+        var changes = RealtimeChangeCollector.Capture(db);
+        Assert.True(changes.TasksChanged);
+        Assert.Empty(changes.NotificationUsers);
+    }
+}
