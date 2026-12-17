@@ -1,158 +1,102 @@
-# FA26SE103 — Smart Supermarket Operations Backend
+# Supermarket Ops — Backend
 
-Backend for the **AI-Powered Smart Supermarket Operations Monitoring System** (Group GFA26SE39, Capstone FA26SE103).
+ASP.NET Core API for supermarket monitoring, operational response, staff scheduling and performance reporting.
 
-> **Documentation baseline: 2026-11-11, `dev` branch.** This is a developer entry point, **not a guarantee that every planned workflow is implemented or deployed**. For exact endpoints, schema prerequisites, validation evidence and deployments, consult the linked repository documents. Evidence is valid for the specific date/commit/environment recorded.
+Part of **Supermarket Ops**, the AI-Powered Smart Supermarket Operations Monitoring System (FA26SE103 / GFA26SE39).
 
-## What this backend does
+[Backend](https://github.com/GFA26SE39-FA26SE103/Back-End) · [Web](https://github.com/GFA26SE39-FA26SE103/Front-End) · [Mobile](https://github.com/GFA26SE39-FA26SE103/Mobile) · [AI Service](https://github.com/GFA26SE39-FA26SE103/AI-Service) · [Database](https://github.com/GFA26SE39-FA26SE103/Database)
 
-The ASP.NET Core backend coordinates supermarket structure, camera/monitoring configuration, operational observations, independently qualified incidents, tasks and dispatch, staff/workforce operations, notifications, and analytics. A separate Python AI service supplies video detections and measurements; the backend owns business rules and persistence.
+## Responsibilities
 
-The project's five functional workflows are:
+- Manage floors, zones, cameras, monitoring configuration and reference catalogs.
+- Evaluate observations from the private AI service and coordinate operational events, incidents, SLA policies and Tasks.
+- Handle Task offers, execution, evidence, verification and notifications.
+- Support Staff shifts, check-in/out, swap/cover requests and Manager reporting.
+- Send authenticated SignalR change hints so clients can refresh their existing REST views.
 
-1. **WF-01 Configure and Activate Store Monitoring** — stores, floors, zones, cameras, ROI, monitoring and operational policies.
-2. **WF-02 Detect and Route Operational Issues** — valid camera measurements → OperationalEvents → applicable response; separately, Staff-confirmed reports may qualify as Incidents or routine requests.
-3. **WF-03 Execute and Verify Operational Tasks** — task offers, assignment, execution, evidence, verification, rework and closure.
-4. **WF-04 Plan Staff Shifts and Resolve Coverage Changes** — schedules, staffing constraints, SWAP/COVER and approval.
-5. **WF-05 Review Operational Performance and Generate Reports** — dashboards, analytics, reporting and advisory recommendations.
+## Architecture
 
-These are **business scope/workflow names**, not claims that all steps are complete in the current `dev` branch.
-
-## Repository layout
+The Backend uses a layered structure with separate API, application, domain and infrastructure projects. SQL Server holds persistent business data; Redis supports caching. The Python AI service handles video analysis, not business-state persistence.
 
 ```text
 src/
-  Supermarket.Api/             HTTP endpoints, JWT/RBAC, DTO validation, DI, ProblemDetails
-  Supermarket.Application/     Use cases, orchestration, contracts and abstractions
-  Supermarket.Domain/          Domain models, validation and invariants
-  Supermarket.Infrastructure/  SQL Server/EF persistence, adapters, workers, media/secrets
-
+  Supermarket.Api/             HTTP endpoints, authentication and composition
+  Supermarket.Application/     Use cases, contracts and orchestration
+  Supermarket.Domain/          Domain models and business rules
+  Supermarket.Infrastructure/  EF Core persistence, integrations and workers
 tests/Supermarket.Tests/       Automated tests
-scripts/                       Local development utilities
- docs/                         API, implementation context, validation and deployment runbooks
+scripts/                      Local startup and database scaffolding
+docs/                         API contracts, validation and deployment guides
 ```
 
-Architectural boundaries: controllers remain thin; do not call `DbContext` directly in controllers; domain logic must not depend on ASP.NET/EF; scaffolded persistence entities are not public API DTOs. SQL Server is authoritative; Redis is transient where used.
+## Prerequisites
 
-## Technologies
+- .NET 10 SDK; target framework is declared in [Directory.Build.props](Directory.Build.props).
+- An approved SQL Server database with the matching schema from the [Database repository](https://github.com/GFA26SE39-FA26SE103/Database).
+- PowerShell for the supplied local startup script.
+- Feature-specific services when required: Redis, FFmpeg, the AI service and configured media/notification providers.
 
-- ASP.NET Core **.NET 10**, C#, Entity Framework Core, Microsoft SQL Server.
-- JWT authentication and role-based authorization (ADMIN, OPERATOR, MANAGER, STAFF as applicable).
-- Docker/Compose and GitHub Actions for the Backend development deployment.
-- Camera/stream integration, Cloudinary media workflows, Firebase push and Python AI-service integration as described in their specific codepaths and docs.
-- Tests include a non-SQL suite and separately controlled SQL-integration/rollback checks.
+## Quick start
 
-Check source and environment configuration before assuming any optional integration is enabled.
+Run from the repository root against a development database, not the shared Main database.
 
-## Get started (existing development database)
+1. Restore packages:
+   ```powershell
+   dotnet restore --configfile NuGet.Config
+   ```
+2. Copy [appsettings.Local.example.json](src/Supermarket.Api/appsettings.Local.example.json) to `src/Supermarket.Api/appsettings.Local.json` **only if the local file does not already exist**.
+3. Fill in `ConnectionStrings:SqlServer`, a private `Jwt:Key` and any integrations needed for your task.
+4. Start the API:
+   ```powershell
+   ./scripts/Start-Local.ps1
+   ```
 
-**Prerequisites:** .NET SDK 10, access to the team's approved development SQL Server, and any external tools required by the feature being exercised (for example FFmpeg for camera/video flows). Keep credentials out of Git.
+The supplied HTTP launch profile uses `http://localhost:5080`. API routes are under `/api`; Swagger is at `/swagger` when enabled. The startup script does not create or migrate the database. Provisioning the first Administrator is a separate, deliberate step; see the [startup script](scripts/Start-Local.ps1) before using its bootstrap option.
 
-1. Clone this repository and check out the branch being used for the task (usually `dev`).
-2. Create **`src/Supermarket.Api/appsettings.Local.json`** from `appsettings.Local.example.json` only if no local file exists.
-3. Supply the `FA26SE103_Dev` SQL connection settings, a locally generated JWT signing key and any feature-specific secrets. Never commit the local file or secrets.
-4. Run from the repository root:
+## Configuration
 
-```powershell
-if (!(Test-Path src/Supermarket.Api/appsettings.Local.json)) {
-    Copy-Item src/Supermarket.Api/appsettings.Local.example.json src/Supermarket.Api/appsettings.Local.json
-}
+Non-secret defaults live in [appsettings.json](src/Supermarket.Api/appsettings.json). Local overrides are loaded from ignored `appsettings.Local.json`; environment variables can override settings using double underscores.
 
-# Generate a signing-key value and place it in the local configuration.
-[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
-
-dotnet restore --configfile NuGet.Config
-.\scripts\Start-Local.ps1
-```
-
-The documented local API base is **`http://localhost:5080/api`** and Swagger is **`http://localhost:5080/swagger`** when enabled. Authenticate through `POST /api/auth/login`, then use the token for authorized routes.
-
-For an empty approved development database, consult the repository's bootstrap instructions before running `Start-Local.ps1 -BootstrapAdmin`. Do **not** bootstrap against an existing team database without checking its accounts and approval. The backend does not create or migrate the database on startup.
-
-### Local configuration and secrets
-
-- `appsettings.json` and environment-specific files provide non-secret defaults.
-- `appsettings.Local.json` is machine-specific, ignored by Git and not intended for production publishing.
-- Production/staging secrets should be supplied via environment/secrets management, not committed files.
-- Camera credentials are protected with ASP.NET Data Protection. Any two instances reading existing encrypted camera credentials must have access to the appropriate shared **development** key ring; a JWT key is not a substitute.
-- Avoid exposing camera passwords in connection URLs, logs, screenshots or API responses.
-- Staff Report AI capabilities, if configured, require separate provider keys. AI suggestions are drafts; Staff confirmation is required for persistence and qualification.
-
-See [deployment and secrets runbook](docs/DEPLOY_DEV.md) for environment-specific setup.
-
-## Current implementation areas and caveats
-
-This is a **status-oriented summary based on repository documentation checked on 2026-11-11**, not fresh runtime acceptance evidence. Always examine the linked source and dated test results before marking an item done.
-
-| Area | Repository evidence / current boundary |
+| Setting | Purpose |
 | --- | --- |
-| Store, floor, zone and camera configuration | The seeded Store supports read/update only. Floor/Zone/Camera CRUD, floor plans, camera/zone mappings and ROI contracts are documented and represented in application source. |
-| Monitoring and OperationalEvents | Monitoring rules, event episodes and event history/drill-down have implementation/validation entries. Health and invalid readings are distinct from valid operational observations. |
-| SLA and operational response | November 6 cutover uses `SLAPolicy`/`SLAPolicyAction` rather than the older physical response-policy tables. WARNING can notify; CRITICAL can trigger configured Task action. Never conflate event alert level with SLA response priority. |
-| Task offers and dispatch | Dated evidence covers specialty-aware five-ring dispatch, offer handling, assignment, rejection/reassignment and evidence/verification increments. Full cross-role staging acceptance remains a separate gate. |
-| Staff reports and Incident qualification | `PROJECT_CONTEXT.md` documents a November 9–10 StaffReport/AI increment and V12–V15 schema work. Check what actually landed on `dev` versus feature branches and which database received each script. |
-| Shifts and SWAP/COVER | Published schedules, eligibility and same-specialty transfer constraints have documented API and test increments. |
-| Manager analytics | Read-only overview/cohort/zone KPIs are documented. Dashboard UI, exports, full recommendations and performance acceptance are not established merely by these endpoints. |
-| Waiting Time / Checkout Capacity | Supported as project goals, **not automatically reliable runtime measurements**. Validate against footage and represent missing/invalid measurements as unavailable. |
+| `ConnectionStrings__SqlServer` | Connection to the intended database |
+| `Jwt__Key` | Private token-signing key |
+| `Cors__Origins__0`, … | Explicit Web origins allowed to call the API |
+| `AiPreview__BaseUrl` / `AiPreview__InternalServiceKey` | Private AI endpoint and shared service credential |
+| `Realtime__Enabled` | Enable the operations hub; defaults to `true` if omitted |
 
-**Never infer implementation or production readiness solely because an entity, route description, SQL migration, or historical test result exists.**
+Keep passwords, signing keys, camera credentials and provider keys out of Git and logs. Camera credentials also depend on the ASP.NET Data Protection key ring; changing the JWT key does not replace it.
 
-## Checkout counters — Backend implemented, AI-Service/Frontend integration pending
+## Realtime updates
 
-V17 was applied and metadata verified on `FA26SE103_Dev` on 2026-11-11, and the two tables below were re-scaffolded. Backend configuration APIs, readiness/version guards, shared-camera coordinator, bounded AI protocol v2 adapter, aggregation, OE-04 evaluation and runtime API are implemented. `Checkout:Monitoring:AiContractEnabled` defaults to `false` until AI-Service implements and validates v2; configuration APIs remain available. See [API contract](docs/CHECKOUT_API.md) and [private AI protocol](docs/CHECKOUT_AI_PROTOCOL.md). Frontend/AI-Service changes and real-footage end-to-end acceptance are not included; another environment or deployed version is not inferred.
+The authenticated hub is `/hubs/operations`. Messages invalidate client views; REST remains authoritative for commands and data retrieval. Clients retain reconnect/resync and polling fallback. Video transport is separate from SignalR.
 
-- `CheckoutCounter`: logical counter/lane identity tied to a Checkout Zone (`zone_id`, `code`, `name`, `is_enabled`). Floor-plan geometry is not part of the current K9 schema scope unless separately approved in the ERD.
-- `CameraCheckoutMapping`: Camera↔Counter mapping with `lane_roi`, `staff_roi`, `is_enabled` and an explicit queue-measurement-source selection. Multiple cameras may observe a counter; exactly one enabled mapping is selected to count that counter’s queue. Camera and counter must be on the same Floor. Keep generic `CameraZoneMapping` unchanged.
-- Both ROIs are independent normalized polygons in camera-frame coordinates and required for an enabled mapping. No adjacency/containment rule. No additional ROI/history table or POS integration is currently planned.
+The reverse proxy must preserve hub paths and support WebSocket upgrades. See [realtime integration](docs/REALTIME_PHASE1.md). A passing API readiness check alone does not prove end-to-end WebSocket connectivity.
 
-**Multi-camera staff presence (approved planning rule):** aggregate by `counterId`. `PRESENT` after at least one enabled, healthy, fresh and sufficiently observable mapping confirms staff presence for about 15 seconds. `ABSENT` only after all enabled mappings are healthy/fresh/sufficiently observable and confirm absence for about 15 seconds. Otherwise return `UNKNOWN`/`UNAVAILABLE`; unknown time does not count. Persisted PRESENT wins a source disagreement, which should remain diagnosable. Validate both 15-second persistence values with footage. This is staff-presence aggregation, not cross-camera person ReID or automatic queue-source failover.
-
-Queue demand is measured only from the selected mapping per counter; do not sum overlapping detections across cameras. Existing queue logic is continuous track dwell inside ROI ≥5 seconds, not motion-based proof of standing or checkout waiting; validate against footage. The metric is **Observed Staffed Checkout Ratio**, not active transaction utilization. OE-04 compares valid demand `Q` with distinct staffed counters `S` using explicit MonitoringRule parameters/thresholds; incomplete coverage yields unavailable, not zero. OE-01 and OE-04 may coexist. K9.8 audit confirms dispatch deduplicates per EventId, not across event types; separate events can create separate Tasks. No dispatch coordination change was made. Waiting time needs separately validated queue-entry/service-start signals.
-
-## Database-first workflow
-## Database-first workflow
-
-**The Backend repository is database-first. Do not use code-first EF migrations for team schema changes.**
-
-1. Agree on the ERD/contract and coordinate with the **Database repository** owner.
-2. Create and review a versioned SQL change in the canonical Database repository, with preflight/rollback and target environment identified.
-3. Apply only to the approved database after the required review/backup/checkpoint.
-4. Re-scaffold generated EF persistence models from that schema.
-5. Review differences, update domain/application contracts, controllers/adapters and tests.
-6. Update `docs/API.md`, OpenAPI, and any business/design documentation affected by the actual implementation.
-
-**Schema version nuance:** the project design baseline references ERD V7, while later Database scripts V9–V15 are discussed in dated repository notes. These are **different concepts** (ERD version, migration/script version and deployed DB version). Inspect the Database repository and the target SQL database before claiming any particular script is applied.
-
-## API and verification
-
-- Complete route details, permissions, payloads and errors: [docs/API.md](docs/API.md); generated/reference specification: [docs/openapi.json](docs/openapi.json).
-- Dated test/SQL evidence and limitations: [docs/VALIDATION.md](docs/VALIDATION.md).
-- Historical decisions, known gaps and superseded documentation: [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md).
-- Development deployment: [docs/DEPLOY_DEV.md](docs/DEPLOY_DEV.md).
-- Coding-agent rules: [AGENTS.md](AGENTS.md).
+## Development and testing
 
 ```powershell
-dotnet restore --configfile NuGet.Config
 dotnet test --no-restore --filter "Category!=SqlIntegration"
 dotnet publish src/Supermarket.Api -c Release --no-restore
 ```
 
-Run SQL-integration tests only against an approved isolated or rollback-safe environment. Record the exact command, commit, DB/script state, and result; do not reuse historical pass counts as current proof.
+SQL integration tests require an approved isolated environment. Do not run schema changes or destructive fixtures against shared databases.
 
-## Development deployment
+This is a database-first project: review versioned SQL in the Database repository, apply it only to the approved target, then re-scaffold persistence models with the supplied tooling. Do not introduce code-first migrations as a shortcut.
 
-The repo documents a `dev`-branch pipeline that tests, builds/pushes a container image and deploys through a controlled GHCR/Tailscale/SSH flow. The documented development endpoint is `https://supermarket-api-dev.kitsuracloud.com`, but availability and deployed revision must be checked live. Pipeline deployment **does not** implicitly migrate SQL, configure DNS/secrets, deploy frontend/AI services or validate every business workflow.
+## Documentation
 
-Follow [docs/DEPLOY_DEV.md](docs/DEPLOY_DEV.md) before changing infrastructure or credentials.
+| Topic | Guide |
+| --- | --- |
+| API routes and contracts | [API](docs/API.md), [OpenAPI](docs/openapi.json) |
+| Checkout configuration and AI protocol | [Checkout API](docs/CHECKOUT_API.md), [AI protocol](docs/CHECKOUT_AI_PROTOCOL.md) |
+| Analytics and recommendations | [Analytics](docs/MANAGER_ANALYTICS_API.md), [Recommendations](docs/RECOMMENDATIONS.md) |
+| Main / Dev deployment | [Main](docs/DEPLOY_MAIN.md), [Dev](docs/DEPLOY_DEV.md) |
+| Validation evidence | [Validation](docs/VALIDATION.md) |
+| Historical implementation notes | [Project context](docs/PROJECT_CONTEXT.md), [previous README](docs/archive/README-before-2026-12-17.md) |
 
-The `main` workflow deploys the production API through its own GitHub Environment and the existing production Compose stack. See [docs/DEPLOY_MAIN.md](docs/DEPLOY_MAIN.md) for setup and rollback.
+Deployment workflows can run on branch pushes; read the relevant runbook before publishing. API deployment does not implicitly migrate SQL or deploy the AI service and clients.
 
-## Safety and scope boundaries
+## Working on this repository
 
-- `OperationalEvent` and `Incident` are separate branches. Camera rules produce/update OperationalEvents under the current approved baseline; confirmed Staff reports can qualify as Incidents.
-- No face recognition, cross-camera person ReID or persistent customer identity.
-- Do not treat missing/expired camera measurements as zero, as successful AUTO verification, or as a trigger for operational actions.
-- Advisory recommendations do not automatically change schedules, policies, Tasks or monitoring configuration.
-- Do not assume POS/ERP, inventory or revenue data integrations exist.
-
-For new work, start with **[AGENTS.md](AGENTS.md)**, then inspect the current branch, relevant source/tests, the newest project decisions, and the canonical Database scripts.
+Read [AGENTS.md](AGENTS.md) and the relevant API contract before changing behavior. Coordinate schema and cross-repository changes with the team. Keep test evidence tied to its actual revision and environment rather than treating historical results as production acceptance.
