@@ -332,6 +332,7 @@ public sealed class ManagerAnalyticsTests
         var activity = repository.ActivityRows(queries.Window!).ToQueryString();
         Assert.Contains("UNION ALL", repository.ActivityRows(queries.Window!, details: true).ToQueryString());
         Assert.Contains("UNION ALL", activity);
+        Assert.DoesNotContain(Guid.Empty.ToString(), activity);
         Assert.Contains("DISMISSED", activity);
         foreach (var sql in new[] { repository.Events(queries.Window!).ToQueryString(), repository.Incidents(queries.Window!).ToQueryString(), repository.Tasks(queries.Window!).ToQueryString() })
         {
