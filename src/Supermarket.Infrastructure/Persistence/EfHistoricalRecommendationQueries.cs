@@ -31,7 +31,7 @@ public sealed class EfHistoricalRecommendationQueries(AppDbContext db) : IHistor
                 && HistoricalRecommendationReader.SupportedEventTypes.Contains(row.EventType.Code)))
             .Select(row => new HistoricalRecordSample(row.ZoneId, row.Zone.Name, row.EventType.Code, row.EventType.Name, row.DetectedAt,
                 row.EventId, row.Status, row.Status == "CLEARED" && row.ClearedAt >= row.DetectedAt && row.ClearedAt <= window.GeneratedAt
-                    && HistoricalRecommendationReader.SupportedEventTypes.Contains(row.EventType.Code), "UNKNOWN", row.MetadataJson));
+                    && HistoricalRecommendationReader.SupportedEventTypes.Contains(row.EventType.Code), "UNKNOWN", row.MetadataJson, row.Priority, row.ClearedAt, null));
 
     internal IQueryable<HistoricalRecordSample> Incidents(Guid supermarketId, AnalyticsWindow window) => IncidentRecords(supermarketId, window, false);
 
@@ -46,5 +46,5 @@ public sealed class EfHistoricalRecommendationQueries(AppDbContext db) : IHistor
                 row.IncidentId, row.Status, row.Status != "DISMISSED",
                 row.SourceType == "STAFF_REPORT" ? "STAFF_REPORT" : row.SourceType == "MANUAL" ? "MANUAL" : "UNKNOWN",
                 row.SourceType == "AI_DETECTION"
-                    ? db.Set<IncidentDetection>().Where(d => d.IncidentId == row.IncidentId).Select(d => d.MetadataJson).FirstOrDefault() : null));
+                    ? db.Set<IncidentDetection>().Where(d => d.IncidentId == row.IncidentId).Select(d => d.MetadataJson).FirstOrDefault() : null, null, null, row.SlaSnapshotJson));
 }

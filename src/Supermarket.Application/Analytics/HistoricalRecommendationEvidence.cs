@@ -5,7 +5,8 @@ using System.Text.Json;
 namespace Supermarket.Application;
 
 public sealed record HistoricalRecordSample(Guid ZoneId, string ZoneName, string TypeCode, string TypeName, DateTime RecordedAt,
-    Guid RecordId = default, string Status = "CLEARED", bool Eligible = true, string SourceKind = "LIVE", string? SourceMetadata = null);
+    Guid RecordId = default, string Status = "CLEARED", bool Eligible = true, string SourceKind = "LIVE", string? SourceMetadata = null,
+    string? Priority = null, DateTime? ClearedAt = null, string? IncidentSla = null);
 
 public sealed record HistoricalRecommendationQuery(DateOnly? From = null, DateOnly? To = null, Guid? ZoneId = null, string? Source = null,
     string? DataScope = null);
@@ -13,7 +14,7 @@ public sealed record HistoricalRecommendationQuery(DateOnly? From = null, DateOn
 public sealed record HistoricalRecommendationEvidence(DateOnly From, DateOnly To, string TimeZone, Guid? FilterZoneId,
     Guid ZoneId, string ZoneName, string EventType, string EventTypeName, int? LocalHour, int EventCount, int DaysWithEvents,
     string Source = HistoricalRecommendationReader.Events, string DataScope = "LEGACY", string? RecordFingerprint = null,
-    string? RuleVersion = null)
+    string? RuleVersion = null, OperationalAssessment? Assessment = null)
 {
     public int PeriodDays => To.DayNumber - From.DayNumber + 1;
     public string EvidenceVersion => RuleVersion ?? (DataScope == "LEGACY" ? "historical-pattern-v1" : "historical-pattern-v2");
@@ -21,11 +22,14 @@ public sealed record HistoricalRecommendationEvidence(DateOnly From, DateOnly To
 
 public sealed record HistoricalSourceRecord(Guid RecordId, string Source, string TypeName, string ZoneName,
     DateTime RecordedAt, string Status, string SourceKind);
-public sealed record HistoricalAnalysisGroup(HistoricalRecommendationEvidence Evidence, HistoricalSourceRecord[] Records, bool Recurring);
+public sealed record HistoricalAnalysisGroup(HistoricalRecommendationEvidence Evidence, HistoricalSourceRecord[] Records, bool Recurring)
+{
+    public bool Actionable => Evidence.Assessment is { } assessment ? assessment.Trigger != "MONITOR" : Recurring;
+}
 public sealed record HistoricalSourceTotals(int Total, int Eligible);
 public sealed record HistoricalAnalysisSummary(DateOnly From, DateOnly To, string TimeZone, DateTime GeneratedAt,
     bool IncludesToday, string Source, string DataScope, HistoricalSourceTotals Events, HistoricalSourceTotals Incidents,
-    int ExcludedRecorded, int ExcludedUnknown, int RecurringPatterns, HistoricalAnalysisGroup[] Groups);
+    int ExcludedRecorded, int ExcludedUnknown, int RecurringPatterns, HistoricalAnalysisGroup[] Groups, int ActionableGroups = 0);
 public sealed record HistoricalAnalysis(HistoricalAnalysisSummary Summary, HistoricalAnalysisGroup[] Groups);
 public sealed record HistoricalRecommendationResult(RecommendationView[] Recommendations, string? Reason, HistoricalAnalysisSummary? Summary = null);
 
@@ -39,7 +43,7 @@ public interface IHistoricalRecommendationQueries
 
 public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQueries queries, StoreCalendar calendar)
 {
-    public const int MinimumIndependentEpisodes = 2;
+    public const string OperationalVersion = "historical-pattern-v4";
     public const string IndependentEpisodesVersion = "historical-pattern-v3";
     public const string Events = "EVENTS";
     public const string Incidents = "INCIDENTS";
@@ -61,13 +65,14 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
 
     public async Task<HistoricalRecommendationEvidence[]> Read(Guid supermarketId, AnalyticsWindow window, string source, CancellationToken ct,
         string dataScope = "LIVE", string? evidenceVersion = null) => (await Analyze(supermarketId, window, source, dataScope, ct, evidenceVersion)).Groups
-            .Where(group => group.Recurring).Select(group => group.Evidence).ToArray();
+            .Where(group => group.Actionable).Select(group => group.Evidence).ToArray();
 
     public async Task<HistoricalAnalysis> Analyze(Guid supermarketId, AnalyticsWindow window, string source, string dataScope, CancellationToken ct,
         string? evidenceVersion = null)
     {
         // Revalidate archived advice under its saved contract; new analyses always use independent episodes.
         var legacy = evidenceVersion is "historical-pattern-v1" or "historical-pattern-v2";
+        var operational = !legacy && evidenceVersion != IndependentEpisodesVersion;
         var groups = new Dictionary<(string Source, Guid ZoneId, string TypeCode, int? Hour), List<HistoricalRecordSample>>();
         var seen = new HashSet<(string Source, Guid RecordId)>();
         var eventTotal = 0; var eventEligible = 0; var incidentTotal = 0; var incidentEligible = 0;
@@ -101,23 +106,27 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
             var days = rows.Select(row => DateOnly.FromDateTime(Local(row.RecordedAt))).Distinct().Count();
             var hours = rows.Select(row => Local(row.RecordedAt).Hour).Distinct().ToArray();
             int? commonHour = pair.Key.Source == Events && hours.Length == 1 ? hours[0] : null;
+            var assessment = operational ? OperationalRules.Assess(rows, pair.Key.Source == Events, window, Local) : null;
             var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", rows
                 .Select(row => $"{row.RecordId}:{row.RecordedAt:O}:{row.Status}:{row.SourceKind}").Order(StringComparer.Ordinal)))));
             var evidence = new HistoricalRecommendationEvidence(window.From, window.To, window.TimeZone, window.ZoneId,
                 pair.Key.ZoneId, rows[0].ZoneName, pair.Key.TypeCode, rows[0].TypeName, legacy ? pair.Key.Hour : commonHour, rows.Count, days,
-                pair.Key.Source, dataScope, dataScope == "LEGACY" ? null : fingerprint, legacy ? null : IndependentEpisodesVersion);
+                pair.Key.Source, dataScope, dataScope == "LEGACY" ? null : fingerprint, legacy ? null : operational ? OperationalVersion : IndependentEpisodesVersion, assessment);
             return new HistoricalAnalysisGroup(evidence, rows.OrderByDescending(row => row.RecordedAt).ThenBy(row => row.RecordId).Take(100)
                 .Select(row => new HistoricalSourceRecord(row.RecordId, pair.Key.Source, row.TypeName, row.ZoneName,
                     DateTime.SpecifyKind(row.RecordedAt, DateTimeKind.Utc), row.Status, row.SourceKind)).ToArray(),
-                legacy ? days >= 2 : rows.Count >= MinimumIndependentEpisodes);
-        }).OrderByDescending(group => legacy ? group.Evidence.DaysWithEvents : group.Evidence.EventCount)
+                legacy ? days >= 2 : rows.Count >= 2);
+        }).OrderByDescending(group => group.Actionable)
+            .ThenByDescending(group => group.Evidence.Assessment?.Priority == "HIGH")
+            .ThenByDescending(group => group.Evidence.Assessment?.CriticalCount)
+            .ThenByDescending(group => legacy ? group.Evidence.DaysWithEvents : group.Evidence.EventCount)
             .ThenByDescending(group => legacy ? group.Evidence.EventCount : group.Evidence.DaysWithEvents)
             .ThenBy(group => group.Evidence.Source).ThenBy(group => group.Evidence.ZoneId).ThenBy(group => group.Evidence.LocalHour)
             .ThenBy(group => group.Evidence.EventType, StringComparer.Ordinal).ToArray();
         var summary = new HistoricalAnalysisSummary(window.From, window.To, window.TimeZone, window.GeneratedAt,
             window.To == DateOnly.FromDateTime(Local(window.GeneratedAt)), source, dataScope,
             new(eventTotal, eventEligible), new(incidentTotal, incidentEligible), excludedRecorded, excludedUnknown,
-            result.Count(group => group.Recurring), result.Take(20).ToArray());
+            result.Count(group => group.Recurring), result.Take(20).ToArray(), result.Count(group => group.Actionable));
         return new(summary, result);
     }
 

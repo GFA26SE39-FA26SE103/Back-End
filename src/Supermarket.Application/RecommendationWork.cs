@@ -27,7 +27,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v4";
+    private const string AdviceVersion = "manager-prevention-v5";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>
@@ -51,7 +51,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
         var summary = analysis.Summary;
         if (analysisMode && summary.Events.Total + summary.Incidents.Total == 0)
             return new([], "NO_DATA", summary);
-        var patterns = analysis.Groups.Where(group => group.Recurring).Take(8).Select(group => group.Evidence).ToArray();
+        var patterns = analysis.Groups.Where(group => group.Actionable).Take(8).Select(group => group.Evidence).ToArray();
         if (patterns.Length == 0)
             return new([], "NO_RECURRING_PATTERN", summary);
 
@@ -65,7 +65,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
         var staffing = await StaffingSignals(window, groups.Values, ct);
         var signals = missing.Select((pattern, index) => new HistoricalRecommendationSignal(index, pattern.Source, pattern.EventType,
             HistoricalRecommendationReader.ActionFor(pattern), pattern.LocalHour, pattern.EventCount,
-            pattern.DaysWithEvents, pattern.PeriodDays, staffing.GetValueOrDefault(groups[pattern].Records[0].RecordId))).ToArray();
+            pattern.DaysWithEvents, pattern.PeriodDays, staffing.GetValueOrDefault(groups[pattern].Records[0].RecordId), pattern.Assessment)).ToArray();
         HistoricalRecommendationDrafts drafts;
         try { drafts = await model.DraftHistorical(signals, ct); }
         catch (ApplicationException error) when (analysisMode && error.Status == 503 && error.Code.StartsWith("RECOMMENDATION_AI_", StringComparison.Ordinal))
@@ -334,7 +334,8 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
             pattern = pattern with { Source = pattern.Source ?? HistoricalRecommendationReader.Events, DataScope = pattern.DataScope ?? "LEGACY" };
             if (pattern.Source is not (HistoricalRecommendationReader.Events or HistoricalRecommendationReader.Incidents)
                 || pattern.DataScope is not ("LIVE" or "RECORDED" or "LEGACY")
-                || pattern.RuleVersion is not (null or HistoricalRecommendationReader.IndependentEpisodesVersion)
+                || pattern.RuleVersion is not (null or HistoricalRecommendationReader.IndependentEpisodesVersion or HistoricalRecommendationReader.OperationalVersion)
+                || (pattern.RuleVersion == HistoricalRecommendationReader.OperationalVersion) != (pattern.Assessment is not null)
                 || pattern.LocalHour is < 0 or > 23
                 || (pattern.Source == HistoricalRecommendationReader.Incidents && pattern.LocalHour is not null)
                 || (pattern.RuleVersion is null && pattern.Source == HistoricalRecommendationReader.Events && pattern.LocalHour is null)

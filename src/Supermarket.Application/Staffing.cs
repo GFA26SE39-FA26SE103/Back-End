@@ -73,6 +73,8 @@ public sealed partial class RecommendationWork
                 || row.RecommendationType is not (HistoricalRecommendationReader.ReviewCoverage or HistoricalRecommendationReader.InspectZone))
                 throw new ApplicationException("STAFFING_SOURCE", "Accept a live staffing or congestion suggestion first.", 409);
             var pattern = history.Evidence;
+            if (pattern.Assessment is { CanPlanStaffing: false })
+                throw new ApplicationException("STAFFING_SOURCE", "A repeated time slot is required for staffing.", 409);
             var window = await AnalyticsWindowResolver.Resolve(new(pattern.From, pattern.To, pattern.FilterZoneId), store, clock, calendar, ct);
             if (!(await historical.Read(storeId, window with { ZoneId = pattern.ZoneId }, pattern.Source, ct, pattern.DataScope, pattern.EvidenceVersion))
                 .Any(current => (current with { FilterZoneId = pattern.FilterZoneId }) == pattern))
