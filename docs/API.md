@@ -559,3 +559,7 @@ Manager authorization applies to the following operations.
 - DELETE `/api/schedule/requirements/{id}` cancels the target only, leaving existing assignments intact. Approval and cancellation use the shift change cutoff.
 
 Deploy Database V28 before enabling approvals. Existing installations without V28 retain baseline suggestions. Front-End consumes the new fields. No mobile or camera service update required.
+
+### Manager heatmap drill-down
+
+GET `/api/manager/analytics/heatmap` includes the resolved store period. GET `/api/manager/analytics/heatmap/records` requires zoneId and accepts from, to, hour (0–23), weekday (Monday 0–Sunday 6) and source (BOTH, EVENTS, INCIDENTS). Returns counts by type and the latest 100 matching records in descending time order. Store-local filters exclude dismissed incidents.

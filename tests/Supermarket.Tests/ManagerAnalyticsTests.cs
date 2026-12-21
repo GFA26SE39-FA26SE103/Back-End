@@ -31,7 +31,7 @@ public sealed class ManagerAnalyticsTests
     private sealed class ManualClock : IClock { public DateTime UtcNow { get; set; } = Now; }
     private sealed class Queries(params AnalyticsBucket[] rows) : IAnalyticsQueries
     {
-        public async IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow window)
+        public async IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow window, bool details = false)
         {
             await Task.CompletedTask;
             var time = new DateTime(2026, 11, 1, 17, 5, 0, DateTimeKind.Utc);
@@ -56,6 +56,19 @@ public sealed class ManagerAnalyticsTests
         int responseSamples = 0, double responseSeconds = 0, int resolutionSamples = 0, double resolutionSeconds = 0,
         string responseSla = "EXCLUDED", string resolutionSla = "EXCLUDED")
         => new(domain, day, ZoneId, status, priority, count, responseSamples, responseSeconds, resolutionSamples, resolutionSeconds, responseSla, resolutionSla);
+
+    [Fact]
+    public async Task HeatmapSelectionUsesStoreHourWeekdayAndSource()
+    {
+        var service = Service(new Queries());
+        var cell = new HeatmapSelection(ZoneId, null, null, 0, 0, "INCIDENTS");
+        var result = await service.Records(cell, default);
+        Assert.False(Assert.Single(result.Records).IsEvent);
+        Assert.Equal(1, Assert.Single(result.Counts).Value);
+        Assert.Empty((await service.Records(cell with { Hour = 17 }, default)).Records);
+        Assert.Empty((await service.Records(cell with { Weekday = 6 }, default)).Records);
+        await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => service.Records(cell with { Hour = 24 }, default));
+    }
 
     [Fact]
     public async Task HeatmapGroupsByStoreWeekdayAndSeparatesSources()
@@ -317,6 +330,7 @@ public sealed class ManagerAnalyticsTests
             .UseSqlServer("Server=localhost;Database=AnalyticsTranslationOnly;Integrated Security=True;TrustServerCertificate=True").Options);
         var repository = new EfAnalyticsQueries(db);
         var activity = repository.ActivityRows(queries.Window!).ToQueryString();
+        Assert.Contains("UNION ALL", repository.ActivityRows(queries.Window!, details: true).ToQueryString());
         Assert.Contains("UNION ALL", activity);
         Assert.Contains("DISMISSED", activity);
         foreach (var sql in new[] { repository.Events(queries.Window!).ToQueryString(), repository.Incidents(queries.Window!).ToQueryString(), repository.Tasks(queries.Window!).ToQueryString() })

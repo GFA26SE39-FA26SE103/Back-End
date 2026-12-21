@@ -8,16 +8,16 @@ namespace Supermarket.Infrastructure.Persistence;
 
 public sealed class EfAnalyticsQueries(AppDbContext db) : IAnalyticsQueries
 {
-    public IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow w) => ActivityRows(w).AsAsyncEnumerable();
+    public IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow w, bool details = false) => ActivityRows(w, details).AsAsyncEnumerable();
 
-    internal IQueryable<ActivityInstant> ActivityRows(AnalyticsWindow w) =>
+    internal IQueryable<ActivityInstant> ActivityRows(AnalyticsWindow w, bool details = false) =>
         db.OperationalEvents.AsNoTracking().Where(e => e.DetectedAt >= w.FromUtc && e.DetectedAt < w.ToUtcExclusive
             && e.DetectedAt <= w.GeneratedAt && (w.ZoneId == null || e.ZoneId == w.ZoneId))
-        .Select(e => new { e.ZoneId, RecordedAt = e.DetectedAt, IsEvent = true })
+        .Select(e => new { e.ZoneId, RecordedAt = e.DetectedAt, IsEvent = true, RecordId = details ? e.EventId : Guid.Empty, TypeName = details ? e.EventType.Name : "" })
         .Concat(db.Incidents.AsNoTracking().Where(i => i.Status != "DISMISSED" && i.CreatedAt >= w.FromUtc && i.CreatedAt < w.ToUtcExclusive
             && i.CreatedAt <= w.GeneratedAt && (w.ZoneId == null || i.ZoneId == w.ZoneId))
-        .Select(i => new { i.ZoneId, RecordedAt = i.CreatedAt, IsEvent = false }))
-        .Select(r => new ActivityInstant(r.ZoneId, r.RecordedAt, r.IsEvent));
+        .Select(i => new { i.ZoneId, RecordedAt = i.CreatedAt, IsEvent = false, RecordId = details ? i.IncidentId : Guid.Empty, TypeName = details ? i.IncidentType.Name : "" }))
+        .Select(r => new ActivityInstant(r.ZoneId, r.RecordedAt, r.IsEvent, r.RecordId, r.TypeName));
 
     public async Task<List<AnalyticsBucket>> Read(AnalyticsWindow window, CancellationToken ct)
     {
