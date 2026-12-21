@@ -8,6 +8,13 @@ namespace Supermarket.Api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class ManagerRecommendationsController(RecommendationWork recommendations) : ControllerBase
 {
+    [HttpGet("staffing-options")]
+    public Task<StaffingOption[]> StaffingOptions(CancellationToken ct) => recommendations.StaffingOptions(ct);
+
+    [HttpPost("{id:guid}/staffing")]
+    public Task<Guid> ApproveStaffing(Guid id, StaffingApproval request, CancellationToken ct)
+        => recommendations.ApproveStaffing(id, request, ct);
+
     [HttpPost("generate")]
     public Task<RecommendationGenerationResult> Generate(GenerateRecommendationRequest request, CancellationToken ct)
         => recommendations.Generate(request, ct);

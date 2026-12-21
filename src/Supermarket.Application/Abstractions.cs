@@ -4,6 +4,7 @@ namespace Supermarket.Application;
 
 public interface ISetupStore
 {
+    Task<bool> StaffingReady(CancellationToken ct) => Task.FromResult(true);
     Task<T?> Find<T>(Guid id, CancellationToken ct = default) where T : Entity, new();
     Task<List<T>> List<T>(Expression<Func<T, bool>>? filter = null, CancellationToken ct = default) where T : Entity, new();
     async Task<int> Count<T>(Expression<Func<T, bool>> filter, CancellationToken ct = default) where T : Entity, new()

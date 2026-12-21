@@ -5,6 +5,36 @@ public partial class AppDbContext
 {
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<StaffingRequirement>(entity =>
+        {
+            entity.ToTable("StaffingRequirement");
+            entity.HasIndex(e => new { e.WorkDate, e.ShiftId, e.ZoneId, e.SpecialtyId }, "UX_StaffingRequirement_Slot")
+                .IsUnique()
+                .HasFilter("([status]='APPROVED')");
+
+            entity.HasIndex(e => new { e.RecommendationId, e.WorkDate, e.ShiftId }, "UX_StaffingRequirement_Source")
+                .IsUnique()
+                .HasFilter("([status]='APPROVED')");
+
+            entity.Property(e => e.StaffingRequirementId)
+                .ValueGeneratedNever()
+                .HasColumnName("staffing_requirement_id");
+            entity.Property(e => e.ApprovedAt)
+                .HasPrecision(3)
+                .HasColumnName("approved_at");
+            entity.Property(e => e.ApprovedBy).HasColumnName("approved_by");
+            entity.Property(e => e.RecommendationId).HasColumnName("recommendation_id");
+            entity.Property(e => e.RequiredStaff).HasColumnName("required_staff");
+            entity.Property(e => e.ShiftId).HasColumnName("shift_id");
+            entity.Property(e => e.SpecialtyId).HasColumnName("specialty_id");
+            entity.Property(e => e.Status)
+                .HasMaxLength(12)
+                .IsUnicode(false)
+                .HasColumnName("status");
+            entity.Property(e => e.WorkDate).HasColumnName("work_date");
+            entity.Property(e => e.ZoneId).HasColumnName("zone_id");
+        });
+
         modelBuilder.Entity<IncidentTypeTaskType>(entity =>
         {
             entity.ToTable("IncidentTypeTaskType");

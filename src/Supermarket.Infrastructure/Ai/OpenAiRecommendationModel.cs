@@ -82,6 +82,8 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
             INSPECT_HISTORICAL_CONGESTION is for the Manager to review customer flow, arrange a site check and consider preventive layout or operating changes.
             REVIEW_HISTORICAL_INCIDENT_PREVENTION is for the Manager to review site conditions for the incident category, verify
             possible contributing factors, and propose safe preventive checks through the existing human review process.
+            Staffing summarizes scheduled people during sampled events, never actual attendance. Missing schedules do not establish understaffing.
+            EnabledCountersNow is current capacity only. Use this context to suggest checking coverage before adding a shift.
             Evidence establishes recurrence only, not its cause. Treat possible causes and improvements as hypotheses for human verification. Never infer staff shortages from queue events alone. Acceptance only records the Manager decision; it does not hand off work to an Operator or create Tasks, schedules or policy changes. Tailor a concrete next step and what to check to each category. Use a short title (max 120 characters) and a description
             (max 220 characters, at most two short sentences). Use simple verbs and omit generic phrases such as
             "through the existing human review process". The application shows the exact evidence separately. Do not invent counts, dates, staffing levels,

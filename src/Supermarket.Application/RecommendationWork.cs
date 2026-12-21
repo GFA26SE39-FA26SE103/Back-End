@@ -10,7 +10,7 @@ public sealed record RecommendationView(Guid RecommendationId, Guid? ZoneId, Gui
     string Title, string Description, string Status, DateTime GeneratedAt, DateTime? ExpiresAt,
     Guid? ReviewedByUserId, DateTime? ReviewedAt, RecommendationDisplayEvidence? Evidence = null,
     RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null,
-    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null);
+    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null, StaffingContext? Staffing = null);
 public sealed record RecommendationPage(RecommendationView[] Items, int Page, int PageSize, bool HasMore);
 public sealed record RecommendationEventEvidence(Guid EventId, DateTime ObservedAt, DateTime UpdatedAt, DateTime ValidUntil,
     RecommendationRuleEvidence? RuleBasis = null);
@@ -23,7 +23,7 @@ public interface IRecommendationQueries
     Task<RecommendationPage> List(Guid supermarketId, RecommendationQuery query, DateTime now, bool forOperator, CancellationToken ct);
 }
 
-public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries queries, ICurrentUser user, IClock clock,
+public sealed partial class RecommendationWork(ISetupStore store, IRecommendationQueries queries, ICurrentUser user, IClock clock,
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
@@ -61,9 +61,11 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         if (missing.Length == 0)
             return new(patterns.Select(pattern => View(existing[pattern], now)).ToArray(), null, summary);
 
+        var groups = analysis.Groups.Where(g => missing.Contains(g.Evidence)).ToDictionary(g => g.Evidence);
+        var staffing = await StaffingSignals(window, groups.Values, ct);
         var signals = missing.Select((pattern, index) => new HistoricalRecommendationSignal(index, pattern.Source, pattern.EventType,
             HistoricalRecommendationReader.ActionFor(pattern), pattern.LocalHour, pattern.EventCount,
-            pattern.DaysWithEvents, pattern.PeriodDays)).ToArray();
+            pattern.DaysWithEvents, pattern.PeriodDays, staffing.GetValueOrDefault(groups[pattern].Records[0].RecordId))).ToArray();
         HistoricalRecommendationDrafts drafts;
         try { drafts = await model.DraftHistorical(signals, ct); }
         catch (ApplicationException error) when (analysisMode && error.Status == 503 && error.Code.StartsWith("RECOMMENDATION_AI_", StringComparison.Ordinal))
@@ -102,7 +104,8 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                         GeneratedAt = savedAt, ExpiresAt = null,
                         Title = draft.Title.Trim(), Description = draft.Description.Trim(),
                         SupportingDataJson = JsonSerializer.Serialize(new { HistoricalEvidence = pattern,
-                            HistoricalRecords = analysis.Groups.Single(group => group.Evidence == pattern).Records,
+                            HistoricalRecords = groups[pattern].Records,
+                            Staffing = staffing.GetValueOrDefault(groups[pattern].Records[0].RecordId),
                             HistoricalModel = drafts.Model, drafts.ReasoningEffort, AdviceVersion }, Json)
                     };
                     await store.Add(row, ct);
@@ -313,7 +316,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         catch (JsonException) { return null; }
     }
 
-    private static (HistoricalRecommendationEvidence Evidence, string? Model)? ReadHistorical(Recommendation row)
+    private static (HistoricalRecommendationEvidence Evidence, string? Model, StaffingContext? Staffing)? ReadHistorical(Recommendation row)
     {
         if (row.EventId is not null || row.SupportingDataJson is null
             || row.RecommendationType is not (HistoricalRecommendationReader.ReviewCoverage or HistoricalRecommendationReader.InspectZone
@@ -339,7 +342,9 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
                 return null;
             var model = root.TryGetProperty("historicalModel", out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString() : null;
-            return (pattern, string.IsNullOrWhiteSpace(model) ? null : model);
+            var staffing = root.TryGetProperty("staffing", out var context) && context.ValueKind == JsonValueKind.Object
+                ? context.Deserialize<StaffingContext>(Json) : null;
+            return (pattern, string.IsNullOrWhiteSpace(model) ? null : model, staffing);
         }
         catch (JsonException) { return null; }
     }
@@ -387,7 +392,7 @@ public sealed class RecommendationWork(ISetupStore store, IRecommendationQueries
         return new(row.RecommendationId, row.ZoneId, row.EventId, row.RecommendationType, row.Title, row.Description,
             RecommendationLifecycle.EffectiveStatus(ReviewStatus(row), ReviewExpiry(row), now), DateTime.SpecifyKind(row.GeneratedAt, DateTimeKind.Utc),
             Utc(ReviewExpiry(row)), row.ReviewedByUserId, Utc(row.ReviewedAt), DisplayEvidence(row.SupportingDataJson),
-            DisplayGuidance(row.SupportingDataJson), history?.Evidence, history?.Model, HistoricalRecords: ReadHistoricalRecords(row.SupportingDataJson));
+            DisplayGuidance(row.SupportingDataJson), history?.Evidence, history?.Model, HistoricalRecords: ReadHistoricalRecords(row.SupportingDataJson), Staffing: history?.Staffing);
     }
 
     private static HistoricalSourceRecord[]? ReadHistoricalRecords(string? json)

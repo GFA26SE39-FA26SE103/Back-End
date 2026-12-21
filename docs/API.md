@@ -547,3 +547,15 @@ Worker `ServiceHealth` chạy mỗi `IntervalSeconds` (mặc định 30). DEGRAD
 - Khi lưu, dùng `0 ≤ warningExit < warning < criticalExit < critical`. Rule đang bật cần `warningExit > 0` để event có thể clear. Ngưỡng dùng tối đa 4 chữ số thập phân. Đơn vị `PEOPLE` dùng số nguyên. Thiếu ngưỡng thoát hoặc ngưỡng thoát bằng ngưỡng vào trả 422 `DUAL_THRESHOLDS_REQUIRED`. Các giá trị thoát ngoài phạm vi hợp lệ trả 422 `INVALID_EXIT_THRESHOLDS`.
 - Rule cũ đang hoạt động dùng các giá trị đã lưu. Review của cấu hình chưa kích hoạt sẽ báo `DUAL_THRESHOLDS_REQUIRED` cho rule đang bật nếu thiếu ngưỡng đôi. Admin lưu lại đủ ngưỡng rồi mới activate. Hai ngưỡng thoát lưu trong `parameters_json` cùng với các khoá cấu hình hiện có.
 - Priority của OperationalEvent vẫn chỉ tăng trong một episode, không bao giờ hạ (phương án A).
+
+## Manager staffing from historical recommendations (V28)
+
+Manager authorization applies to the following operations.
+
+- GET `/api/manager/analytics/heatmap?from=YYYY-MM-DD&to=YYYY-MM-DD&zoneId=...` uses the overview date filters. Sparse cells count events and non-dismissed incidents by zone, store hour and weekday (Monday = 0). They do not measure occupancy.
+- POST `/api/manager/recommendations/analyze` can include aggregate scheduled coverage for live recurring events (latest 100 samples per group) and currently enabled counters. No employee identifiers go to the model. Existing advice is reused.
+- GET `/api/manager/recommendations/staffing-options` returns allowed zone/specialty pairs and optional cashier capacity. POST `/api/manager/recommendations/{id}/staffing` takes shiftId, workDate, zoneId, specialtyId and requiredStaff (total). Requires accepted, revalidated live checkout or congestion advice. Duplicate targets return 409. Invalid shifts, capacity or cutoff return 422.
+- GET `/api/schedule` reports targets with planned (including draft) and published counts. Suggestions cover baseline first, then outstanding targets using eligible staff. Additional rows have additional=true. Apply still requires the preview fingerprint. Publishing remains manual.
+- DELETE `/api/schedule/requirements/{id}` cancels the target only, leaving existing assignments intact. Approval and cancellation use the shift change cutoff.
+
+Deploy Database V28 before enabling approvals. Existing installations without V28 retain baseline suggestions. Front-End consumes the new fields. No mobile or camera service update required.

@@ -36,6 +36,9 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
         ShiftRules.Monday(week);
         var shifts = await store.List<Shift>(s => s.WeekStart == week, ct);
         var live = (await store.List<ShiftAssignment>(a => a.Status != ShiftAssignmentStatus.Cancelled, ct)).Select(a => a.ShiftId).ToHashSet();
+        if (await store.StaffingReady(ct))
+            live.UnionWith((await store.List<StaffingRequirement>(r => r.Status == "APPROVED"
+                && r.WorkDate >= week && r.WorkDate <= week.AddDays(6), ct)).Select(r => r.ShiftId));
         return shifts.OrderBy(s => s.StartTime).ThenBy(s => s.Name).Select(s => WorkShift(s, live.Contains(s.ShiftId))).ToArray();
     }
 
@@ -98,6 +101,8 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
         {
             var shift = UseCase.Found(await store.Find<Shift>(id, ct));
             var used = (await store.List<ShiftAssignment>(a => a.ShiftId == id && a.Status != ShiftAssignmentStatus.Cancelled, ct)).Count > 0;
+            if (!used && await store.StaffingReady(ct))
+                used = await store.Count<StaffingRequirement>(r => r.ShiftId == id && r.Status == "APPROVED", ct) > 0;
             var requestedStart = request.StartTime ?? shift.StartTime;
             var requestedEnd = request.EndTime ?? shift.EndTime;
             var start = StoredShiftTime(requestedStart);
@@ -163,7 +168,7 @@ public sealed partial class ShiftPlanning(ISetupStore store, ICurrentUser curren
                 s.Assignment.UpdatedAt, context.Staff.GetValueOrDefault(s.Assignment.UserId)?.SpecialtyId is { } id && cashierIds.Contains(id)))
             .ToArray();
         var coverage = Coverage(context, zones, start, end);
-        return new(start, end, views, coverage, rows.Count(a => a.Status == ShiftAssignmentStatus.Draft), coverage.Count(c => c.BelowMinimum));
+        return new(start, end, views, coverage, rows.Count(a => a.Status == ShiftAssignmentStatus.Draft), coverage.Count(c => c.BelowMinimum), await StaffingViews(context, start, end, ct));
     }
 
     /// <summary>Lists assignment options, applying direct COVER rules when replacing a published assignment.</summary>

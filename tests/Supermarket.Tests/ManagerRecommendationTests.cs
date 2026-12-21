@@ -1004,6 +1004,34 @@ public sealed class ManagerRecommendationTests
         return Assert.Single((await Analyze(manager, new())).Recommendations);
     }
 
+    [Fact]
+    public async Task StaffingRequiresDecisionAndCapacityAndNeverCreatesAssignments()
+    {
+        var world = new World();
+        var zone = world.Store.Values.OfType<Zone>().Single();
+        zone.ZoneType = "CHECKOUT";
+        var shift = new Shift { ShiftId = Guid.NewGuid(), SupermarketId = world.Row.SupermarketId, WeekStart = new(2026, 11, 16),
+            Status = "ACTIVE", StartTime = new(18, 0), EndTime = new(22, 0) };
+        var cashier = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-01", Name = "Cashier" };
+        world.Store.Values.AddRange([shift, cashier, new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = zone.ZoneId, IsEnabled = true }]);
+        foreach (var days in new[] { 1, 2 })
+            world.History.Rows.Add(new(zone.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-days), Guid.NewGuid()));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var rec = Assert.Single((await GenerateHistory(manager, new(ZoneId: zone.ZoneId, DataScope: "LIVE"))).Recommendations);
+        Assert.Equal(1, Assert.Single(world.Model.HistoricalSignals).Staffing?.EnabledCountersNow);
+        Assert.Equal(new StaffingContext(1, 2, 0, 2), rec.Staffing);
+        var path = $"{Route}/{rec.RecommendationId}";
+        var request = new StaffingApproval(shift.ShiftId, shift.WeekStart, zone.ZoneId, cashier.SpecialtyId, 1);
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
+        (await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED"))).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing", request with { RequiredStaff = 2 })).StatusCode);
+        (await manager.PostAsJsonAsync(path + "/staffing", request)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
+        Assert.Single(world.Store.Values.OfType<StaffingRequirement>());
+        Assert.Empty(world.Store.Values.OfType<ShiftAssignment>());
+    }
+
     private sealed class World
     {
         public readonly MonitoringSetupTests.MemoryStore Store = new();

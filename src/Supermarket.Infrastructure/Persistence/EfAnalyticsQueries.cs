@@ -8,6 +8,17 @@ namespace Supermarket.Infrastructure.Persistence;
 
 public sealed class EfAnalyticsQueries(AppDbContext db) : IAnalyticsQueries
 {
+    public IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow w) => ActivityRows(w).AsAsyncEnumerable();
+
+    internal IQueryable<ActivityInstant> ActivityRows(AnalyticsWindow w) =>
+        db.OperationalEvents.AsNoTracking().Where(e => e.DetectedAt >= w.FromUtc && e.DetectedAt < w.ToUtcExclusive
+            && e.DetectedAt <= w.GeneratedAt && (w.ZoneId == null || e.ZoneId == w.ZoneId))
+        .Select(e => new { e.ZoneId, RecordedAt = e.DetectedAt, IsEvent = true })
+        .Concat(db.Incidents.AsNoTracking().Where(i => i.Status != "DISMISSED" && i.CreatedAt >= w.FromUtc && i.CreatedAt < w.ToUtcExclusive
+            && i.CreatedAt <= w.GeneratedAt && (w.ZoneId == null || i.ZoneId == w.ZoneId))
+        .Select(i => new { i.ZoneId, RecordedAt = i.CreatedAt, IsEvent = false }))
+        .Select(r => new ActivityInstant(r.ZoneId, r.RecordedAt, r.IsEvent));
+
     public async Task<List<AnalyticsBucket>> Read(AnalyticsWindow window, CancellationToken ct)
     {
         try

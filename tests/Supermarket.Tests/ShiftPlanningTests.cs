@@ -763,6 +763,33 @@ public sealed class ShiftPlanningTests
         Assert.All(preview.Gaps, g => Assert.Equal(expected, g.Reason));
     }
 
+    [Fact]
+    public async Task ApprovedTotalAddsOnlyTheShortfallAndRechecksPreview()
+    {
+        var w = new World();
+        var plan = w.Planning(w.User("MANAGER", "Manager"));
+        w.Staff("Alice"); w.Staff("Bob"); w.Staff("Carol");
+        var before = await plan.SuggestAssignments(new(Monday), default);
+        var requirement = new StaffingRequirement { StaffingRequirementId = Guid.NewGuid(), WorkDate = Wed,
+            ShiftId = w.Morning.ShiftId, ZoneId = w.Checkout.ZoneId, RequiredStaff = 2,
+            SpecialtyId = w.Store.Values.OfType<StaffSpecialty>().Single().SpecialtyId };
+        w.Store.Values.Add(requirement);
+        for (int i = 0; i < 2; i++)
+            w.Store.Values.Add(new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = w.Checkout.ZoneId, IsEnabled = true });
+        var preview = await plan.SuggestAssignments(new(Monday), default);
+        Assert.NotEqual(before.Fingerprint, preview.Fingerprint);
+        Assert.Single(preview.Assignments, a => a.Additional);
+        Assert.Equal(2, preview.Assignments.Where(a => a.WorkDate == Wed && a.ShiftId == w.Morning.ShiftId).Select(a => a.UserId).Distinct().Count());
+        await plan.ApplyAssignmentSuggestions(new(Monday, preview.Fingerprint), default);
+        Assert.Empty((await plan.SuggestAssignments(new(Monday), default)).Assignments);
+        var target = Assert.Single((await plan.Schedule(Monday, Monday.AddDays(6), default)).Requirements!);
+        Assert.Equal(2, target.Planned);
+        Assert.Equal(0, target.Published);
+        await plan.CancelStaffing(requirement.StaffingRequirementId, default);
+        Assert.Equal("CANCELLED", requirement.Status);
+        Assert.All(w.Store.Values.OfType<ShiftAssignment>(), a => Assert.Equal("DRAFT", a.Status));
+    }
+
     private sealed class World
     {
         public MonitoringSetupTests.MemoryStore Store { get; } = new();
