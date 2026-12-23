@@ -764,6 +764,38 @@ public sealed class ShiftPlanningTests
     }
 
     [Fact]
+    public async Task StaffingProgressTracksPublicationBySlotAndSpecialtyAndLocksFulfilledTargets()
+    {
+        var w = new World();
+        var manager = w.User("MANAGER", "Manager");
+        var plan = w.Planning(manager);
+        var target = new StaffingRequirement { StaffingRequirementId = Guid.NewGuid(), WorkDate = Wed,
+            ShiftId = w.Morning.ShiftId, ZoneId = w.Checkout.ZoneId, RequiredStaff = 2,
+            SpecialtyId = w.Store.Values.OfType<StaffSpecialty>().Single().SpecialtyId };
+        w.Store.Values.Add(target);
+        async Task<StaffingView> Read() => Assert.Single((await plan.Schedule(Monday, Monday.AddDays(6), default)).Requirements!);
+        await w.FillCoverage(Wed, manager);
+        Assert.Equal("PLANNING", (await Read()).Progress);
+        await plan.Publish(new(Wed, Wed), default);
+        var empty = await Read();
+        Assert.Equal(0, empty.Published);
+        Assert.Equal("UNDERSTAFFED", empty.Progress);
+        await plan.Assign(new(w.Staff("Alice"), w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        await plan.Publish(new(Wed, Wed), default);
+        await plan.Assign(new(w.Staff("Bob"), w.Morning.ShiftId, Wed, [w.Checkout.ZoneId]), default);
+        var partial = await Read();
+        Assert.Equal(2, partial.Planned);
+        Assert.Equal(1, partial.Published);
+        Assert.Equal("UNDERSTAFFED", partial.Progress);
+        await plan.Publish(new(Wed, Wed), default);
+        Assert.Equal("FULFILLED", (await Read()).Progress);
+        var id = target.StaffingRequirementId;
+        Assert.Equal("STAFFING_FULFILLED", (await Assert.ThrowsAsync<AppError>(() => plan.UpdateStaffing(id, new(1, 2), default))).Code);
+        Assert.Equal("STAFFING_FULFILLED", (await Assert.ThrowsAsync<AppError>(() => plan.CancelStaffing(id, default))).Code);
+        Assert.Equal(2, (await Read()).RequiredStaff);
+    }
+
+    [Fact]
     public async Task ApprovedTotalAddsOnlyTheShortfallAndRechecksPreview()
     {
         var w = new World();
