@@ -10,7 +10,7 @@ public sealed record RecommendationView(Guid RecommendationId, Guid? ZoneId, Gui
     string Title, string Description, string Status, DateTime GeneratedAt, DateTime? ExpiresAt,
     Guid? ReviewedByUserId, DateTime? ReviewedAt, RecommendationDisplayEvidence? Evidence = null,
     RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null,
-    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null, StaffingContext? Staffing = null, StaffingImpact[]? Impacts = null);
+    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null, StaffingContext? Staffing = null, StaffingImpact[]? Impacts = null, ActivePlan? ActivePlan = null);
 public sealed record RecommendationPage(RecommendationView[] Items, int Page, int PageSize, bool HasMore);
 public sealed record RecommendationEventEvidence(Guid EventId, DateTime ObservedAt, DateTime UpdatedAt, DateTime ValidUntil,
     RecommendationRuleEvidence? RuleBasis = null);
@@ -59,27 +59,30 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
         var groups = analysis.Groups.Where(g => patterns.Contains(g.Evidence)).ToDictionary(g => g.Evidence);
         var staffing = await StaffingSignals(window, groups.Values, ct);
         StaffingContext? Context(HistoricalRecommendationEvidence p) => staffing.GetValueOrDefault(groups[p].Records[0].RecordId);
-        var existing = await ReadAiHistory(supermarketId, patterns, Context, ct);
+        var existing = await ReadAiHistory(supermarketId, patterns, Context, groups, ct);
         var missing = patterns.Where(pattern => !existing.ContainsKey(pattern)).ToArray();
-        if (missing.Length == 0)
-            return new(patterns.Select(pattern => View(existing[pattern], now)).ToArray(), null, summary);
+        RecommendationView Suggestion(AdviceMatch match, HistoricalRecommendationEvidence pattern) =>
+            View(match.Row, now) with { ActivePlan = match.Plan, HistoricalEvidence = pattern,
+                HistoricalRecords = groups[pattern].Records, Staffing = Context(pattern) };
+        if (missing.Length == 0 && !existing.Values.Any(m => m.Refresh))
+            return new(patterns.Select(pattern => Suggestion(existing[pattern], pattern)).ToArray(), null, summary);
 
         var signals = missing.Select((pattern, index) => new HistoricalRecommendationSignal(index, pattern.Source, pattern.EventType,
             HistoricalRecommendationReader.ActionFor(pattern), pattern.LocalHour, pattern.EventCount,
             pattern.DaysWithEvents, pattern.PeriodDays, staffing.GetValueOrDefault(groups[pattern].Records[0].RecordId), pattern.Assessment)).ToArray();
         HistoricalRecommendationDrafts drafts;
-        try { drafts = await model.DraftHistorical(signals, ct); }
+        try { drafts = signals.Length == 0 ? new("", []) : await model.DraftHistorical(signals, ct); }
         catch (ApplicationException error) when (analysisMode && error.Status == 503 && error.Code.StartsWith("RECOMMENDATION_AI_", StringComparison.Ordinal))
         {
-            return new(patterns.Where(existing.ContainsKey).Select(pattern => View(existing[pattern], now)).ToArray(), "AI_UNAVAILABLE", summary);
+            return new(patterns.Where(existing.ContainsKey).Select(pattern => Suggestion(existing[pattern], pattern)).ToArray(), "AI_UNAVAILABLE", summary);
         }
-        if (string.IsNullOrWhiteSpace(drafts.Model)
+        if ((signals.Length > 0 && string.IsNullOrWhiteSpace(drafts.Model))
             || drafts.Recommendations.Select(draft => draft.CandidateIndex).Distinct().Count() != drafts.Recommendations.Length
             || drafts.Recommendations.Any(draft => draft.CandidateIndex < 0 || draft.CandidateIndex >= missing.Length
                 || draft.Title?.Trim() is not { Length: > 0 and <= 120 }
                 || draft.Description?.Trim() is not { Length: > 0 and <= 600 }))
         {
-            if (analysisMode) return new(patterns.Where(existing.ContainsKey).Select(pattern => View(existing[pattern], now)).ToArray(), "AI_UNAVAILABLE", summary);
+            if (analysisMode) return new(patterns.Where(existing.ContainsKey).Select(pattern => Suggestion(existing[pattern], pattern)).ToArray(), "AI_UNAVAILABLE", summary);
             throw new ApplicationException("RECOMMENDATION_AI_INVALID_RESPONSE", "The recommendation model returned invalid historical advice.", 503);
         }
         var generated = drafts.Recommendations.ToDictionary(draft => missing[draft.CandidateIndex]);
@@ -94,14 +97,14 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
             var refreshed = await StaffingSignals(window, groups.Values, ct);
             if (staffing.Any(pair => refreshed.GetValueOrDefault(pair.Key) != pair.Value))
                 return new([], "EVIDENCE_CHANGED", summary);
-            var persisted = await ReadAiHistory(supermarketId, patterns, Context, ct);
+            var persisted = await ReadAiHistory(supermarketId, patterns, Context, groups, ct);
             var result = new List<RecommendationView>(patterns.Length);
             foreach (var pattern in patterns)
             {
-                if (!persisted.TryGetValue(pattern, out var row))
+                if (!persisted.TryGetValue(pattern, out var match))
                 {
                     if (!generated.TryGetValue(pattern, out var draft)) continue;
-                    row = new Recommendation
+                    var row = new Recommendation
                     {
                         RecommendationId = Guid.NewGuid(), SupermarketId = supermarketId, ZoneId = pattern.ZoneId,
                         RecommendationType = HistoricalRecommendationReader.ActionFor(pattern),
@@ -113,8 +116,18 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
                             HistoricalModel = drafts.Model, drafts.ReasoningEffort, AdviceVersion }, Json)
                     };
                     await store.Add(row, ct);
+                    match = new(row);
                 }
-                result.Add(View(row, savedAt));
+                else if (match.Refresh)
+                {
+                    var data = System.Text.Json.Nodes.JsonNode.Parse(match.Row.SupportingDataJson!)!.AsObject();
+                    data["historicalEvidence"] = JsonSerializer.SerializeToNode(pattern, Json);
+                    data["historicalRecords"] = JsonSerializer.SerializeToNode(groups[pattern].Records, Json);
+                    data["staffing"] = JsonSerializer.SerializeToNode(Context(pattern), Json);
+                    match.Row.SupportingDataJson = data.ToJsonString();
+                    await store.Update(match.Row, ct);
+                }
+                result.Add(Suggestion(match, pattern));
             }
             return new(result.ToArray(), result.Count == 0 ? "NO_SUPPORTED_RECOMMENDATION" : null, summary);
         }, ct);
@@ -122,23 +135,6 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
 
     private async Task<HistoricalRecommendationEvidence[]> ReadTopPatterns(Guid supermarketId, AnalyticsWindow window, string source, string dataScope, CancellationToken ct) =>
         (await historical.Read(supermarketId, window, source, ct, dataScope)).Take(8).ToArray();
-
-    private async Task<Dictionary<HistoricalRecommendationEvidence, Recommendation>> ReadAiHistory(Guid supermarketId,
-        HistoricalRecommendationEvidence[] patterns, Func<HistoricalRecommendationEvidence, StaffingContext?> context, CancellationToken ct)
-    {
-        var zoneIds = patterns.Select(pattern => pattern.ZoneId).Distinct().ToArray();
-        var existing = await store.List<Recommendation>(row => row.SupermarketId == supermarketId
-            && row.EventId == null && row.ZoneId.HasValue && zoneIds.Contains(row.ZoneId.Value)
-            && (row.RecommendationType == HistoricalRecommendationReader.ReviewCoverage
-                || row.RecommendationType == HistoricalRecommendationReader.InspectZone
-                || row.RecommendationType == HistoricalRecommendationReader.ReviewIncidentPrevention), ct);
-        var reusable = new Dictionary<HistoricalRecommendationEvidence, Recommendation>();
-        foreach (var row in existing.OrderByDescending(row => row.GeneratedAt))
-            if (IsCurrentAdvice(row.SupportingDataJson) && ReadHistorical(row) is { Model: not null } saved
-                && patterns.Contains(saved.Evidence) && saved.Staffing == context(saved.Evidence))
-                reusable.TryAdd(saved.Evidence, row);
-        return reusable;
-    }
 
     private static bool IsCurrentAdvice(string? json)
     {
@@ -213,6 +209,8 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
                 if (ReadHistorical(row) is { } history)
                 {
                     var pattern = history.Evidence;
+                    if ((await PlanState(pattern, ct)).Active != null)
+                        throw new ApplicationException("STAFFING_DUPLICATE", "This issue already has a staffing plan. Open Schedule.", 409);
                     var window = await AnalyticsWindowResolver.Resolve(new(pattern.From, pattern.To, pattern.FilterZoneId),
                         store, clock, calendar, ct);
                     if (!(await historical.Read(supermarketId, window with { ZoneId = pattern.ZoneId }, pattern.Source, ct, pattern.DataScope, pattern.EvidenceVersion))
@@ -255,6 +253,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
         var reviewer = row.ReviewedByUserId is { } reviewerId ? await store.Find<UserAccount>(reviewerId, ct) : null;
         var view = View(row, clock.UtcNow);
         return view with { DecisionReason = audit?.Reason, ReviewedByName = reviewer?.FullName,
+            ActivePlan = view.HistoricalEvidence is { } issue ? (await PlanState(issue, ct)).Active : null,
             Impacts = row.Status == RecommendationStatus.Accepted && view.HistoricalEvidence is { } history
                 ? await Impacts(row, history, ct) : null };
     }

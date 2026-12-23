@@ -1,0 +1,103 @@
+using Supermarket.Domain;
+
+namespace Supermarket.Application;
+
+public sealed record ActivePlan(Guid RecommendationId, DateOnly WorkDate, string Role, int Target, string Status);
+
+public sealed partial class RecommendationWork
+{
+    private sealed record AdviceMatch(Recommendation Row, ActivePlan? Plan = null, bool Refresh = false);
+
+    private static int? Peak(HistoricalRecommendationEvidence pattern) =>
+        pattern.Assessment?.RepeatHour ?? pattern.LocalHour;
+
+    private static bool SameIssue(HistoricalRecommendationEvidence left, HistoricalRecommendationEvidence right) =>
+        left.ZoneId == right.ZoneId && left.EventType == right.EventType && left.Source == right.Source
+        && left.DataScope == right.DataScope && left.TimeZone == right.TimeZone && Peak(left) == Peak(right)
+        && HistoricalRecommendationReader.ActionFor(left) == HistoricalRecommendationReader.ActionFor(right);
+
+    private async Task<(ActivePlan? Active, DateTime? LastEnd, Guid? LastOwner)> PlanState(
+        HistoricalRecommendationEvidence issue, CancellationToken ct)
+    {
+        if (issue.DataScope != "LIVE" || issue.Source != HistoricalRecommendationReader.Events ||
+            Peak(issue) is null || !await store.StaffingReady(ct)) return default;
+
+        var zone = issue.ZoneId;
+        var from = issue.From.AddDays(-1);
+        var targets = await store.List<StaffingRequirement>(r => r.Status == "APPROVED" && r.ZoneId == zone && r.WorkDate >= from, ct);
+        DateTime? lastEnd = null;
+        Guid? owner = null;
+        foreach (var target in targets.OrderBy(r => r.WorkDate).ThenBy(r => r.ApprovedAt))
+        {
+            var row = await store.Find<Recommendation>(target.RecommendationId, ct);
+            if (row?.Status != RecommendationStatus.Accepted || ReadHistorical(row) is not { } saved
+                || !SameIssue(issue, saved.Evidence)) continue;
+            var shift = await store.Find<Shift>(target.ShiftId, ct);
+            if (shift is null) continue;
+            var slot = calendar.Window(target.WorkDate, shift.StartTime, shift.EndTime);
+            if (slot.EndsAt > clock.UtcNow)
+            {
+                var impact = await Evaluate(target, saved.Evidence, ct);
+                var status = impact.Status == "INSUFFICIENT" ? "PENDING" : impact.Status;
+                return (new(row.RecommendationId, target.WorkDate, impact.Role, target.RequiredStaff, status), null, null);
+            }
+            if (target.WorkDate <= issue.To && (lastEnd == null || lastEnd < slot.EndsAt))
+                (lastEnd, owner) = (slot.EndsAt, row.RecommendationId);
+        }
+        return (null, lastEnd, owner);
+    }
+
+    private async Task<Dictionary<HistoricalRecommendationEvidence, AdviceMatch>> ReadAiHistory(Guid supermarketId,
+        HistoricalRecommendationEvidence[] patterns, Func<HistoricalRecommendationEvidence, StaffingContext?> context,
+        Dictionary<HistoricalRecommendationEvidence, HistoricalAnalysisGroup> groups, CancellationToken ct)
+    {
+        var zoneIds = patterns.Select(pattern => pattern.ZoneId).Distinct().ToArray();
+        var existing = await store.List<Recommendation>(row => row.SupermarketId == supermarketId
+            && row.EventId == null && row.ZoneId.HasValue && zoneIds.Contains(row.ZoneId.Value)
+            && (row.RecommendationType == HistoricalRecommendationReader.ReviewCoverage
+                || row.RecommendationType == HistoricalRecommendationReader.InspectZone
+                || row.RecommendationType == HistoricalRecommendationReader.ReviewIncidentPrevention), ct);
+        var history = existing.OrderByDescending(row => row.GeneratedAt).ThenBy(row => row.RecommendationId)
+            .Select(row => (Row: row, Data: ReadHistorical(row))).ToArray();
+        var reusable = new Dictionary<HistoricalRecommendationEvidence, AdviceMatch>();
+        foreach (var pattern in patterns)
+        {
+            var state = await PlanState(pattern, ct);
+            // A published trial takes precedence even over a newer, identical analysis without a target.
+            if (state.Active is { } plan && existing.Find(r => r.RecommendationId == plan.RecommendationId) is { } planned)
+            {
+                reusable[pattern] = new(planned, plan);
+                continue;
+            }
+            if (state.LastEnd is { } end && !groups[pattern].Records.Any(r => r.RecordedAt >= end &&
+                TimeZoneInfo.ConvertTimeFromUtc(r.RecordedAt, calendar.TimeZone).Hour == Peak(pattern))
+                && existing.Find(r => r.RecommendationId == state.LastOwner) is { } completed)
+            {
+                reusable[pattern] = new(completed);
+                continue;
+            }
+
+            AdviceMatch? pending = null;
+            foreach (var (row, data) in history)
+            {
+                if (data is not { Model: not null } saved || !SameIssue(pattern, saved.Evidence)
+                    || row.GeneratedAt < state.LastEnd) continue;
+                var exact = saved.Evidence == pattern && saved.Staffing == context(pattern);
+                var current = IsCurrentAdvice(row.SupportingDataJson);
+                var relatedIssue = pattern.DataScope == "LIVE" && saved.Evidence.RuleVersion == pattern.RuleVersion
+                    && (Peak(pattern) != null || saved.Evidence.From <= pattern.To && pattern.From <= saved.Evidence.To);
+                if (row.Status == RecommendationStatus.Accepted && (relatedIssue || exact && current))
+                {
+                    reusable[pattern] = new(row);
+                    break;
+                }
+                if (!current) continue;
+                if (exact) pending ??= new(row);
+                else if (relatedIssue && row.Status is RecommendationStatus.Available or RecommendationStatus.Deferred)
+                    pending ??= new(row, Refresh: true);
+            }
+            if (pending != null) reusable.TryAdd(pattern, pending);
+        }
+        return reusable;
+    }
+}

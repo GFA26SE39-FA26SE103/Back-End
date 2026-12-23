@@ -1104,6 +1104,76 @@ public sealed class ManagerRecommendationTests
         Assert.Empty(world.Store.Values.OfType<ShiftAssignment>());
     }
 
+    [Fact]
+    public async Task SameIssueRefreshesOpenEvidenceButPreservesAcceptedSnapshot()
+    {
+        var world = new World();
+        var sample = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-1), Guid.NewGuid());
+        world.History.Rows.AddRange([sample, sample with { RecordedAt = Now.AddDays(-2), RecordId = Guid.NewGuid() }]);
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var original = Assert.Single((await Analyze(manager, new())).Recommendations);
+        world.History.Rows.Add(sample with { RecordedAt = Now.AddDays(-3), RecordId = Guid.NewGuid() });
+        var updated = Assert.Single((await Analyze(manager, new(ZoneId: world.Event.ZoneId))).Recommendations);
+        Assert.Equal(original.RecommendationId, updated.RecommendationId);
+        var path = $"{Route}/{updated.RecommendationId}";
+        Assert.Equal(3, (await manager.GetFromJsonAsync<RecommendationView>(path))!.HistoricalEvidence!.EventCount);
+        (await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED"))).EnsureSuccessStatusCode();
+        world.History.Rows.Add(sample with { RecordedAt = Now.AddDays(-4), RecordId = Guid.NewGuid() });
+        var accepted = Assert.Single((await Analyze(manager, new())).Recommendations);
+        Assert.Equal(original.RecommendationId, accepted.RecommendationId);
+        Assert.Equal(4, accepted.HistoricalEvidence!.EventCount);
+        Assert.Equal(3, (await manager.GetFromJsonAsync<RecommendationView>(path))!.HistoricalEvidence!.EventCount);
+        Assert.Equal(1, world.Model.HistoricalCalls);
+
+        world.History.Rows.Clear();
+        foreach (var d in new[] { 1, 2 })
+            world.History.Rows.Add(sample with { RecordedAt = Now.AddDays(-d).AddHours(-2), RecordId = Guid.NewGuid() });
+        Assert.NotEqual(original.RecommendationId, Assert.Single((await Analyze(manager, new())).Recommendations).RecommendationId);
+        Assert.Equal(2, world.Model.HistoricalCalls);
+    }
+
+    [Fact]
+    public async Task PublishedPlanWinsOverNewerAcceptedDuplicateUntilRecurrence()
+    {
+        var world = new World();
+        var zone = world.Event.ZoneId;
+        var first = new HistoricalRecordSample(zone, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-4), Guid.NewGuid());
+        world.History.Rows.AddRange([first, first with { RecordedAt = Now.AddDays(-5), RecordId = Guid.NewGuid() }]);
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var original = Assert.Single((await Analyze(manager, new())).Recommendations);
+        var saved = world.Store.Values.OfType<Recommendation>().Single(x => x.RecommendationId == original.RecommendationId);
+        saved.GeneratedAt = Now.AddDays(-3);
+        saved.Status = RecommendationStatus.Accepted;
+        var duplicate = new Recommendation { RecommendationId = Guid.NewGuid(), SupermarketId = saved.SupermarketId,
+            ZoneId = zone, Status = RecommendationStatus.Accepted, RecommendationType = saved.RecommendationType,
+            SupportingDataJson = saved.SupportingDataJson, GeneratedAt = saved.GeneratedAt.AddHours(1) };
+        var shift = new Shift { ShiftId = Guid.NewGuid(), SupermarketId = saved.SupermarketId, StartTime = new(18, 0), EndTime = new(22, 0) };
+        var role = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-02", Name = "Floor Staff" };
+        var target = new StaffingRequirement { StaffingRequirementId = Guid.NewGuid(), RecommendationId = saved.RecommendationId,
+            WorkDate = new(2026, 11, 16), ZoneId = zone, ShiftId = shift.ShiftId, SpecialtyId = role.SpecialtyId, RequiredStaff = 1 };
+        var worker = new UserAccount { UserId = Guid.NewGuid(), SpecialtyId = role.SpecialtyId };
+        var assignment = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), WorkDate = target.WorkDate,
+            ShiftId = shift.ShiftId, UserId = worker.UserId, Status = "SCHEDULED" };
+        world.Store.Values.AddRange([duplicate, shift, target, role, worker, assignment,
+            new StaffZoneAssignment { ShiftAssignmentId = assignment.ShiftAssignmentId, ZoneId = zone, AssignedAt = Now.AddDays(-6) }]);
+        var plan = Assert.Single((await Analyze(manager, new())).Recommendations);
+        Assert.Equal(saved.RecommendationId, plan.RecommendationId);
+        Assert.Equal("SCHEDULED", plan.ActivePlan!.Status);
+        var detail = await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{duplicate.RecommendationId}");
+        Assert.Equal(plan.ActivePlan, detail!.ActivePlan);
+        target.WorkDate = assignment.WorkDate = new(2026, 11, 12);
+        Assert.Equal("MONITORING", Assert.Single((await Analyze(manager, new())).Recommendations).ActivePlan!.Status);
+        target.WorkDate = assignment.WorkDate = new(2026, 11, 10);
+        Assert.Equal(saved.RecommendationId, Assert.Single((await Analyze(manager, new())).Recommendations).RecommendationId);
+        Assert.Equal(1, world.Model.HistoricalCalls);
+        world.History.Rows.Add(first with { RecordedAt = Now.AddDays(-1), RecordId = Guid.NewGuid() });
+        var next = Assert.Single((await Analyze(manager, new())).Recommendations);
+        Assert.NotEqual(saved.RecommendationId, next.RecommendationId);
+        Assert.Equal(2, world.Model.HistoricalCalls);
+    }
+
     private sealed class World
     {
         public readonly MonitoringSetupTests.MemoryStore Store = new();

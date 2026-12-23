@@ -95,6 +95,8 @@ public sealed partial class RecommendationWork
                 .Any(current => (current with { FilterZoneId = pattern.FilterZoneId }) == pattern))
                 throw EvidenceUnavailable();
 
+            if ((await PlanState(pattern, ct)).Active is { } plan && plan.RecommendationId != id)
+                throw new ApplicationException("STAFFING_DUPLICATE", "A staffing plan already exists. Open Schedule.", 409);
             var option = (await StaffingOptions(ct)).SingleOrDefault(o => o.ZoneId == request.ZoneId && o.SpecialtyId == request.SpecialtyId);
             if (option is null || request.RequiredStaff < 1 || request.RequiredStaff > option.Capacity
                 || (request.ZoneId != pattern.ZoneId && (row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage
