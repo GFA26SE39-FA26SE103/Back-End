@@ -19,6 +19,9 @@ public sealed record FloorRequest(int FloorNumber, [Required, MaxLength(100)] st
 public sealed record FloorDetailsRequest(int FloorNumber, [Required, MaxLength(100)] string Name);
 public sealed record ZoneRequest([Required, MaxLength(50)] string Code, [Required, MaxLength(100)] string Name, [MaxLength(50)] string? ZoneType, [Required] Point[] MapPolygon, string Status = "ACTIVE", [MaxLength(7)] string? ColorHex = null)
 {
+    [MaxLength(ZoneAdjacencies.MaxAdjacentZones)]
+    public Guid[]? AdjacentZoneIds { get; init; }
+
     private decimal? areaM2;
 
     public decimal? AreaM2

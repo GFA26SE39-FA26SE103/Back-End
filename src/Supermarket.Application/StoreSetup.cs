@@ -118,6 +118,7 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
         {
             var x = id is null ? new Zone { ZoneId = Guid.NewGuid(), FloorId = floorId!.Value } : UseCase.Found(await store.Find<Zone>(id.Value, ct));
             UseCase.Found(await store.Find<Floor>(x.FloorId, ct));
+            var adjacent = r.AdjacentZoneIds is { } ids ? await ZoneAdjacencies.ValidateTargets(store, x, ids, ct) : null;
             if(id is not null && checkoutGuard is not null) await checkoutGuard.EnsureZoneTypeChange(x,r.ZoneType,ct);
             x.Code = Rules.Text(r.Code, 50, "Code");
             UseCase.Unique((await store.List<Zone>(z => z.FloorId == x.FloorId && z.Code == x.Code && z.ZoneId != x.ZoneId, ct)).Count > 0);
@@ -141,6 +142,7 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
                     throw new ApplicationException("MONITORING_ACTIVE", "Deactivate zone monitoring before disabling the zone.");
             }
             await Save(x, id, ct);
+            if (adjacent is not null) await ZoneAdjacencies.Apply(store, x, adjacent, ct);
             return View(x);
         }, ct);
         if (cache is not null) await cache.Invalidate(ZoneCacheKey(saved.FloorId), ZoneCacheLifetime);
