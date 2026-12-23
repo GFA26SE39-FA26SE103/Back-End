@@ -6,6 +6,27 @@ namespace Supermarket.Infrastructure.Persistence;
 
 public sealed class EfHistoricalRecommendationQueries(AppDbContext db) : IHistoricalRecommendationQueries
 {
+    public async Task<IReadOnlyList<TrafficSample>> Traffic(Guid zone, AnalyticsWindow window, CancellationToken ct)
+    {
+        if (!await db.Database.SqlQueryRaw<int>("SELECT COALESCE(OBJECT_ID('dbo.TrafficMetricBucket','U'),0) AS [Value]").AnyAsync(x => x != 0, ct))
+            return [];
+        return await db.Database.SqlQuery<TrafficSample>($"""
+            SELECT b.zone_id AS ZoneId, z.name AS ZoneName, b.bucket_utc AS BucketUtc,
+                   b.observed_seconds AS ObservedSeconds, b.people_seconds AS PeopleSeconds,
+                   b.queue_seconds AS QueueSeconds, b.camera_id AS CameraId, b.configuration_key AS ConfigurationKey
+            FROM dbo.TrafficMetricBucket b
+            JOIN dbo.Zone z ON z.zone_id=b.zone_id AND z.status='ACTIVE'
+            JOIN dbo.Zone origin ON origin.zone_id={zone} AND origin.floor_id=z.floor_id
+            WHERE b.bucket_utc >= {window.FromUtc} AND b.bucket_utc < {window.ToUtcExclusive}
+              AND DATEADD(minute,5,b.bucket_utc) <= {window.GeneratedAt}
+              AND (b.zone_id={zone} OR (z.zone_type='CHECKOUT' AND origin.zone_type='CHECKOUT'
+                AND EXISTS (SELECT 1 FROM dbo.CheckoutCounter c WHERE c.zone_id=z.zone_id AND c.is_enabled=1)
+                AND EXISTS (SELECT 1 FROM dbo.ZoneAdjacency a
+                    WHERE (a.zone_id={zone} AND a.adjacent_zone_id=z.zone_id)
+                       OR (a.adjacent_zone_id={zone} AND a.zone_id=z.zone_id))))
+            """).ToListAsync(ct);
+    }
+
     public IAsyncEnumerable<HistoricalRecordSample> ClearedEvents(Guid supermarketId, AnalyticsWindow window) =>
         Events(supermarketId, window).AsAsyncEnumerable();
 

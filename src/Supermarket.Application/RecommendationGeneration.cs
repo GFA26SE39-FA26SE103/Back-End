@@ -11,7 +11,8 @@ public sealed record RecommendationChoice(string Action, string Confidence, stri
 public sealed record HistoricalRecommendationSignal(int CandidateIndex, string Source, string RecordType, string ReviewAction,
     int? LocalHour, int RecordCount, int DaysWithRecords, int PeriodDays, StaffingContext? Staffing = null,
     OperationalAssessment? Assessment = null);
-public sealed record StaffingContext(int EnabledCountersNow, int SampleSize, double MeanScheduledStaff, int SamplesWithoutSchedule);
+public sealed record StaffingContext(int EnabledCountersNow, int SampleSize, double MeanScheduledStaff, int SamplesWithoutSchedule,
+    TrafficContext? Traffic = null, double? MeanCheckedInStaff = null, int VerifiedSamples = 0);
 public sealed record HistoricalRecommendationDraft(int CandidateIndex, string Title, string Description);
 public sealed record HistoricalRecommendationDrafts(string Model, HistoricalRecommendationDraft[] Recommendations, string? ReasoningEffort = null);
 

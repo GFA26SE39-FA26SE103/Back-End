@@ -198,6 +198,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         }
                         if(hasCheckout) checkout?.Observe(snapshot,batch,checkoutUsable);
                         if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
+                        await TrafficAccumulator.Save(services, job.Traffic.Observe(snapshot, batch), ct);
                         job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt; job.LastBatch=batch;
                     }
                     if(page.State is "ERROR" or "RECONNECTING" or "STOPPED")
@@ -325,6 +326,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     private static (string,string,string,string?,string?) Source(CameraConnection c)=>(c.SourceType,c.Protocol,c.StreamUri,c.Username,c.CredentialSecretRef);
     private sealed class Job(MonitoringCameraSnapshot snapshot)
     {
+        public readonly TrafficAccumulator Traffic = new();
         public MonitoringCameraSnapshot Snapshot=snapshot;
         public readonly Guid OwnerId=Guid.NewGuid();
         public bool Started; public Guid? SessionId; public long Sequence; public long? SourceMs; public DateTime? ObservedAt;

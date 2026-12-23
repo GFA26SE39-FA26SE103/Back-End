@@ -27,7 +27,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v5";
+    private const string AdviceVersion = "manager-prevention-v6";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>
@@ -56,13 +56,14 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
             return new([], "NO_RECURRING_PATTERN", summary);
 
         var now = clock.UtcNow;
-        var existing = await ReadAiHistory(supermarketId, patterns, ct);
+        var groups = analysis.Groups.Where(g => patterns.Contains(g.Evidence)).ToDictionary(g => g.Evidence);
+        var staffing = await StaffingSignals(window, groups.Values, ct);
+        StaffingContext? Context(HistoricalRecommendationEvidence p) => staffing.GetValueOrDefault(groups[p].Records[0].RecordId);
+        var existing = await ReadAiHistory(supermarketId, patterns, Context, ct);
         var missing = patterns.Where(pattern => !existing.ContainsKey(pattern)).ToArray();
         if (missing.Length == 0)
             return new(patterns.Select(pattern => View(existing[pattern], now)).ToArray(), null, summary);
 
-        var groups = analysis.Groups.Where(g => missing.Contains(g.Evidence)).ToDictionary(g => g.Evidence);
-        var staffing = await StaffingSignals(window, groups.Values, ct);
         var signals = missing.Select((pattern, index) => new HistoricalRecommendationSignal(index, pattern.Source, pattern.EventType,
             HistoricalRecommendationReader.ActionFor(pattern), pattern.LocalHour, pattern.EventCount,
             pattern.DaysWithEvents, pattern.PeriodDays, staffing.GetValueOrDefault(groups[pattern].Records[0].RecordId), pattern.Assessment)).ToArray();
@@ -90,7 +91,10 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
                 return new([], "EVIDENCE_CHANGED", summary);
 
             var savedAt = clock.UtcNow;
-            var persisted = await ReadAiHistory(supermarketId, patterns, ct);
+            var refreshed = await StaffingSignals(window, groups.Values, ct);
+            if (staffing.Any(pair => refreshed.GetValueOrDefault(pair.Key) != pair.Value))
+                return new([], "EVIDENCE_CHANGED", summary);
+            var persisted = await ReadAiHistory(supermarketId, patterns, Context, ct);
             var result = new List<RecommendationView>(patterns.Length);
             foreach (var pattern in patterns)
             {
@@ -120,7 +124,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
         (await historical.Read(supermarketId, window, source, ct, dataScope)).Take(8).ToArray();
 
     private async Task<Dictionary<HistoricalRecommendationEvidence, Recommendation>> ReadAiHistory(Guid supermarketId,
-        HistoricalRecommendationEvidence[] patterns, CancellationToken ct)
+        HistoricalRecommendationEvidence[] patterns, Func<HistoricalRecommendationEvidence, StaffingContext?> context, CancellationToken ct)
     {
         var zoneIds = patterns.Select(pattern => pattern.ZoneId).Distinct().ToArray();
         var existing = await store.List<Recommendation>(row => row.SupermarketId == supermarketId
@@ -130,7 +134,8 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
                 || row.RecommendationType == HistoricalRecommendationReader.ReviewIncidentPrevention), ct);
         var reusable = new Dictionary<HistoricalRecommendationEvidence, Recommendation>();
         foreach (var row in existing.OrderByDescending(row => row.GeneratedAt))
-            if (IsCurrentAdvice(row.SupportingDataJson) && ReadHistorical(row) is { Model: not null } saved)
+            if (IsCurrentAdvice(row.SupportingDataJson) && ReadHistorical(row) is { Model: not null } saved
+                && patterns.Contains(saved.Evidence) && saved.Staffing == context(saved.Evidence))
                 reusable.TryAdd(saved.Evidence, row);
         return reusable;
     }

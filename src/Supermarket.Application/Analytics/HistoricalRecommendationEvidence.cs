@@ -35,6 +35,7 @@ public sealed record HistoricalRecommendationResult(RecommendationView[] Recomme
 
 public interface IHistoricalRecommendationQueries
 {
+    Task<IReadOnlyList<TrafficSample>> Traffic(Guid zone, AnalyticsWindow window, CancellationToken ct) => Task.FromResult<IReadOnlyList<TrafficSample>>([]);
     IAsyncEnumerable<HistoricalRecordSample> ClearedEvents(Guid supermarketId, AnalyticsWindow window);
     IAsyncEnumerable<HistoricalRecordSample> RecordedIncidents(Guid supermarketId, AnalyticsWindow window);
     IAsyncEnumerable<HistoricalRecordSample> AllEvents(Guid supermarketId, AnalyticsWindow window) => ClearedEvents(supermarketId, window);
@@ -43,6 +44,8 @@ public interface IHistoricalRecommendationQueries
 
 public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQueries queries, StoreCalendar calendar)
 {
+    internal Task<IReadOnlyList<TrafficSample>> Traffic(Guid zone, AnalyticsWindow window, CancellationToken ct) => queries.Traffic(zone, window, ct);
+
     public const string OperationalVersion = "historical-pattern-v4";
     public const string IndependentEpisodesVersion = "historical-pattern-v3";
     public const string Events = "EVENTS";

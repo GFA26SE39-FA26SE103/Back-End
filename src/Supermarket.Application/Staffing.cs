@@ -20,24 +20,38 @@ public sealed partial class RecommendationWork
         var scheduled = await store.List<ShiftAssignment>(a => a.WorkDate >= start && a.WorkDate <= window.To
             && a.Status == ShiftAssignmentStatus.Scheduled, ct);
         var ids = scheduled.Select(a => a.ShiftAssignmentId).ToArray();
-        var zones = (await store.List<StaffZoneAssignment>(z => ids.Contains(z.ShiftAssignmentId)
-            && z.Status == "ACTIVE" && z.UnassignedAt == null, ct)).ToLookup(z => z.ZoneId, z => z.ShiftAssignmentId);
+        var zones = (await store.List<StaffZoneAssignment>(z => ids.Contains(z.ShiftAssignmentId), ct)).ToLookup(z => z.ZoneId);
         var shiftIds = scheduled.Select(a => a.ShiftId).Distinct().ToArray();
         var shifts = (await store.List<Shift>(s => shiftIds.Contains(s.ShiftId), ct)).ToDictionary(s => s.ShiftId);
         var counters = (await store.List<CheckoutCounter>(c => c.IsEnabled, ct)).ToLookup(c => c.ZoneId);
+        var traffic = new Dictionary<Guid, IReadOnlyList<TrafficSample>>();
         foreach (var group in eligible)
         {
             var zone = group.Evidence.ZoneId;
-            var assigned = zones[zone].ToHashSet();
+            var assigned = zones[zone].ToLookup(a => a.ShiftAssignmentId);
             var slots = scheduled.Where(a => assigned.Contains(a.ShiftAssignmentId)).Select(a =>
             {
                 var shift = shifts[a.ShiftId];
-                return (a.UserId, Time: calendar.Window(a.WorkDate, shift.StartTime, shift.EndTime));
+                return (a.UserId, Assignment: a, Time: calendar.Window(a.WorkDate, shift.StartTime, shift.EndTime));
             }).ToArray();
-            var counts = group.Records.Select(record => slots.Where(s => s.Time.StartsAt <= record.RecordedAt
-                && record.RecordedAt < s.Time.EndsAt).Select(s => s.UserId).Distinct().Count()).ToArray();
+            var verified = new List<int>();
+            var counts = group.Records.Select(record =>
+            {
+                var at = record.RecordedAt;
+                var roster = slots.Where(s => s.Time.StartsAt <= at && at < s.Time.EndsAt
+                    && assigned[s.Assignment.ShiftAssignmentId].Any(z => z.AssignedAt <= at
+                        && (z.UnassignedAt > at || z.UnassignedAt == null && z.Status == "ACTIVE"))).ToArray();
+                if (roster.Length > 0 && roster.All(s => s.Assignment.CheckInAt < s.Assignment.CheckOutAt))
+                    verified.Add(roster.Where(s => s.Assignment.CheckInAt <= at && at < s.Assignment.CheckOutAt)
+                        .Select(s => s.UserId).Distinct().Count());
+                return roster.Select(s => s.UserId).Distinct().Count();
+            }).ToArray();
+            if (!traffic.TryGetValue(zone, out var samples))
+                traffic[zone] = samples = await historical.Traffic(zone, window, ct);
             result[group.Records[0].RecordId] = new(counters[zone].Count(), counts.Length,
-                Math.Round(counts.Average(), 1), counts.Count(n => n == 0));
+                Math.Round(counts.Average(), 1), counts.Count(n => n == 0),
+                TrafficComparison.Compare(zone, group.Records.Select(r => r.RecordedAt), samples),
+                verified.Count == 0 ? null : Math.Round(verified.Average(), 1), verified.Count);
         }
         return result;
     }
