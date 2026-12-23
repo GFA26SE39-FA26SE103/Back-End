@@ -129,6 +129,74 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(before, OperationalSnapshot());
     }
 
+    [Theory]
+    [InlineData(10, "WARNING", "MONITOR")]
+    [InlineData(900, "WARNING", "PROLONGED")]
+    [InlineData(10, "CRITICAL", "CRITICAL")]
+    public async Task SingleEventReviewCannotPlanStaffing(int seconds, string priority, string trigger)
+    {
+        var world = new World();
+        world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddMinutes(-30),
+            Guid.NewGuid(), Priority: priority, ClearedAt: Now.AddMinutes(-30).AddSeconds(seconds)));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new());
+        var group = Assert.Single(result.Summary!.Groups);
+        Assert.False(group.Recurring);
+        Assert.Equal(trigger, group.Evidence.Assessment!.Trigger);
+        Assert.False(group.Evidence.Assessment.CanPlanStaffing);
+        Assert.Equal(trigger == "MONITOR" ? 0 : 1, result.Recommendations.Length);
+    }
+
+    [Fact]
+    public async Task CriticalIncidentCanTriggerPreventionAlone()
+    {
+        var world = new World();
+        world.History.Incidents.Add(new(world.Event.ZoneId, "Checkout", "FALLEN_PERSON", "Fall", Now.AddMinutes(-30),
+            Guid.NewGuid(), SourceKind: "STAFF_REPORT", IncidentSla: """{"priorityCode":"CRITICAL"}"""));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new());
+        Assert.Equal("CRITICAL", Assert.Single(result.Recommendations).HistoricalEvidence!.Assessment!.Trigger);
+    }
+
+    [Theory]
+    [InlineData(1, 10, "MONITOR", false)]
+    [InlineData(1, 120, "REPEATED_HOUR", true)]
+    [InlineData(7, 120, "REPEATED_HOUR", true)]
+    [InlineData(80, 120, "MONITOR", false)]
+    public async Task PlanningNeedsComparableHoursOnDifferentDays(int gap, int seconds, string trigger, bool plan)
+    {
+        var world = new World();
+        foreach (var date in new[] { Now.AddHours(-1), Now.AddHours(-1).AddDays(-gap) })
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", date,
+                Guid.NewGuid(), Priority: "WARNING", ClearedAt: date.AddSeconds(seconds)));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new(new(2026, 8, 15), new(2026, 11, 12)));
+        var assessment = Assert.Single(result.Summary!.Groups).Evidence.Assessment!;
+        Assert.Equal(trigger, assessment.Trigger);
+        Assert.Equal(plan, assessment.CanPlanStaffing);
+        Assert.Equal(plan ? 1 : 0, result.Recommendations.Length);
+    }
+
+    [Fact]
+    public async Task WeekOverWeekSurgeUsesComparableWindows()
+    {
+        var world = new World();
+        foreach (var offset in new[] { 1, 2, 3, 8 })
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue",
+                Now.AddDays(-offset).AddHours(-offset), Guid.NewGuid()));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var result = await Analyze(manager, new(new(2026, 10, 30), new(2026, 11, 12)));
+        var evidence = Assert.Single(result.Recommendations).HistoricalEvidence!;
+        Assert.Equal("SURGE", evidence.Assessment!.Trigger);
+        Assert.Equal(3, evidence.Assessment.RecentWeek);
+        Assert.Equal(1, evidence.Assessment.PreviousWeek);
+        Assert.False(evidence.Assessment.CanPlanStaffing);
+    }
+
     [Fact]
     public async Task HistoryUsesIndependentEpisodesAndRevalidatesThemBeforeAcceptance()
     {
@@ -761,7 +829,7 @@ public sealed class ManagerRecommendationTests
             Assert.Equal(count, evidence.EventCount);
             Assert.Equal(1, evidence.DaysWithEvents);
             Assert.Null(evidence.LocalHour);
-            Assert.Equal("historical-pattern-v3", evidence.EvidenceVersion);
+            Assert.Equal("historical-pattern-v4", evidence.EvidenceVersion);
             Assert.Equal(count, Assert.Single(world.Model.HistoricalSignals).RecordCount);
             Assert.Equal(1, world.Model.HistoricalSignals[0].DaysWithRecords);
         }
@@ -892,6 +960,7 @@ public sealed class ManagerRecommendationTests
         var old = Assert.Single((await Analyze(manager, new())).Recommendations);
         var saved = world.Store.Values.OfType<Recommendation>().Single(row => row.RecommendationId == old.RecommendationId);
         var data = System.Text.Json.Nodes.JsonNode.Parse(saved.SupportingDataJson!)!;
+        data["historicalEvidence"]!.AsObject().Remove("assessment");
         data["historicalEvidence"]!.AsObject().Remove("ruleVersion");
         data["historicalEvidence"]!["evidenceVersion"] = "historical-pattern-v2";
         data["adviceVersion"] = "manager-prevention-v3";
@@ -899,7 +968,7 @@ public sealed class ManagerRecommendationTests
         world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-1).AddHours(-1), Guid.NewGuid()));
         var current = Assert.Single((await Analyze(manager, new())).Recommendations);
         Assert.NotEqual(old.RecommendationId, current.RecommendationId);
-        Assert.Equal("historical-pattern-v3", current.HistoricalEvidence!.EvidenceVersion);
+        Assert.Equal("historical-pattern-v4", current.HistoricalEvidence!.EvidenceVersion);
         Assert.Null(current.HistoricalEvidence.LocalHour);
         var oldDetail = (await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{old.RecommendationId}"))!;
         Assert.Equal("historical-pattern-v2", oldDetail.HistoricalEvidence!.EvidenceVersion);
@@ -1002,6 +1071,34 @@ public sealed class ManagerRecommendationTests
         for (var i = 1; i <= 2; i++) world.History.Rows.Add(new(world.Event.ZoneId, "Aisle", "CONGESTION", "Congestion",
             Now.AddMinutes(-i * 30), Guid.NewGuid()));
         return Assert.Single((await Analyze(manager, new())).Recommendations);
+    }
+
+    [Fact]
+    public async Task StaffingRequiresDecisionAndCapacityAndNeverCreatesAssignments()
+    {
+        var world = new World();
+        var zone = world.Store.Values.OfType<Zone>().Single();
+        zone.ZoneType = "CHECKOUT";
+        var shift = new Shift { ShiftId = Guid.NewGuid(), SupermarketId = world.Row.SupermarketId, WeekStart = new(2026, 11, 16),
+            Status = "ACTIVE", StartTime = new(18, 0), EndTime = new(22, 0) };
+        var cashier = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-01", Name = "Cashier" };
+        world.Store.Values.AddRange([shift, cashier, new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = zone.ZoneId, IsEnabled = true }]);
+        foreach (var days in new[] { 1, 2 })
+            world.History.Rows.Add(new(zone.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-days), Guid.NewGuid()));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var rec = Assert.Single((await GenerateHistory(manager, new(ZoneId: zone.ZoneId, DataScope: "LIVE"))).Recommendations);
+        Assert.Equal(1, Assert.Single(world.Model.HistoricalSignals).Staffing?.EnabledCountersNow);
+        Assert.Equal(new StaffingContext(1, 2, 0, 2), rec.Staffing);
+        var path = $"{Route}/{rec.RecommendationId}";
+        var request = new StaffingApproval(shift.ShiftId, shift.WeekStart, zone.ZoneId, cashier.SpecialtyId, 1);
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
+        (await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED"))).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing", request with { RequiredStaff = 2 })).StatusCode);
+        (await manager.PostAsJsonAsync(path + "/staffing", request)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
+        Assert.Single(world.Store.Values.OfType<StaffingRequirement>());
+        Assert.Empty(world.Store.Values.OfType<ShiftAssignment>());
     }
 
     private sealed class World

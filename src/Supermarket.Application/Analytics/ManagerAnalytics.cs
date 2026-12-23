@@ -2,7 +2,7 @@ using Supermarket.Domain;
 
 namespace Supermarket.Application;
 
-public sealed class ManagerAnalytics(IAnalyticsQueries queries, ISetupStore store, ICurrentUser user, IClock clock,
+public sealed partial class ManagerAnalytics(IAnalyticsQueries queries, ISetupStore store, ICurrentUser user, IClock clock,
     StoreCalendar calendar, IReadCache? cache = null, ReadModelRevision? revision = null)
 {
     private static readonly TimeSpan DashboardCacheLifetime = TimeSpan.FromSeconds(30);

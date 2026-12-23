@@ -8,6 +8,12 @@ namespace Supermarket.Api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class ManagerAnalyticsController(ManagerAnalytics analytics, ManagerAnalyticsExport export) : ControllerBase
 {
+    [HttpGet("heatmap")]
+    public Task<ActivityHeatmap> Heatmap([FromQuery] AnalyticsQuery query, CancellationToken ct) => analytics.Heatmap(query, ct);
+
+    [HttpGet("heatmap/records")]
+    public Task<HeatmapRecords> Records([FromQuery] HeatmapSelection query, CancellationToken ct) => analytics.Records(query, ct);
+
     [HttpGet("overview")]
     public Task<AnalyticsOverview> Overview([FromQuery] AnalyticsQuery query, CancellationToken ct) => analytics.Overview(query, ct);
 

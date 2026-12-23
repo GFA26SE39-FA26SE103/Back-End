@@ -61,6 +61,7 @@ public static class RealtimeChangeCollector
                 || entry.Property(nameof(Db.OperationalEvent.ClearedAt)).IsModified)) events = true;
             if (entry.Entity is Db.Incident or Db.IncidentDetection) incidents = true;
             if (entry.Entity is Db.Camera or Db.CameraConnection or Db.CameraHealthEvent) health = true;
+            if (entry.Entity is Db.StaffingRequirement) workforce = true;
             if (entry.Entity is Db.Shift or Db.ShiftAssignment or Db.StaffZoneAssignment or Db.StaffUnavailability or Db.ShiftSwapRequest)
                 workforce = true;
             if (entry.Entity is Db.Zone && (entry.State != EntityState.Modified

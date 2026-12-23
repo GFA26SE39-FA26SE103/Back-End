@@ -14,6 +14,10 @@ namespace Supermarket.Infrastructure.Persistence;
 
 public sealed class EfSetupStore(AppDbContext db, IClock clock, IRealtimePublisher? realtime = null, ILogger<EfSetupStore>? log = null) : ISetupStore
 {
+    public Task<bool> StaffingReady(CancellationToken ct) => db.Database
+        .SqlQueryRaw<int>("SELECT CASE WHEN OBJECT_ID(N'dbo.StaffingRequirement', N'U') IS NULL THEN 0 ELSE 1 END AS [Value]")
+        .AnyAsync(value => value == 1, ct);
+
     private ISet<T> Set<T>() where T : Entity, new()
     {
         var persistenceType = typeof(AppDbContext).Assembly.GetType($"Supermarket.Infrastructure.Persistence.Scaffolded.{PersistenceName(typeof(T))}")

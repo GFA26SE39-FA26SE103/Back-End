@@ -30,7 +30,9 @@ public interface IAnalyticsReportRenderer
 public sealed record AnalyticsBucket(string Domain, int Day, Guid ZoneId, string Status, string? Priority, int Count,
     int ResponseSamples, double ResponseSeconds, int ResolutionSamples, double ResolutionSeconds,
     string ResponseSla, string ResolutionSla);
+public sealed record ActivityInstant(Guid ZoneId, DateTime RecordedAt, bool IsEvent, Guid RecordId = default, string TypeName = "");
 public interface IAnalyticsQueries
 {
+    IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow window, bool details = false) => throw new NotSupportedException();
     Task<List<AnalyticsBucket>> Read(AnalyticsWindow window, CancellationToken ct);
 }

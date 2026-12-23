@@ -107,8 +107,44 @@ public sealed partial class ShiftPlanning
                         shift.ShiftId, shift.Name, day, zone.ZoneId, zone.Name, chosen.Hours));
                 }
             }
+        var requirements = await Requirements(week, end, ct);
+        var enabledCounters = requirements.Length == 0 ? null
+            : (await store.List<CheckoutCounter>(c => c.IsEnabled, ct)).ToLookup(c => c.ZoneId);
+        // Finish baseline coverage for the entire week before allocating any extra hours.
+        foreach (var r in requirements)
+        {
+            var zone = zones.SingleOrDefault(z => z.ZoneId == r.ZoneId);
+            var shift = context.Shifts[r.ShiftId];
+            var slot = planner.Slot(context, new ShiftAssignment { ShiftId = r.ShiftId, WorkDate = r.WorkDate })!;
+            var specialty = specialties[r.SpecialtyId];
+            var shortfall = r.RequiredStaff - Matching(context, r);
+            if (shortfall <= 0) continue;
+            var cashier = IsCashier(specialty);
+            var capacity = cashier ? enabledCounters![r.ZoneId].Count() : int.MaxValue;
+            if (zone is null || !shifts.Contains(shift) || !ShiftRules.CanChange(slot.StartsAt, clock.UtcNow)
+                || cashier && (zone.ZoneType != "CHECKOUT" || r.RequiredStaff > capacity))
+            {
+                gaps.Add(new(r.ShiftId, shift.Name, r.WorkDate, r.ZoneId, zone?.Name ?? "Inactive zone", "Extra coverage unavailable"));
+                continue;
+            }
+            var available = context.Staff.Values.Where(u => u.SpecialtyId == r.SpecialtyId
+                && planner.PersonChecks(context, u.FullName, u.UserId, slot, null).All(c => c.Passed))
+                .Select(u => (User: u, Hours: planner.WeeklyHours(context, u.UserId, slot, null)))
+                .OrderBy(p => p.Hours).ThenBy(p => p.User.UserId).Take(shortfall).ToArray();
+            foreach (var (user, hours) in available)
+            {
+                var row = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = user.UserId,
+                    ShiftId = r.ShiftId, WorkDate = r.WorkDate, Status = ShiftAssignmentStatus.Draft };
+                context.Assignments.Add(row);
+                context.ZoneRows.Add(new StaffZoneAssignment { StaffZoneAssignmentId = Guid.NewGuid(), ShiftAssignmentId = row.ShiftAssignmentId,
+                    ZoneId = r.ZoneId, Status = "ACTIVE", AssignedAt = clock.UtcNow });
+                suggestions.Add(new(user.UserId, user.FullName, specialty.Name, shift.ShiftId, shift.Name, r.WorkDate, r.ZoneId, zone.Name, hours, true));
+            }
+            if (available.Length < shortfall)
+                gaps.Add(new(r.ShiftId, shift.Name, r.WorkDate, r.ZoneId, zone.Name, $"Short by {shortfall - available.Length} · {specialty.Name}"));
+        }
         var rows = suggestions.ToArray(); var missing = gaps.ToArray();
-        return new(week, rows, missing, PlanningFingerprint(new { Week = week, Existing = existing, Assignments = rows, Gaps = missing }));
+        return new(week, rows, missing, PlanningFingerprint(new { Week = week, Existing = existing, Requirements = requirements, Assignments = rows, Gaps = missing }));
     }
 
     private static bool IsCashier(StaffSpecialty specialty) => specialty.Code is "SPC-01" or "CASHIER";

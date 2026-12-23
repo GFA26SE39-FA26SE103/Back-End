@@ -12,7 +12,7 @@ public sealed record ApplyWorkShiftPeriodRequest(WorkShiftPeriodRequest Period, 
 public sealed record WorkShiftPeriodResult(int CreatedWeeks, int CreatedShifts, int SkippedWeeks);
 public sealed record SuggestAssignmentsRequest(DateOnly WeekStart);
 public sealed record SuggestedAssignment(Guid UserId, string FullName, string SpecialtyName, Guid ShiftId, string ShiftName,
-    DateOnly WorkDate, Guid ZoneId, string ZoneName, double WeeklyHoursAfter);
+    DateOnly WorkDate, Guid ZoneId, string ZoneName, double WeeklyHoursAfter, bool Additional = false);
 public sealed record AssignmentSuggestionGap(Guid ShiftId, string ShiftName, DateOnly WorkDate, Guid ZoneId, string ZoneName, string Reason);
 public sealed record AssignmentSuggestions(DateOnly WeekStart, SuggestedAssignment[] Assignments, AssignmentSuggestionGap[] Gaps, string Fingerprint);
 public sealed record ApplyAssignmentSuggestionsRequest(DateOnly WeekStart, string ExpectedFingerprint);
@@ -24,7 +24,7 @@ public sealed record ScheduledShiftView(Guid ShiftAssignmentId, Guid UserId, str
 public sealed record ZoneCoverageView(DateOnly WorkDate, Guid ShiftId, string ShiftName, Guid ZoneId, string ZoneName, int MinStaff, int Planned, int Published, bool BelowMinimum);
 /// <summary>Manager-owned staffing baseline. It applies to this Zone in every active Work Shift.</summary>
 public sealed record ZoneMinimumStaffRequest(int MinStaff, DateTime? ExpectedUpdatedAt = null);
-public sealed record ScheduleView(DateOnly From, DateOnly To, ScheduledShiftView[] Assignments, ZoneCoverageView[] Coverage, int DraftCount, int GapCount);
+public sealed record ScheduleView(DateOnly From, DateOnly To, ScheduledShiftView[] Assignments, ZoneCoverageView[] Coverage, int DraftCount, int GapCount, StaffingView[]? Requirements = null);
 
 public sealed record StaffOptionView(Guid UserId, string FullName, bool Eligible, double WeeklyHoursAfter, string[] Problems,
     string? SpecialtyName, string? SpecialtyCode);
