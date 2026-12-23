@@ -78,16 +78,18 @@ public sealed partial class RecommendationWork
         var result = new StaffingImpact(day, specialty?.Name ?? "Staff", target.RequiredStaff, "INSUFFICIENT");
         var shift = await store.Find<Shift>(target.ShiftId, ct);
         var hour = history.Assessment?.RepeatHour ?? history.LocalHour;
-        if (shift is null || hour is null || target.ZoneId != history.ZoneId)
-            return result with { Reason = "No matching zone or hour" };
+        if (shift is null) return result with { Reason = "Shift unavailable" };
         var window = calendar.Window(day, shift.StartTime, shift.EndTime);
+        var now = clock.UtcNow;
+        if (now >= window.StartsAt && now < window.EndsAt) return result with { Status = "MONITORING", Hour = hour };
+        if (hour is null || target.ZoneId != history.ZoneId)
+            return now < window.StartsAt ? result with { Status = "PENDING" } : result with { Reason = "No matching zone or hour" };
         var start = calendar.DayStart(day).AddHours(hour.Value);
         if (start < window.StartsAt || start.AddHours(1) > window.EndsAt)
-            return result with { Reason = "Peak hour outside shift" };
+            return now < window.StartsAt ? result with { Status = "PENDING" } : result with { Reason = "Peak hour outside shift" };
         var baseline = history.To.AddDays(-((7 + (int)history.To.DayOfWeek - (int)day.DayOfWeek) % 7));
         result = result with { Hour = hour, Baseline = baseline >= history.From ? baseline : null };
         var previous = calendar.DayStart(baseline).AddHours(hour.Value);
-        var now = clock.UtcNow;
         var roster = await store.List<ShiftAssignment>(a => a.Status == ShiftAssignmentStatus.Scheduled
             && ((a.WorkDate == day && a.ShiftId == target.ShiftId) || a.WorkDate == baseline), ct);
         var ids = roster.Select(a => a.ShiftAssignmentId).ToArray();
@@ -111,7 +113,6 @@ public sealed partial class RecommendationWork
         if (Count(current, target.SpecialtyId) < target.RequiredStaff)
             return now < window.StartsAt ? result with { Status = "PENDING" } : result with { Reason = "Target not covered" };
         if (now < window.StartsAt) return result with { Status = "SCHEDULED" };
-        if (now < window.EndsAt) return result with { Status = "MONITORING" };
         if (baseline < history.From || previous.AddHours(1) > target.ApprovedAt)
             return result with { Reason = "No matching weekday before approval" };
         var prior = At(baseline, previous);

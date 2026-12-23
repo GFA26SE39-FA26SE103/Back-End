@@ -62,7 +62,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
         var existing = await ReadAiHistory(supermarketId, patterns, Context, groups, ct);
         var missing = patterns.Where(pattern => !existing.ContainsKey(pattern)).ToArray();
         RecommendationView Suggestion(AdviceMatch match, HistoricalRecommendationEvidence pattern) =>
-            View(match.Row, now) with { ActivePlan = match.Plan, HistoricalEvidence = pattern,
+            View(match.Row, now) with { ActivePlan = match.Plan, Impacts = match.Impacts, HistoricalEvidence = pattern,
                 HistoricalRecords = groups[pattern].Records, Staffing = Context(pattern) };
         if (missing.Length == 0 && !existing.Values.Any(m => m.Refresh))
             return new(patterns.Select(pattern => Suggestion(existing[pattern], pattern)).ToArray(), null, summary);
@@ -252,10 +252,18 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
             && entry.ResultStatus == "SUCCESS", ct)).OrderByDescending(entry => entry.CreatedAt).FirstOrDefault(entry => MatchesDecision(entry.NewValuesJson, row.Status));
         var reviewer = row.ReviewedByUserId is { } reviewerId ? await store.Find<UserAccount>(reviewerId, ct) : null;
         var view = View(row, clock.UtcNow);
+        var impacts = row.Status == RecommendationStatus.Accepted && view.HistoricalEvidence is { } history
+            ? await Impacts(row, history, ct) : null;
+        ActivePlan? plan = null;
+        if (impacts is { Length: > 0 })
+        {
+            if (impacts.FirstOrDefault(i => i.Status is "PENDING" or "SCHEDULED" or "MONITORING") is { } current)
+                plan = new(row.RecommendationId, current.WorkDate, current.Role, current.Target, current.Status);
+        }
+        else if (view.HistoricalEvidence is { } issue)
+            plan = (await PlanState(issue, ct)).Active;
         return view with { DecisionReason = audit?.Reason, ReviewedByName = reviewer?.FullName,
-            ActivePlan = view.HistoricalEvidence is { } issue ? (await PlanState(issue, ct)).Active : null,
-            Impacts = row.Status == RecommendationStatus.Accepted && view.HistoricalEvidence is { } history
-                ? await Impacts(row, history, ct) : null };
+            ActivePlan = plan, Impacts = impacts };
     }
 
     private static bool MatchesDecision(string? json, string status)

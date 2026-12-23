@@ -1166,7 +1166,18 @@ public sealed class ManagerRecommendationTests
         target.WorkDate = assignment.WorkDate = new(2026, 11, 12);
         Assert.Equal("MONITORING", Assert.Single((await Analyze(manager, new())).Recommendations).ActivePlan!.Status);
         target.WorkDate = assignment.WorkDate = new(2026, 11, 10);
-        Assert.Equal(saved.RecommendationId, Assert.Single((await Analyze(manager, new())).Recommendations).RecommendationId);
+        var completed = Assert.Single((await Analyze(manager, new())).Recommendations);
+        Assert.Equal(saved.RecommendationId, completed.RecommendationId);
+        Assert.Equal("INSUFFICIENT", Assert.Single(completed.Impacts!).Status);
+        var path = $"{Route}/{saved.RecommendationId}";
+        var closed = await manager.GetFromJsonAsync<RecommendationView>(path);
+        Assert.Null(closed!.ActivePlan);
+        Assert.Equal(completed.Impacts, closed.Impacts);
+        var retry = await manager.PostAsJsonAsync(path + "/staffing",
+            new StaffingApproval(shift.ShiftId, new(2026, 11, 16), zone, role.SpecialtyId, 1));
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+        Assert.Contains("STAFFING_DUPLICATE", await retry.Content.ReadAsStringAsync());
+        Assert.Single(world.Store.Values.OfType<StaffingRequirement>());
         Assert.Equal(1, world.Model.HistoricalCalls);
         world.History.Rows.Add(first with { RecordedAt = Now.AddDays(-1), RecordId = Guid.NewGuid() });
         var next = Assert.Single((await Analyze(manager, new())).Recommendations);

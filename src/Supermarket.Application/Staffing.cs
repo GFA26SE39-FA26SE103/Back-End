@@ -87,6 +87,8 @@ public sealed partial class RecommendationWork
                 || history.Evidence.DataScope != "LIVE" || history.Evidence.Source != HistoricalRecommendationReader.Events
                 || row.RecommendationType is not (HistoricalRecommendationReader.ReviewCoverage or HistoricalRecommendationReader.InspectZone))
                 throw new ApplicationException("STAFFING_SOURCE", "Accept a live staffing or congestion suggestion first.", 409);
+            if (await store.Count<StaffingRequirement>(r => r.RecommendationId == id && r.Status == "APPROVED", ct) > 0)
+                throw new ApplicationException("STAFFING_DUPLICATE", "This recommendation already has a staffing target.", 409);
             var pattern = history.Evidence;
             if (pattern.Assessment is { CanPlanStaffing: false })
                 throw new ApplicationException("STAFFING_SOURCE", "A repeated time slot is required for staffing.", 409);

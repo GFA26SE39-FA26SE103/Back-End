@@ -6,7 +6,7 @@ public sealed record ActivePlan(Guid RecommendationId, DateOnly WorkDate, string
 
 public sealed partial class RecommendationWork
 {
-    private sealed record AdviceMatch(Recommendation Row, ActivePlan? Plan = null, bool Refresh = false);
+    private sealed record AdviceMatch(Recommendation Row, ActivePlan? Plan = null, bool Refresh = false, StaffingImpact[]? Impacts = null);
 
     private static int? Peak(HistoricalRecommendationEvidence pattern) =>
         pattern.Assessment?.RepeatHour ?? pattern.LocalHour;
@@ -23,8 +23,7 @@ public sealed partial class RecommendationWork
             Peak(issue) is null || !await store.StaffingReady(ct)) return default;
 
         var zone = issue.ZoneId;
-        var from = issue.From.AddDays(-1);
-        var targets = await store.List<StaffingRequirement>(r => r.Status == "APPROVED" && r.ZoneId == zone && r.WorkDate >= from, ct);
+        var targets = await store.List<StaffingRequirement>(r => r.Status == "APPROVED" && r.ZoneId == zone, ct);
         DateTime? lastEnd = null;
         Guid? owner = null;
         foreach (var target in targets.OrderBy(r => r.WorkDate).ThenBy(r => r.ApprovedAt))
@@ -73,7 +72,7 @@ public sealed partial class RecommendationWork
                 TimeZoneInfo.ConvertTimeFromUtc(r.RecordedAt, calendar.TimeZone).Hour == Peak(pattern))
                 && existing.Find(r => r.RecommendationId == state.LastOwner) is { } completed)
             {
-                reusable[pattern] = new(completed);
+                reusable[pattern] = new(completed, Impacts: await Impacts(completed, ReadHistorical(completed)!.Value.Evidence, ct));
                 continue;
             }
 
@@ -88,7 +87,7 @@ public sealed partial class RecommendationWork
                     && (Peak(pattern) != null || saved.Evidence.From <= pattern.To && pattern.From <= saved.Evidence.To);
                 if (row.Status == RecommendationStatus.Accepted && (relatedIssue || exact && current))
                 {
-                    reusable[pattern] = new(row);
+                    reusable[pattern] = new(row, Impacts: await Impacts(row, saved.Evidence, ct));
                     break;
                 }
                 if (!current) continue;
