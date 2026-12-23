@@ -68,16 +68,12 @@ public sealed partial class RecommendationWork
             throw new ApplicationException("STAFFING_NOT_READY", "Staffing approvals require database update V28.", 503);
         var id = await StoreId(ct);
         var floors = (await store.List<Floor>(f => f.SupermarketId == id, ct)).Select(f => f.FloorId).ToHashSet();
-        var counters = (await store.List<CheckoutCounter>(c => c.IsEnabled, ct)).ToLookup(c => c.ZoneId);
-        var specialties = await store.List<StaffSpecialty>(ct: ct);
+        var specialties = await store.List<StaffSpecialty>(s => s.Code == "SPC-02" || s.Code == "FLOOR_STAFF", ct);
         return (from zone in await store.List<Zone>(z => z.Status == "ACTIVE", ct)
                 where floors.Contains(zone.FloorId)
                 from specialty in specialties
-                let cashier = specialty.Code is "SPC-01" or "CASHIER"
-                let capacity = counters[zone.ZoneId].Count()
-                where cashier ? zone.ZoneType == "CHECKOUT" && capacity > 0 : specialty.Code is "SPC-02" or "FLOOR_STAFF"
                 orderby zone.Name, specialty.Name
-                select new StaffingOption(zone.ZoneId, zone.Name, specialty.SpecialtyId, specialty.Name, cashier ? capacity : null, zone.ZoneType == "CHECKOUT")).ToArray();
+                select new StaffingOption(zone.ZoneId, zone.Name, specialty.SpecialtyId, specialty.Name, null, zone.ZoneType == "CHECKOUT")).ToArray();
     }
 
     public Task<Guid> ApproveStaffing(Guid id, StaffingApproval request, CancellationToken ct)
@@ -103,7 +99,7 @@ public sealed partial class RecommendationWork
             if (option is null || request.RequiredStaff < 1 || request.RequiredStaff > option.Capacity
                 || (request.ZoneId != pattern.ZoneId && (row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage
                     || (await store.Find<Zone>(request.ZoneId, ct))?.ZoneType != "CHECKOUT")))
-                throw new ApplicationException("STAFFING_TARGET", "Check the zone, specialty and counter capacity.", 422);
+                throw new ApplicationException("STAFFING_TARGET", "Select Floor Staff in an eligible zone.", 422);
             var shift = UseCase.Found(await store.Find<Shift>(request.ShiftId, ct));
             if (shift.SupermarketId != storeId || shift.Status != WorkShiftStatus.Active || request.WorkDate.Year < 2000
                 || shift.WeekStart != ShiftRules.WeekStart(request.WorkDate)

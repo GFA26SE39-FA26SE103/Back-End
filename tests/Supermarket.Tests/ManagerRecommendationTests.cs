@@ -1074,7 +1074,7 @@ public sealed class ManagerRecommendationTests
     }
 
     [Fact]
-    public async Task StaffingRequiresDecisionAndCapacityAndNeverCreatesAssignments()
+    public async Task StaffingRequiresDecisionAndFloorStaffAndNeverCreatesAssignments()
     {
         var world = new World();
         var zone = world.Store.Values.OfType<Zone>().Single();
@@ -1082,7 +1082,8 @@ public sealed class ManagerRecommendationTests
         var shift = new Shift { ShiftId = Guid.NewGuid(), SupermarketId = world.Row.SupermarketId, WeekStart = new(2026, 11, 16),
             Status = "ACTIVE", StartTime = new(18, 0), EndTime = new(22, 0) };
         var cashier = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-01", Name = "Cashier" };
-        world.Store.Values.AddRange([shift, cashier, new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = zone.ZoneId, IsEnabled = true }]);
+        var support = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-02", Name = "Floor Staff" };
+        world.Store.Values.AddRange([shift, support, cashier, new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = zone.ZoneId, IsEnabled = true }]);
         foreach (var days in new[] { 1, 2 })
             world.History.Rows.Add(new(zone.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-days), Guid.NewGuid()));
         await using var factory = world.Factory();
@@ -1091,10 +1092,12 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(1, Assert.Single(world.Model.HistoricalSignals).Staffing?.EnabledCountersNow);
         Assert.Equal(new StaffingContext(1, 2, 0, 2), rec.Staffing);
         var path = $"{Route}/{rec.RecommendationId}";
-        var request = new StaffingApproval(shift.ShiftId, shift.WeekStart, zone.ZoneId, cashier.SpecialtyId, 1);
+        var request = new StaffingApproval(shift.ShiftId, shift.WeekStart, zone.ZoneId, support.SpecialtyId, 1);
+        var options = await manager.GetFromJsonAsync<StaffingOption[]>(Route + "/staffing-options");
+        Assert.Equal(support.SpecialtyId, Assert.Single(options!).SpecialtyId);
         Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
         (await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED"))).EnsureSuccessStatusCode();
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing", request with { RequiredStaff = 2 })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing", request with { SpecialtyId = cashier.SpecialtyId })).StatusCode);
         (await manager.PostAsJsonAsync(path + "/staffing", request)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
         Assert.Single(world.Store.Values.OfType<StaffingRequirement>());

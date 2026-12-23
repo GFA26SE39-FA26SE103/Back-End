@@ -27,7 +27,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v7";
+    private const string AdviceVersion = "manager-prevention-v8";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>

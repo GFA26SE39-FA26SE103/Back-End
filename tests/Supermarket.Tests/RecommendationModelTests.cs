@@ -53,6 +53,8 @@ public sealed class RecommendationModelTests
             Assert.True(root.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean());
             var instructions = root.GetProperty("instructions").GetString()!;
             Assert.Contains("for the Manager", instructions);
+            Assert.Contains("Never recommend adding cashiers", instructions);
+            Assert.Contains("propose adding Floor Staff to the shift", instructions);
             Assert.Contains("Never infer staff shortages from queue events alone", instructions);
             Assert.Contains("does not hand off work", instructions);
             Assert.Contains("Never call a single occurrence recurring", instructions);
@@ -60,6 +62,9 @@ public sealed class RecommendationModelTests
             Assert.Contains("null means no single shared hour", instructions);
             using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
             var signal = input.RootElement[0];
+            var prior = signal.GetProperty("staffing").GetProperty("priorImpact");
+            Assert.Equal(8, prior.GetProperty("before").GetDouble());
+            Assert.Equal(3, prior.GetProperty("after").GetDouble());
             Assert.Equal(19, signal.GetProperty("localHour").GetInt32());
             Assert.Equal(3, signal.GetProperty("daysWithRecords").GetInt32());
             Assert.Equal("EVENTS", signal.GetProperty("source").GetString());
@@ -75,7 +80,9 @@ public sealed class RecommendationModelTests
                 { new { type = "message", content = new[] { new { type = "output_text", text } } } } }) };
         })) { BaseAddress = new Uri("https://unit-test.invalid/v1/") };
         var model = new OpenAiRecommendationModel(http, Options.Create(new RecommendationAiOptions { ApiKey = "test-key", Model = "test-model" }), NullLogger<OpenAiRecommendationModel>.Instance);
-        var result = await model.DraftHistorical([new(0, "EVENTS", "LONG_QUEUE", "REVIEW_HISTORICAL_CHECKOUT_COVERAGE", 19, 5, 3, 7),
+        var result = await model.DraftHistorical([new(0, "EVENTS", "LONG_QUEUE", "REVIEW_HISTORICAL_CHECKOUT_COVERAGE", 19, 5, 3, 7,
+                new StaffingContext(1, 5, 1, 0, PriorImpact: new(new(2026, 12, 21), "Floor Staff", 1,
+                    "IMPROVED", new(2026, 12, 14), 19, 0, 1, 8, 3))),
             new(1, "INCIDENTS", "SPILL", "REVIEW_HISTORICAL_INCIDENT_PREVENTION", null, 3, 2, 7)], default);
 
         Assert.Equal("test-model", result.Model);
