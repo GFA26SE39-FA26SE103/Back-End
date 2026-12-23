@@ -398,6 +398,8 @@ Trong cùng siêu thị và tuần, giờ các Work Shift `ACTIVE` không đư�
 
 #### Optional planning helpers (2026-12-04)
 
+Manager staffing targets are separate from the publication minimum. `GET /api/schedule` includes the target's zoneId, specialtyId and current cashier capacity (null for floor support). Use `PATCH /api/schedule/requirements/{id}` with `{requiredStaff, expectedRequiredStaff}` to revise an approved total before the 24-hour cutoff. The target must still match the expected count. Cashier totals cannot exceed enabled counters. Camera presence is a separate live measurement. Editing or cancelling a target leaves assignments unchanged. Run suggestions again to fill any specialty shortfall after baseline coverage.
+
 All four endpoints below are Manager-only. They reuse the existing Shift, ShiftAssignment and StaffZoneAssignment tables; no database migration is needed. They do not publish schedules or send Staff notifications.
 
 | Route | Contract |

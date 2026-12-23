@@ -776,6 +776,12 @@ public sealed class ShiftPlanningTests
         w.Store.Values.Add(requirement);
         for (int i = 0; i < 2; i++)
             w.Store.Values.Add(new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = w.Checkout.ZoneId, IsEnabled = true });
+        var id = requirement.StaffingRequirementId;
+        await plan.UpdateStaffing(id, new(1, 2), default);
+        Assert.DoesNotContain((await plan.SuggestAssignments(new(Monday), default)).Assignments, a => a.Additional);
+        await Assert.ThrowsAsync<AppError>(() => plan.UpdateStaffing(id, new(3, 1), default));
+        await Assert.ThrowsAsync<AppError>(() => plan.UpdateStaffing(id, new(2, 2), default));
+        await plan.UpdateStaffing(id, new(2, 1), default);
         var preview = await plan.SuggestAssignments(new(Monday), default);
         Assert.NotEqual(before.Fingerprint, preview.Fingerprint);
         Assert.Single(preview.Assignments, a => a.Additional);

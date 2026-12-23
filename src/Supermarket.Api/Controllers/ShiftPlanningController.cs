@@ -34,6 +34,9 @@ public sealed class WorkShiftsController(ShiftPlanning planning) : ControllerBas
 [ApiController, Authorize, Route("api/schedule")]
 public sealed class ScheduleController(ShiftPlanning planning) : ControllerBase
 {
+    [HttpPatch("requirements/{id:guid}"), Authorize(Roles = AccessRoles.Manager)]
+    public Task<bool> UpdateRequirement(Guid id, StaffingChange request, CancellationToken ct) => planning.UpdateStaffing(id, request, ct);
+
     [HttpDelete("requirements/{id:guid}"), Authorize(Roles = AccessRoles.Manager)]
     public Task<bool> CancelRequirement(Guid id, CancellationToken ct) => planning.CancelStaffing(id, ct);
 

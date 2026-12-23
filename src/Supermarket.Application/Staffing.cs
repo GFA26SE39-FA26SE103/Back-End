@@ -3,8 +3,9 @@ using Supermarket.Domain;
 namespace Supermarket.Application;
 
 public sealed record StaffingApproval(Guid ShiftId, DateOnly WorkDate, Guid ZoneId, Guid SpecialtyId, int RequiredStaff);
+public sealed record StaffingChange(int RequiredStaff, int ExpectedRequiredStaff);
 public sealed record StaffingView(Guid Id, Guid RecommendationId, Guid ShiftId, DateOnly WorkDate, Guid ZoneId,
-    string ZoneName, string Specialty, int RequiredStaff, int Planned, int Published);
+    string ZoneName, string Specialty, int RequiredStaff, int Planned, int Published, Guid SpecialtyId, int? Capacity);
 public sealed record StaffingOption(Guid ZoneId, string ZoneName, Guid SpecialtyId, string Specialty, int? Capacity, bool Checkout);
 
 public sealed partial class RecommendationWork
@@ -145,8 +146,40 @@ public sealed partial class ShiftPlanning
         if (requirements.Length == 0) return [];
         var specialties = (await store.List<StaffSpecialty>(ct: ct)).ToDictionary(s => s.SpecialtyId);
         var zones = (await store.List<Zone>(ct: ct)).ToDictionary(z => z.ZoneId);
+        var counters = (await store.List<CheckoutCounter>(c => c.IsEnabled, ct)).ToLookup(c => c.ZoneId);
         return requirements.Select(r => new StaffingView(r.StaffingRequirementId, r.RecommendationId, r.ShiftId, r.WorkDate,
-            r.ZoneId, zones[r.ZoneId].Name, specialties[r.SpecialtyId].Name, r.RequiredStaff, Matching(context, r), Matching(context, r, true))).ToArray();
+            r.ZoneId, zones[r.ZoneId].Name, specialties[r.SpecialtyId].Name, r.RequiredStaff, Matching(context, r), Matching(context, r, true),
+            r.SpecialtyId, IsCashier(specialties[r.SpecialtyId]) ? counters[r.ZoneId].Count() : null)).ToArray();
+    }
+
+    public Task<bool> UpdateStaffing(Guid id, StaffingChange request, CancellationToken ct)
+    {
+        UseCase.Manager(current);
+        return store.Transaction(async () =>
+        {
+            var r = UseCase.Found(await store.Find<StaffingRequirement>(id, ct));
+            var shift = UseCase.Found(await store.Find<Shift>(r.ShiftId, ct));
+            var zone = UseCase.Found(await store.Find<Zone>(r.ZoneId, ct));
+            var specialty = UseCase.Found(await store.Find<StaffSpecialty>(r.SpecialtyId, ct));
+            if (r.Status != "APPROVED" || r.RequiredStaff != request.ExpectedRequiredStaff)
+                throw new ApplicationException("STAFFING_CHANGED", "Target changed. Refresh the schedule.", 409);
+            if (shift.Status != WorkShiftStatus.Active || shift.WeekStart != ShiftRules.WeekStart(r.WorkDate)
+                || zone.Status != "ACTIVE" || !ShiftRules.CanChange(calendar.Window(r.WorkDate, shift.StartTime, shift.EndTime).StartsAt, clock.UtcNow))
+                throw new ApplicationException("STAFFING_LOCKED", "This requirement is locked.", 409);
+            if (request.RequiredStaff < 1 || IsCashier(specialty) && (zone.ZoneType != "CHECKOUT"
+                || request.RequiredStaff > await store.Count<CheckoutCounter>(c => c.ZoneId == r.ZoneId && c.IsEnabled, ct)))
+                throw new ApplicationException("STAFFING_TARGET", "Check the target and enabled counters.", 422);
+            if (request.RequiredStaff == r.RequiredStaff) return true;
+            var before = System.Text.Json.JsonSerializer.Serialize(r);
+            r.RequiredStaff = request.RequiredStaff;
+            r.ApprovedAt = clock.UtcNow;
+            r.ApprovedBy = current.UserId;
+            await store.Update(r, ct);
+            await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), UserId = current.UserId, Action = "STAFFING_UPDATED",
+                EntityType = "StaffingRequirement", EntityId = id, ResultStatus = "SUCCESS", CreatedAt = clock.UtcNow,
+                OldValuesJson = before, NewValuesJson = System.Text.Json.JsonSerializer.Serialize(r) }, ct);
+            return true;
+        }, ct);
     }
 
     public Task<bool> CancelStaffing(Guid id, CancellationToken ct)
