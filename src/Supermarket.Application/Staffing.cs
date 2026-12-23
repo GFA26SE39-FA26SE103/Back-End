@@ -55,7 +55,8 @@ public sealed partial class RecommendationWork
             result[group.Records[0].RecordId] = new(counters[zone].Count(), counts.Length,
                 Math.Round(counts.Average(), 1), counts.Count(n => n == 0),
                 TrafficComparison.Compare(zone, group.Records.Select(r => r.RecordedAt), samples),
-                verified.Count == 0 ? null : Math.Round(verified.Average(), 1), verified.Count);
+                verified.Count == 0 ? null : Math.Round(verified.Average(), 1), verified.Count,
+                await PriorImpact(group.Evidence, ct));
         }
         return result;
     }

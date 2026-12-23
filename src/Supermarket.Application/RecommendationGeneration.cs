@@ -12,7 +12,7 @@ public sealed record HistoricalRecommendationSignal(int CandidateIndex, string S
     int? LocalHour, int RecordCount, int DaysWithRecords, int PeriodDays, StaffingContext? Staffing = null,
     OperationalAssessment? Assessment = null);
 public sealed record StaffingContext(int EnabledCountersNow, int SampleSize, double MeanScheduledStaff, int SamplesWithoutSchedule,
-    TrafficContext? Traffic = null, double? MeanCheckedInStaff = null, int VerifiedSamples = 0);
+    TrafficContext? Traffic = null, double? MeanCheckedInStaff = null, int VerifiedSamples = 0, StaffingImpact? PriorImpact = null);
 public sealed record HistoricalRecommendationDraft(int CandidateIndex, string Title, string Description);
 public sealed record HistoricalRecommendationDrafts(string Model, HistoricalRecommendationDraft[] Recommendations, string? ReasoningEffort = null);
 

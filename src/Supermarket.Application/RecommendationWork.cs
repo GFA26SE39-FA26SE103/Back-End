@@ -10,7 +10,7 @@ public sealed record RecommendationView(Guid RecommendationId, Guid? ZoneId, Gui
     string Title, string Description, string Status, DateTime GeneratedAt, DateTime? ExpiresAt,
     Guid? ReviewedByUserId, DateTime? ReviewedAt, RecommendationDisplayEvidence? Evidence = null,
     RecommendationGuidance? Guidance = null, HistoricalRecommendationEvidence? HistoricalEvidence = null, string? HistoricalModel = null,
-    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null, StaffingContext? Staffing = null);
+    string? DecisionReason = null, string? ReviewedByName = null, HistoricalSourceRecord[]? HistoricalRecords = null, StaffingContext? Staffing = null, StaffingImpact[]? Impacts = null);
 public sealed record RecommendationPage(RecommendationView[] Items, int Page, int PageSize, bool HasMore);
 public sealed record RecommendationEventEvidence(Guid EventId, DateTime ObservedAt, DateTime UpdatedAt, DateTime ValidUntil,
     RecommendationRuleEvidence? RuleBasis = null);
@@ -27,7 +27,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v6";
+    private const string AdviceVersion = "manager-prevention-v7";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>
@@ -253,7 +253,10 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
             && entry.EntityType == "Recommendation" && entry.Action == "RECOMMENDATION_DECISION"
             && entry.ResultStatus == "SUCCESS", ct)).OrderByDescending(entry => entry.CreatedAt).FirstOrDefault(entry => MatchesDecision(entry.NewValuesJson, row.Status));
         var reviewer = row.ReviewedByUserId is { } reviewerId ? await store.Find<UserAccount>(reviewerId, ct) : null;
-        return View(row, clock.UtcNow) with { DecisionReason = audit?.Reason, ReviewedByName = reviewer?.FullName };
+        var view = View(row, clock.UtcNow);
+        return view with { DecisionReason = audit?.Reason, ReviewedByName = reviewer?.FullName,
+            Impacts = row.Status == RecommendationStatus.Accepted && view.HistoricalEvidence is { } history
+                ? await Impacts(row, history, ct) : null };
     }
 
     private static bool MatchesDecision(string? json, string status)
