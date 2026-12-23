@@ -35,6 +35,7 @@ public sealed class ManagerAnalyticsTests
         {
             await Task.CompletedTask;
             var time = new DateTime(2026, 11, 1, 17, 5, 0, DateTimeKind.Utc);
+            if (time.AddDays(-7) >= window.FromUtc) yield return new(ZoneId, time.AddDays(-7), true);
             yield return new(ZoneId, time, true);
             yield return new(ZoneId, time.AddMinutes(10), false);
         }
@@ -70,11 +71,34 @@ public sealed class ManagerAnalyticsTests
         await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => service.Records(cell with { Hour = 24 }, default));
     }
 
+    [Theory]
+    [InlineData("Day", 6)]
+    [InlineData("Week", 2)]
+    [InlineData("Month", 1)]
+    public async Task HeatmapUsesStoreCalendar(string preset, int first)
+    {
+        var service = Service(new Queries());
+        var result = await service.Heatmap(new(), default, preset);
+        Assert.Equal(new DateOnly(2026, 11, first), result.Period.From);
+        Assert.Equal(new DateOnly(2026, 11, 6), result.Period.To);
+        await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            service.Heatmap(new(result.Period.From), default, preset));
+    }
+
+    [Fact]
+    public async Task DistinctMondaysStaySeparate()
+    {
+        var result = await Service(new Queries()).Heatmap(new(new DateOnly(2026, 10, 26)), default);
+        Assert.Equal(2, result.Cells.Length);
+        Assert.All(result.Cells, c => Assert.Equal(0, c.Weekday));
+        Assert.Equal(2, result.Cells.Select(c => c.Date).Distinct().Count());
+    }
+
     [Fact]
     public async Task HeatmapGroupsByStoreWeekdayAndSeparatesSources()
     {
         var result = await Service(new Queries()).Heatmap(new(), default);
-        Assert.Equal(new ActivityCell(ZoneId, 0, 0, 1, 1), Assert.Single(result.Cells));
+        Assert.Equal(new ActivityCell(ZoneId, 0, 0, 1, 1, new(2026, 11, 2)), Assert.Single(result.Cells));
         Assert.Equal(ZoneId, Assert.Single(result.Zones).ZoneId);
     }
 
