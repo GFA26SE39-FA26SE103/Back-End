@@ -23,6 +23,23 @@ public sealed class CameraSetup(ISetupStore store, ICurrentUser current, ICamera
         {
             var x = id is null ? new Camera { CameraId = Guid.NewGuid(), FloorId = floorId!.Value } : UseCase.Found(await store.Find<Camera>(id.Value, ct));
             UseCase.Found(await store.Find<Floor>(x.FloorId, ct));
+            var moving = id is not null && r.FloorId is { } targetId && targetId != x.FloorId;
+            List<CameraZoneMapping> zoneMappings = [];
+            List<CameraCheckoutMapping> checkoutMappings = [];
+            if (moving)
+            {
+                UseCase.Found(await store.Find<Floor>(r.FloorId!.Value, ct));
+                zoneMappings = await store.List<CameraZoneMapping>(m => m.CameraId == x.CameraId, ct);
+                checkoutMappings = await store.List<CameraCheckoutMapping>(m => m.CameraId == x.CameraId, ct);
+                var zoneIds = zoneMappings.Select(m => m.ZoneId).ToHashSet();
+                var counterIds = checkoutMappings.Select(m => m.CheckoutCounterId).ToHashSet();
+                foreach (var counter in await store.List<CheckoutCounter>(c => counterIds.Contains(c.CheckoutCounterId), ct))
+                    zoneIds.Add(counter.ZoneId);
+                if ((await store.List<MonitoringConfiguration>(m => zoneIds.Contains(m.ZoneId) && m.Status == "ACTIVE", ct)).Count > 0)
+                    throw new ApplicationException("MONITORING_ACTIVE", "Deactivate monitoring on the current floor before moving this camera.", 409);
+                if (!r.ClearFloorMappings && (x.MapX is not null || x.MapY is not null || x.MapRotationDeg is not null || zoneMappings.Count > 0 || checkoutMappings.Count > 0))
+                    throw new ApplicationException("CAMERA_FLOOR_CONFIRMATION_REQUIRED", "Moving this camera removes its floor position and all zone and checkout ROIs. The video source is preserved.", 409);
+            }
             x.Code = Rules.Text(r.Code, 50, "Code");
             UseCase.Unique((await store.List<Camera>(c => c.Code == x.Code && c.CameraId != x.CameraId, ct)).Count > 0);
             x.Name = Rules.Text(r.Name, 100, "Name");
@@ -39,6 +56,15 @@ public sealed class CameraSetup(ISetupStore store, ICurrentUser current, ICamera
             x.MapRotationDeg = r.MapRotationDeg;
             x.Status = r.Status;
             Rules.Camera(x);
+            if (moving)
+            {
+                foreach (var mapping in zoneMappings) await store.Remove(mapping, ct);
+                foreach (var mapping in checkoutMappings) await store.Remove(mapping, ct);
+                x.FloorId = r.FloorId!.Value;
+                x.MapX = null;
+                x.MapY = null;
+                x.MapRotationDeg = null;
+            }
             if (x.Status != "ACTIVE")
             {
                 var connection = (await store.List<CameraConnection>(c => c.CameraId == x.CameraId, ct)).SingleOrDefault();
