@@ -25,10 +25,9 @@ public sealed class IncidentDetection : TrackedEntity
     public Guid IncidentId { get; set; }
     public Guid CameraId { get; set; }
     public Guid ZoneId { get; set; }
-    public string DetectorCode { get; set; } = "";
     public Guid AiSessionId { get; set; }
     public Guid EpisodeId { get; set; }
-    public int TrackId { get; set; }
+    public int? TrackId { get; set; }
     public string DetectionMethod { get; set; } = "";
     public decimal Confidence { get; set; }
     public DateTime DetectedAt { get; set; }

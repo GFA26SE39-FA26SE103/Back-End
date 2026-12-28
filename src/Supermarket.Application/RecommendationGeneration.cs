@@ -38,7 +38,8 @@ public sealed class RecommendationEvidenceReader(ISetupStore store, IClock clock
             || (await store.List<MonitoringConfiguration>(c => c.ConfigId == rule.ConfigId, ct)).SingleOrDefault() is not { Status: "ACTIVE" } config || config.ZoneId != ev.ZoneId
             || (await store.List<OperationalEventType>(t => t.EventTypeId == ev.EventTypeId, ct)).SingleOrDefault() is not { Status: "ACTIVE" } type
             || !MonitoringPolicy.RuntimeDefinition(rule, type).Supported
-            || rule.WarningThreshold < 0 || rule.CriticalThreshold <= rule.WarningThreshold
+            || rule.WarningThreshold is not { } warning || rule.CriticalThreshold is not { } critical
+            || warning < 0 || critical <= warning
             || ev.MetricValue < (ev.Priority == "CRITICAL" ? rule.CriticalThreshold : rule.WarningThreshold)
             || !MatchesObservation(ev, rule, config)) return null;
 
@@ -47,7 +48,7 @@ public sealed class RecommendationEvidenceReader(ISetupStore store, IClock clock
         var policy = policies.SingleOrDefault();
         var now = clock.UtcNow;
         if (ev.LastObservedAt > now || now - ev.LastObservedAt >= MaxAge) return null;
-        return (new(type.Code, ev.Priority, ev.MetricValue, rule.ThresholdUnit, rule.WarningThreshold, rule.CriticalThreshold,
+        return (new(type.Code, ev.Priority, ev.MetricValue, rule.ThresholdUnit!, warning, critical,
             rule.SustainSec, policy?.PriorityCode), new(rule.RuleId, rule.UpdatedAt, config.ConfigId, config.UpdatedAt, ev.Priority,
             policy?.PolicyId, policy?.Version));
     }

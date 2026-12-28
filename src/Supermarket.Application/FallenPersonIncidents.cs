@@ -148,11 +148,11 @@ public sealed record IncidentDetectionView(Guid CameraId, string CameraName, Dat
 /// No MonitoringRule, OperationalEvent or StaffReport is involved. While a FALLEN_PERSON Incident of the same Camera and
 /// Zone is open, further episodes there do not create another Incident or Task.
 /// </summary>
-public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, IncidentSlaPolicyService incidentSla, TaskDispatch dispatch,
-    TaskNotifier notifier, IFallDetectionSchema schema)
+public sealed partial class FallenPersonIncidents(ISetupStore store, IClock clock, IncidentSlaPolicyService incidentSla, TaskDispatch dispatch,
+    TaskNotifier notifier, IFallDetectionSchema schema, IMonitoringSnapshotReader? snapshots = null)
 {
     public const string IncidentTypeCode = "FALLEN_PERSON", SourceType = "AI_DETECTION",
-        DetectorCode = "FALLEN_PERSON_POSE_V1", DetectedNotice = "FALLEN_PERSON_DETECTED";
+        DetectedNotice = "FALLEN_PERSON_DETECTED";
     private static readonly string[] EndedStatuses = ["CLOSED", "DISMISSED"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -193,14 +193,14 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
             var policyError = await AssignSla(incident, ct);
             await store.Add(incident, ct);
             await store.Add(new IncidentDetection { IncidentId = incident.IncidentId, CameraId = camera.CameraId, ZoneId = zone.ZoneId,
-                DetectorCode = DetectorCode, AiSessionId = batch.SessionId, EpisodeId = fall.EpisodeId, TrackId = fall.TrackId,
+                AiSessionId = batch.SessionId, EpisodeId = fall.EpisodeId, TrackId = fall.TrackId,
                 DetectionMethod = fall.Method, Confidence = Math.Round((decimal)Math.Clamp(fall.Confidence, 0, 1), 4),
                 DetectedAt = detectedAt, LastObservedAt = observedAt,
                 MetadataJson = JsonSerializer.Serialize(new { batch.ContinuityId, batch.Sequence, batch.SourceElapsedMs, fall.StartedElapsedMs,
                     fall.Bbox, batch.ConfigurationFingerprint, zone.ConfigId, configurationVersion = zone.ConfigVersion,
                     videoSourceType = camera.Connection.SourceType }, Json) }, ct);
             await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), Action = "CREATE_AI_INCIDENT", EntityType = "Incident",
-                EntityId = incident.IncidentId, Reason = DetectorCode, CreatedAt = now, ResultStatus = policyError is null ? "SUCCESS" : policyError,
+                EntityId = incident.IncidentId, Reason = IncidentTypeCode, CreatedAt = now, ResultStatus = policyError is null ? "SUCCESS" : policyError,
                 NewValuesJson = JsonSerializer.Serialize(new { entityName = incident.Title, cameraName, zone.ZoneName, incidentTypeCode = IncidentTypeCode, camera.CameraId, zone.ZoneId, fall.EpisodeId }, Json) }, ct);
 
             if (policyError is not null)
@@ -233,10 +233,11 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
 
     private async Task<Guid?> OpenIncident(Guid cameraId, Guid zoneId, CancellationToken ct)
     {
+        var typeId = (await store.List<IncidentType>(t => t.Code == IncidentTypeCode, ct)).Single().IncidentTypeId;
         var detections = await store.List<IncidentDetection>(d => d.CameraId == cameraId && d.ZoneId == zoneId, ct);
         if (detections.Count == 0) return null;
         var ids = detections.Select(d => d.IncidentId).ToList();
-        return (await store.List<Incident>(i => ids.Contains(i.IncidentId) && i.ClosedAt == null && !EndedStatuses.Contains(i.Status), ct))
+        return (await store.List<Incident>(i => ids.Contains(i.IncidentId) && i.IncidentTypeId == typeId && i.ClosedAt == null && !EndedStatuses.Contains(i.Status), ct))
             .Select(i => (Guid?)i.IncidentId).FirstOrDefault();
     }
 
@@ -259,6 +260,11 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
         var types = await store.List<TaskType>(t => t.TaskTypeId == mappedId, ct);
         if (types.Count != 1 || types[0].Status != "ACTIVE" || types[0].RequiredSpecialtyId == Guid.Empty) return null;
         var type = types[0];
+        return await DispatchResponse(incident, type, ct);
+    }
+
+    private async Task<WorkTask> DispatchResponse(Incident incident, TaskType type, CancellationToken ct, bool notifyCreated = false)
+    {
         var snapshot = IncidentSlaPolicyService.ReadSnapshot(incident.SlaSnapshotJson)
             ?? throw new ApplicationException("INCIDENT_SLA_POLICY_INVALID", "Incident SLA snapshot is unavailable.", 503);
         var task = new WorkTask { TaskId = Guid.NewGuid(), IncidentId = incident.IncidentId, ZoneId = incident.ZoneId,
@@ -267,9 +273,13 @@ public sealed class FallenPersonIncidents(ISetupStore store, IClock clock, Incid
             Priority = snapshot.PriorityCode, Status = WorkTaskStatus.Offered,
             SlaPolicyId = snapshot.PolicyId, SlaSnapshotJson = JsonSerializer.Serialize(snapshot, IncidentSlaPolicyService.JsonOptions),
             ResponseDeadlineAt = snapshot.ResponseDeadlineAt, ResolutionDeadlineAt = snapshot.ResolutionDeadlineAt };
-        // Incident-originated: always MANUAL Operator verification (§3.5.4).
         TaskVerificationRules.Initialize(task, type, snapshot.PriorityCode);
         await store.Add(task, ct);
+        if (notifyCreated)
+        {
+            var zone = await store.Find<Zone>(incident.ZoneId, ct);
+            await notifier.NotifyCreated(task, zone?.Name, ct);
+        }
         await dispatch.OfferIncidentTask(task, ct);
         return task;
     }

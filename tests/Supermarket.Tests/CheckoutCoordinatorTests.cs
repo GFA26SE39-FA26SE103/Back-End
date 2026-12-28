@@ -361,7 +361,7 @@ public sealed class CheckoutCoordinatorTests
         }
 
         private static MonitoringRuleSnapshot Rule(MonitoringRule rule, string code, string mode) => new(rule.RuleId,
-            null, code, code, mode, rule.ThresholdUnit, rule.WarningThreshold, rule.CriticalThreshold,
+            null, code, code, mode, rule.ThresholdUnit!, rule.WarningThreshold!.Value, rule.CriticalThreshold!.Value,
             rule.SustainSec, rule.CooldownSec, rule.EventTypeId, code, rule.ClearDurationSec, rule.OutcomeType, rule.ParametersJson);
 
         internal async Task Frame(int second)

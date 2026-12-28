@@ -10,11 +10,11 @@ public partial class MonitoringRule
     public Guid ConfigId { get; set; }
 
 
-    public decimal WarningThreshold { get; set; }
+    public decimal? WarningThreshold { get; set; }
 
-    public decimal CriticalThreshold { get; set; }
+    public decimal? CriticalThreshold { get; set; }
 
-    public string ThresholdUnit { get; set; } = null!;
+    public string? ThresholdUnit { get; set; }
 
     public int SustainSec { get; set; }
 
@@ -29,6 +29,8 @@ public partial class MonitoringRule
     public DateTime UpdatedAt { get; set; }
 
     public Guid? EventTypeId { get; set; }
+
+    public Guid? IncidentTypeId { get; set; }
 
     public string OutcomeType { get; set; } = null!;
 

@@ -6,11 +6,15 @@ public sealed partial class MonitoringSetup
 {
     private async Task<MonitoringReviewView> BuildReview(Guid zoneId, CancellationToken ct)
     {
+        if(runtimeQueries is not null) await runtimeQueries.EnsureSchema(ct);
         var zone = UseCase.Found(await store.Find<Zone>(zoneId, ct));
         var configuration = await Configuration(zoneId, ct);
         var rules = (await store.List<MonitoringRule>(r => r.ConfigId == configuration.ConfigId, ct)).ToArray();
         if (rules.Length > 32) throw new ApplicationException("TOO_MANY_RULES", "A configuration supports at most 32 rules.");
         var eventTypes = (await store.List<OperationalEventType>(ct: ct)).ToDictionary(t => t.EventTypeId);
+        var incidentTypes = rules.Any(r => r.OutcomeType == "INCIDENT")
+            ? (await store.List<IncidentType>(ct: ct)).ToDictionary(t => t.IncidentTypeId) : new Dictionary<Guid, IncidentType>();
+        var hazardIssues = await HazardDependencies(rules, ct);
         var checkoutRules = rules.Where(r => r.Enabled && r.OutcomeType == "OPERATIONAL_EVENT"
             && r.EventTypeId is { } id && MonitoringPolicy.UsesCheckoutRuntime(eventTypes.GetValueOrDefault(id)?.Code, zone.ZoneType)).ToArray();
         var genericRules = rules.Except(checkoutRules).ToArray();
@@ -25,9 +29,9 @@ public sealed partial class MonitoringSetup
             var connection = (await store.List<CameraConnection>(c => c.CameraId == cameraId, ct)).SingleOrDefault();
             if (connection is not null) connections[cameraId] = connection;
         }
-        var view = ConfigurationView(configuration, rules, eventTypes);
+        var view = ConfigurationView(configuration, rules, eventTypes, incidentTypes);
         if (checkoutRules.Length == 0)
-            return EvaluateReview(zone, view, rules, eventTypes, mappings, cameras, connections);
+            return EvaluateReview(zone, view, rules, eventTypes, mappings, cameras, connections, incidentTypes, hazardIssues);
 
         var issues = new List<MonitoringIssue>();
         var snapshots = new List<MonitoringRuleSnapshot>();
@@ -38,7 +42,7 @@ public sealed partial class MonitoringSetup
             catch (DomainException e) { issues.Add(new(e.Code, $"{type.Name}: {e.Message}")); }
             var definition = MonitoringPolicy.CheckoutRuntimeDefinition(rule, type);
             snapshots.Add(new(rule.RuleId, null, type.Code, type.Name, definition.Mode, definition.Unit,
-                rule.WarningThreshold, rule.CriticalThreshold, rule.SustainSec, rule.CooldownSec,
+                rule.WarningThreshold??0, rule.CriticalThreshold??0, rule.SustainSec, rule.CooldownSec,
                 type.EventTypeId, type.Code, rule.ClearDurationSec, rule.OutcomeType, rule.ParametersJson));
         }
         CheckoutSnapshotPreparation.Prepared checkoutReview;
@@ -51,7 +55,7 @@ public sealed partial class MonitoringSetup
             checkoutReview = new([], [], new Dictionary<Guid, CameraConnection>(), [new(e.Code, e.Message)], "");
         }
         issues.AddRange(checkoutReview.Issues);
-        var generic = hasGenericRules ? EvaluateReview(zone, view, genericRules, eventTypes, mappings, cameras, connections) : null;
+        var generic = hasGenericRules ? EvaluateReview(zone, view, genericRules, eventTypes, mappings, cameras, connections, incidentTypes, hazardIssues) : null;
         if (generic is not null) issues.AddRange(generic.Issues);
         var cameraViews = (generic?.Cameras ?? []).Concat(checkoutReview.Cameras).GroupBy(c => c.CameraId).Select(g =>
         {
@@ -69,9 +73,11 @@ public sealed partial class MonitoringSetup
     // Dashboard and activation share saved-data readiness. Operational health is reported separately.
     internal static MonitoringReviewView EvaluateReview(Zone zone, MonitoringConfigurationView configuration,
         MonitoringRule[] rules, IReadOnlyDictionary<Guid, OperationalEventType> eventTypes, IEnumerable<CameraZoneMapping> mappings,
-        IReadOnlyDictionary<Guid, Camera> cameraRecords, IReadOnlyDictionary<Guid, CameraConnection> connections)
+        IReadOnlyDictionary<Guid, Camera> cameraRecords, IReadOnlyDictionary<Guid, CameraConnection> connections,
+        IReadOnlyDictionary<Guid, IncidentType>? incidentTypes = null, IEnumerable<MonitoringIssue>? hazardIssues = null)
     {
         var issues = new List<MonitoringIssue>();
+        if (hazardIssues is not null) issues.AddRange(hazardIssues);
         if (zone.Status != "ACTIVE") issues.Add(new("ZONE_INACTIVE", "Activate the zone before monitoring."));
         try { MonitoringPolicy.Confidence(configuration.ConfidenceThreshold); }
         catch (DomainException e) { issues.Add(new(e.Code, e.Message)); }
@@ -79,6 +85,14 @@ public sealed partial class MonitoringSetup
         if (enabled.Length == 0) issues.Add(new("NO_ENABLED_RULES", "Enable at least one supported AI rule."));
         foreach (var rule in enabled)
         {
+            if (rule.OutcomeType == "INCIDENT")
+            {
+                var incident = rule.IncidentTypeId is { } incidentId ? incidentTypes?.GetValueOrDefault(incidentId) : null;
+                if (incident is null) { issues.Add(new("INCIDENT_TYPE_MISSING", "A rule's incident type no longer exists.")); continue; }
+                try { HazardRulePolicy.Validate(rule, incident, configuration.ConfidenceThreshold); }
+                catch (DomainException e) { issues.Add(new(e.Code, $"{incident.Name}: {e.Message}")); }
+                continue;
+            }
             if(rule.OutcomeType!="OPERATIONAL_EVENT") { issues.Add(new("MONITORING_OUTCOME_INVALID", "Monitoring rules must target operational events.")); continue; }
             var type = rule.EventTypeId is { } eventTypeId ? eventTypes.GetValueOrDefault(eventTypeId) : null;
             if (type is null) { issues.Add(new("OPERATIONAL_EVENT_TYPE_MISSING", "A rule's operational event type no longer exists.")); continue; }
@@ -98,6 +112,38 @@ public sealed partial class MonitoringSetup
         if (cameras.Any(c => c.SourceType == "RECORDED")) warnings.Add("Recorded video is a controlled test source, not live operational CCTV.");
         warnings.Add("Activation requests backend-owned monitoring. Check runtime separately; an ACTIVE configuration does not guarantee usable measurements.");
         return new(configuration, StoreSetup.View(zone), cameras, issues.ToArray(), warnings.ToArray(), issues.Count == 0);
+    }
+
+    private async Task<MonitoringIssue[]> HazardDependencies(MonitoringRule[] rules, CancellationToken ct)
+    {
+        var issues = new List<MonitoringIssue>();
+        foreach (var id in rules.Where(r => r.Enabled && r.OutcomeType == "INCIDENT" && r.IncidentTypeId is not null)
+            .Select(r => r.IncidentTypeId!.Value).Distinct())
+        {
+            var policies = await store.List<SlaPolicy>(p => p.IsEnabled && p.ProblemDomain == "INCIDENT" && p.IncidentTypeId == id, ct);
+            if (policies.Count != 1)
+                issues.Add(new(policies.Count == 0 ? "INCIDENT_SLA_POLICY_MISSING" : "INCIDENT_SLA_POLICY_AMBIGUOUS",
+                    "Each enabled hazard rule requires exactly one enabled incident SLA policy."));
+            else
+            {
+                var p = policies[0];
+                if (p.PolicyId == Guid.Empty || p.Version <= 0 || p.PriorityCode is not ("LOW" or "MEDIUM" or "HIGH" or "CRITICAL")
+                    || p.ResponseTargetSec <= 0 || p.ResolutionTargetSec < p.ResponseTargetSec
+                    || p.OfferTimeoutSec <= 0 || p.WarningPercent is <= 0 or >= 100)
+                    issues.Add(new("INCIDENT_SLA_POLICY_INVALID", "The hazard incident SLA policy is invalid."));
+            }
+            var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == id, ct);
+            var ids = links.Select(m => m.TaskTypeId).Distinct().ToArray();
+            if (ids.Length is 0 or > 8)
+            {
+                issues.Add(new("TASK_TYPE_MISSING_OR_AMBIGUOUS", "A hazard incident requires 1–8 mapped active response task types."));
+                continue;
+            }
+            var types = await store.List<TaskType>(t => ids.Contains(t.TaskTypeId), ct);
+            if (types.Count != ids.Length || types.Any(t => t.Status != "ACTIVE" || t.RequiredSpecialtyId == Guid.Empty))
+                issues.Add(new("TASK_TYPE_MISSING_OR_AMBIGUOUS", "Activate every mapped hazard response task type and correct its specialty."));
+        }
+        return issues.ToArray();
     }
 
     internal static MonitoringCameraView[] MappedCameras(Zone zone, IEnumerable<CameraZoneMapping> mappings,

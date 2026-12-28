@@ -5,12 +5,14 @@ using Supermarket.Domain;
 namespace Supermarket.Application;
 
 public sealed class MonitoringSnapshotReader(ISetupStore store,CheckoutMonitoringOptions? checkoutOptions=null,
-    ICheckoutSchema? checkoutSchema=null,ICheckoutConfigurationQueries? checkoutQueries=null):IMonitoringSnapshotReader
+    ICheckoutSchema? checkoutSchema=null,ICheckoutConfigurationQueries? checkoutQueries=null,
+    IMonitoringIncidentQueries? runtimeQueries=null):IMonitoringSnapshotReader
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private readonly CheckoutMonitoringOptions checkout=checkoutOptions??new();
     public async Task<MonitoringCameraSnapshot[]> ReadAll(CancellationToken ct)
     {
+        if(runtimeQueries is not null) await runtimeQueries.EnsureSchema(ct);
         var grouped=new Dictionary<Guid,(CameraConnection Connection,List<MonitoringZoneSnapshot> Zones,List<CheckoutMappingSnapshot> Checkouts,List<string> CheckoutVersions)>();
         var configurations=await store.List<MonitoringConfiguration>(c=>c.Status=="ACTIVE",ct);
         var checkoutZones=new HashSet<Guid>();
@@ -33,14 +35,26 @@ public sealed class MonitoringSnapshotReader(ISetupStore store,CheckoutMonitorin
                     if(eventType?.Code=="EXCESSIVE_WAIT" && zone.ZoneType!="CHECKOUT") issue??="CHECKOUT_ZONE_REQUIRED";
                     if(eventType is not null) try { MonitoringPolicy.ValidateForActivation(rule,eventType); } catch(DomainException e) { issue??=e.Code; }
                     var checkoutRule=MonitoringPolicy.UsesCheckoutRuntime(eventType?.Code,zone.ZoneType);
-                    var definition=eventType is null ? new RuntimeMeasurementDefinition("UNSUPPORTED",rule.ThresholdUnit,false,"Operational event type unavailable.")
+                    var definition=eventType is null ? new RuntimeMeasurementDefinition("UNSUPPORTED",rule.ThresholdUnit??"",false,"Operational event type unavailable.")
                         : checkoutRule ? MonitoringPolicy.CheckoutRuntimeDefinition(rule,eventType) : MonitoringPolicy.RuntimeDefinition(rule,eventType);
                     var snapshot=new MonitoringRuleSnapshot(rule.RuleId,null,eventType?.Code??"UNKNOWN",eventType?.Name??"Unknown event type",definition.Mode,definition.Unit,
-                        rule.WarningThreshold,rule.CriticalThreshold,rule.SustainSec,rule.CooldownSec,rule.EventTypeId,eventType?.Code??"",
+                        rule.WarningThreshold??0,rule.CriticalThreshold??0,rule.SustainSec,rule.CooldownSec,rule.EventTypeId,eventType?.Code??"",
                         rule.ClearDurationSec,rule.OutcomeType,rule.ParametersJson);
                     if(checkoutRule)
                     { checkoutRules.Add(rule); checkoutSnapshots.Add(snapshot); }
                     else rules.Add(snapshot);
+                    continue;
+                }
+                if (rule.OutcomeType == "INCIDENT")
+                {
+                    var type = rule.IncidentTypeId is { } incidentId ? await store.Find<IncidentType>(incidentId, ct) : null;
+                    if (type is null) issue ??= "INCIDENT_TYPE_UNAVAILABLE";
+                    else try { HazardRulePolicy.Validate(rule, type, configuration.ConfidenceThreshold); }
+                        catch (DomainException e) { issue ??= e.Code; }
+                    // Kept in Rules for transport, never an input to the scalar event evaluator.
+                    rules.Add(new(rule.RuleId, rule.IncidentTypeId, type?.Code??"UNKNOWN", type?.Name??"Unknown incident type",
+                        HazardRulePolicy.Mode(type?.Code)??"UNSUPPORTED", "", 0, 0, rule.SustainSec, rule.CooldownSec,
+                        ClearDurationSec: rule.ClearDurationSec, OutcomeType: "INCIDENT", ParametersJson: rule.ParametersJson));
                     continue;
                 }
                 issue??="MONITORING_OUTCOME_INVALID";

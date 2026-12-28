@@ -10,7 +10,7 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
 {
     private const int MaxFallEvidenceBytes=4*1024*1024;
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) { PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower };
-    private static readonly HashSet<string> Codes=["AI_SESSION_CAPACITY","AI_SESSION_OWNER_MISMATCH","AI_SESSION_MONITORING_OWNED","AI_SERVICE_UNAUTHORIZED","AI_REQUEST_INVALID","AI_PREVIEW_NOT_RUNNING","AI_PREVIEW_FAILED","AI_SOURCE_TIME_INVALID","AI_RECORDED_VIDEO_INVALID","AI_RECORDED_VIDEO_DOWNLOAD_FAILED","CAMERA_STREAM_UNAVAILABLE"];
+    private static readonly HashSet<string> Codes=["AI_SESSION_CAPACITY","AI_SESSION_OWNER_MISMATCH","AI_SESSION_MONITORING_OWNED","AI_SERVICE_UNAUTHORIZED","AI_REQUEST_INVALID","AI_PREVIEW_NOT_RUNNING","AI_PREVIEW_FAILED","AI_SOURCE_TIME_INVALID","AI_RECORDED_VIDEO_INVALID","AI_RECORDED_VIDEO_DOWNLOAD_FAILED","CAMERA_STREAM_UNAVAILABLE","AI_HAZARD_DETECTION_UNAVAILABLE","AI_HAZARD_VERIFICATION_UNAVAILABLE"];
     private readonly AiPreviewOptions options=configured.Value;
     public Task<AiPreviewStatusView> Start(MonitoringCameraSnapshot snapshot,Guid ownerId,CancellationToken ct)
     {
@@ -38,12 +38,38 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
             var falls=fallSwitch.Parameters;
             body["fall_detection"]=new { sustain_seconds=falls.SustainSeconds,clear_seconds=falls.ClearSeconds,min_confidence=falls.MinConfidencePercent/100.0 };
         }
+        AddHazards(body,snapshot);
         // Do not add new fields to legacy v1 requests: the existing AI contract is strict.
         if(checkouts.Length>0) body["checkout_mappings"]=checkouts.Select(m=>new { mapping_id=m.MappingId,counter_id=m.CounterId,
             zone_id=m.ZoneId,config_id=m.ConfigId,config_version=m.ConfigVersion,mapping_version=m.MappingVersion,
             lane_roi=m.LaneRoi,staff_roi=m.StaffRoi,service_roi=m.ServiceRoi,
             is_queue_source=m.IsQueueSource,confidence=m.Confidence }).ToArray();
         return Send<AiPreviewStatusView>(HttpMethod.Post,$"/monitoring/sessions/{snapshot.CameraId}/start",body,null,ct);
+    }
+    private static void AddHazards(Dictionary<string,object?> body,MonitoringCameraSnapshot snapshot)
+    {
+        var zones=new List<object>();
+        object? firstObstruction=null, firstSpill=null;
+        var obstructionConfidence=1.0;
+        foreach(var zone in snapshot.Zones)
+        {
+            object? obstruction=null,spill=null;
+            foreach(var rule in zone.Rules.Where(r=>r.OutcomeType=="INCIDENT"))
+            {
+                using var json=JsonDocument.Parse(rule.ParametersJson??"{}");
+                var root=json.RootElement;
+                double Number(string key,double fallback)=>root.TryGetProperty(key,out var v)&&v.TryGetDouble(out var n)?n:fallback;
+                var confidence=Number("minConfidence",(double)zone.Confidence);
+                if(rule.Code=="PATHWAY_OBSTRUCTION") { obstructionConfidence=Math.Min(obstructionConfidence,confidence); obstruction=new { min_confidence=confidence,min_block_ratio=Number("minBlockRatio",.3),
+                    sustain_seconds=rule.SustainSec,clear_seconds=rule.ClearDurationSec??10 }; }
+                if(rule.Code=="SPILL_BROKEN_EQUIPMENT") spill=new { min_confidence=confidence,sustain_seconds=rule.SustainSec,clear_seconds=rule.ClearDurationSec??10,
+                    diff_threshold=(int)Number("diffThreshold",22),reference_version=(int)Number("referenceVersion",0) };
+            }
+            if(obstruction is null && spill is null) continue;
+            firstObstruction??=obstruction; firstSpill??=spill;
+            zones.Add(new { zone_id=zone.ZoneId,obstruction,floor_change=spill });
+        }
+        if(zones.Count>0) body["hazard_detection"]=new { obstruction=firstObstruction is null?null:new { min_confidence=obstructionConfidence },floor_change=firstSpill,zone_settings=zones };
     }
     public async Task<AiMeasurementPage> Read(Guid cameraId,Guid ownerId,Guid? afterSessionId,long afterSequence,int limit,CancellationToken ct)
     {
@@ -73,6 +99,14 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
                 || f.ConfigVersion.Kind!=DateTimeKind.Utc || f.TrackId<1 || f.State is not ("FALLEN" or "CLEARED") || f.Method is not ("POSE" or "BOX")
                 || f.StartedElapsedMs<0 || !double.IsFinite(f.Confidence) || f.Confidence is <0 or >1
                 || f.Bbox is not { Length: 4 } || f.Bbox.Any(v=>!double.IsFinite(v) || v is <0 or >1))) throw Invalid();
+            var hazards=batch.Hazards??[];
+            if(hazards.Length>64 || hazards.Any(h=>h is null || h.ZoneId==Guid.Empty || h.ConfigId==Guid.Empty || h.EpisodeId==Guid.Empty
+                || h.ConfigVersion.Kind!=DateTimeKind.Utc || h.Kind is not ("OBSTRUCTION" or "FLOOR_CHANGE" or "SPILL") || h.State is not ("ACTIVE" or "CLEARED")
+                || h.StartedElapsedMs<0 || h.OpenedElapsedMs<h.StartedElapsedMs || h.State=="ACTIVE" && h.OpenedElapsedMs>batch.SourceElapsedMs
+                || !double.IsFinite(h.Confidence) || h.Confidence is <0 or >1 || h.Label is null || h.Label.Length is <1 or >60
+                || h.Bbox is not { Length:4 } || h.Bbox.Any(v=>!double.IsFinite(v) || v is <0 or >1) || h.Bbox[0]>=h.Bbox[2] || h.Bbox[1]>=h.Bbox[3]
+                || h.BlockRatio is {} ratio && (!double.IsFinite(ratio) || ratio is <0 or >1)
+                || h.EndReason?.Length>40 || h.VerificationReason?.Length>300)) throw Invalid();
             previous=batch.Sequence;
         }
         return page with { ErrorCode=page.ErrorCode is null?null:Codes.Contains(page.ErrorCode)?page.ErrorCode:"AI_MEASUREMENT_INVALID" };
@@ -115,6 +149,31 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
                || response.Content.Headers.ContentLength is > MaxFallEvidenceBytes) return null;
             var bytes=await response.Content.ReadAsByteArrayAsync(ct);
             return bytes.Length is > 3 and <= MaxFallEvidenceBytes && bytes[0]==0xFF && bytes[1]==0xD8 ? bytes : null;
+        }
+        catch(HttpRequestException) { return null; }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested) { return null; }
+    }
+    public async Task<byte[]?> HazardEvidence(Guid cameraId,Guid ownerId,Guid episodeId,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,$"/monitoring/sessions/{cameraId}/hazards/{episodeId}/evidence");
+        request.Headers.TryAddWithoutValidation("X-AI-Monitoring-Owner",ownerId.ToString());
+        if(!string.IsNullOrEmpty(options.InternalServiceKey)) request.Headers.TryAddWithoutValidation("X-AI-Service-Key",options.InternalServiceKey);
+        try
+        {
+            using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+            if(!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType!="image/jpeg"
+                || response.Content.Headers.ContentLength is > MaxFallEvidenceBytes) return null;
+            await using var stream=await response.Content.ReadAsStreamAsync(ct);
+            using var output=new MemoryStream();
+            var buffer=new byte[8192];
+            int count;
+            while((count=await stream.ReadAsync(buffer,ct))>0)
+            {
+                if(output.Length+count>MaxFallEvidenceBytes) return null;
+                output.Write(buffer,0,count);
+            }
+            var bytes=output.ToArray();
+            return bytes.Length>3 && bytes[0]==0xFF && bytes[1]==0xD8 ? bytes : null;
         }
         catch(HttpRequestException) { return null; }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested) { return null; }

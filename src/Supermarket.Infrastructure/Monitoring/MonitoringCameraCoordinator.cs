@@ -160,7 +160,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         {
                             var measurement=batch.Zones.SingleOrDefault(z=>z.ZoneId==zone.ZoneId && z.ConfigId==zone.ConfigId && z.ConfigVersion==zone.ConfigVersion)
                                 ?? throw new AppError("AI_MEASUREMENT_INVALID","AI returned an incomplete configuration measurement.",503);
-                            foreach(var rule in zone.Rules)
+                            foreach(var rule in zone.Rules.Where(r=>r.OutcomeType=="OPERATIONAL_EVENT"))
                             {
                                 var state=job.RuleStates.GetValueOrDefault(rule.RuleId)??new RuleEvaluationState();
                                 // A partially committed frame is replayed at the global cursor.
@@ -198,6 +198,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         }
                         if(hasCheckout) checkout?.Observe(snapshot,batch,checkoutUsable);
                         if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
+                        if(batch.Hazards is { Length: >0 } hazards) await ObserveHazards(services,ai,job,snapshot,batch,hazards,ct);
                         await TrafficAccumulator.Save(services, job.Traffic.Observe(snapshot, batch), ct);
                         job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt; job.LastBatch=batch;
                     }
@@ -248,6 +249,44 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     /// repeated FALLEN frames of a handled episode are skipped. A failure never stops queue/crowd monitoring: the
     /// episode stays unhandled and the next FALLEN frame retries it.
     /// </summary>
+    private static async Task ObserveHazards(IServiceProvider services,IAiMonitoringClient ai,Job job,MonitoringCameraSnapshot snapshot,
+        AiMeasurementBatch batch,AiHazardObservation[] hazards,CancellationToken ct)
+    {
+        var writer=services.GetRequiredService<FallenPersonIncidents>();
+        foreach(var hazard in hazards)
+        {
+            if(hazard.Kind=="FLOOR_CHANGE")
+            {
+                var pending=snapshot.Zones.SingleOrDefault(z=>z.ZoneId==hazard.ZoneId)?.Rules.SingleOrDefault(r=>r.OutcomeType=="INCIDENT" && r.Mode=="SPILL");
+                if(pending is not null) job.RuleViews[pending.RuleId]=new(pending.RuleId,pending.Code,pending.Name,pending.Mode,pending.Unit,0,0,pending.SustainSec,pending.CooldownSec,
+                    pending.ClearDurationSec??10,null,0,0,0,hazard.State=="CLEARED"?"OBSERVATION_ENDED":"HAZARD_UNVERIFIED");
+                continue;
+            }
+            var result=await writer.Observe(snapshot,batch,hazard,ct);
+            if(result.Outcome==FallIncidentOutcome.Unavailable)
+                throw new AppError(result.Reason??"HAZARD_UNAVAILABLE","Hazard monitoring is unavailable; check the schema and configuration.",503);
+            var evidenceUnavailable=false;
+            if(result.IncidentId is {} incidentId && (result.Outcome==FallIncidentOutcome.Created || result.Reason=="EVIDENCE_PENDING"))
+            {
+                try
+                {
+                    if(services.GetService<ITaskEvidenceStorage>() is {} storage && await ai.HazardEvidence(snapshot.CameraId,job.OwnerId,hazard.EpisodeId,ct) is {} jpeg)
+                    {
+                        using var content=new MemoryStream(jpeg,writable:false);
+                        var stored=await storage.Save(incidentId,content,"hazard-evidence.jpg","image/jpeg",jpeg.Length,ct);
+                        await writer.AttachEvidence(incidentId,stored.Token,ct);
+                    }
+                    else evidenceUnavailable=true;
+                }
+                catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
+                catch(Exception) { evidenceUnavailable=true; } // Retry on the next active sample; never undo a dispatched response.
+            }
+            var zone=snapshot.Zones.SingleOrDefault(z=>z.ZoneId==hazard.ZoneId);
+            var rule=zone?.Rules.SingleOrDefault(r=>r.OutcomeType=="INCIDENT" && r.Mode==hazard.Kind);
+            if(rule is not null) job.RuleViews[rule.RuleId]=new(rule.RuleId,rule.Code,rule.Name,rule.Mode,rule.Unit,0,0,rule.SustainSec,rule.CooldownSec,
+                rule.ClearDurationSec??10,null,0,0,0,evidenceUnavailable?"HAZARD_EVIDENCE_UNAVAILABLE":result.Reason??(hazard.State=="ACTIVE"?"HAZARD_DETECTED":"OBSERVATION_ENDED"),result.IncidentId);
+        }
+    }
     private static async Task ObserveFalls(IServiceProvider services,IAiMonitoringClient ai,Job job,MonitoringCameraSnapshot snapshot,
         AiMeasurementBatch batch,AiFallObservation[] falls,CancellationToken ct)
     {

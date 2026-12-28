@@ -10,7 +10,8 @@ public sealed partial class MonitoringSetup(ISetupStore store, ICurrentUser curr
         UseCase.Admin(current);
         return (await store.List<IncidentType>(ct: ct)).OrderBy(t => t.Code)
             .Select(t => new IncidentTypeView(t.IncidentTypeId, t.Code, t.Name, t.Description,
-                "STAFF_REPORTED", null, t.Status, true, null, null, null, null, null,
+                "STAFF_REPORTED",
+                HazardRulePolicy.Mode(t.Code), t.Status, HazardRulePolicy.Mode(t.Code) is null || t.Status == "ACTIVE", null, null, null, null, null,
                 t.RequiresBeforePhoto)).ToArray();
     }
     public async Task<MonitoringEventTypeView[]> EventTypes(CancellationToken ct)
@@ -39,6 +40,7 @@ public sealed partial class MonitoringSetup(ISetupStore store, ICurrentUser curr
     public async Task<MonitoringConfigurationView> Get(Guid zoneId, CancellationToken ct)
     {
         UseCase.Admin(current);
+        if(runtimeQueries is not null) await runtimeQueries.EnsureSchema(ct);
         UseCase.Found(await store.Find<Zone>(zoneId, ct));
         return await View(await Configuration(zoneId, ct), ct);
     }
@@ -59,12 +61,35 @@ public sealed partial class MonitoringSetup(ISetupStore store, ICurrentUser curr
             Rules.Require(input.Length > 0, "RULES_REQUIRED", "Add at least one operational event rule before saving the AI configuration.");
             Rules.Require(input.Length <= 32, "TOO_MANY_RULES", "A configuration supports at most 32 rules.");
             Rules.Require(input.All(r => r is not null), "INVALID_RULE", "Rules cannot contain null entries.");
-            Rules.Require(input.Select(r => r.EventTypeId).Distinct().Count() == input.Length, "DUPLICATE_RULE", "Only one rule per event type is allowed.");
+            Rules.Require(input.Select(r => (r.OutcomeType, Target: r.OutcomeType == "INCIDENT" ? r.IncidentTypeId : r.EventTypeId))
+                .Distinct().Count() == input.Length, "DUPLICATE_RULE", "Only one rule per outcome and target type is allowed.");
             var configuration = existing ?? new MonitoringConfiguration { ConfigId = Guid.NewGuid(), ZoneId = zoneId, CreatedByUserId = current.UserId };
             var oldRules = existing is null ? new List<MonitoringRule>() : await store.List<MonitoringRule>(r => r.ConfigId == configuration.ConfigId, ct);
             var prepared = new List<(MonitoringRule Rule, bool IsNew)>();
             foreach (var r in input)
             {
+                Rules.Require(r.OutcomeType is "OPERATIONAL_EVENT" or "INCIDENT", "INVALID_RULE_TARGET", "Select an operational event or incident outcome.");
+                if (r.OutcomeType == "INCIDENT")
+                {
+                    Rules.Require(r.EventTypeId == Guid.Empty && r.IncidentTypeId is not null && r.IncidentTypeId != Guid.Empty,
+                        "INVALID_RULE_TARGET", "An incident rule requires only an incident type target.");
+                    var incidentType = UseCase.Found(await store.Find<IncidentType>(r.IncidentTypeId!.Value, ct));
+                    Rules.Require(incidentType.Status == "ACTIVE", "INCIDENT_TYPE_INACTIVE", "An inactive incident type cannot be added to monitoring.");
+                    Rules.Require(r.WarningExitThreshold is null && r.CriticalExitThreshold is null,
+                        "INVALID_HAZARD_THRESHOLDS", "Hazard rules do not use scalar exit thresholds.");
+                    var previous = oldRules.SingleOrDefault(x => x.OutcomeType == "INCIDENT" && x.IncidentTypeId == r.IncidentTypeId);
+                    var hazard = new MonitoringRule { RuleId = previous?.RuleId ?? Guid.NewGuid(), ConfigId = configuration.ConfigId,
+                        OutcomeType = "INCIDENT", IncidentTypeId = incidentType.IncidentTypeId,
+                        WarningThreshold = r.WarningThreshold, CriticalThreshold = r.CriticalThreshold, ThresholdUnit = r.ThresholdUnit,
+                        SustainSec = r.SustainSec, CooldownSec = r.CooldownSec, ClearDurationSec = r.ClearDurationSec,
+                        Enabled = r.Enabled, ParametersJson = r.ParametersJson,
+                        CreatedAt = previous?.CreatedAt ?? default, UpdatedAt = previous?.UpdatedAt ?? default };
+                    HazardRulePolicy.Validate(hazard, incidentType, request.ConfidenceThreshold);
+                    prepared.Add((hazard, previous is null));
+                    continue;
+                }
+                Rules.Require(r.EventTypeId != Guid.Empty && r.IncidentTypeId is null,
+                    "INVALID_RULE_TARGET", "An operational event rule requires only an event type target.");
                 var eventType = UseCase.Found(await store.Find<OperationalEventType>(r.EventTypeId, ct));
                 Rules.Require(eventType.Status == "ACTIVE", "OPERATIONAL_EVENT_TYPE_INACTIVE", "An inactive event type cannot be added to monitoring.");
                 var old = oldRules.SingleOrDefault(x => x.OutcomeType=="OPERATIONAL_EVENT" && x.EventTypeId == eventType.EventTypeId);
@@ -111,8 +136,8 @@ public sealed partial class MonitoringSetup(ISetupStore store, ICurrentUser curr
             if (configuration.Status == "ACTIVE")
                 throw new ApplicationException("MONITORING_ACTIVE", "Deactivate monitoring before deleting its configuration.");
             Rules.Status(configuration.Status, "DRAFT", "INACTIVE");
+            if (runtimeQueries is not null) await runtimeQueries.EnsureSchema(ct);
             var rules = await store.List<MonitoringRule>(r => r.ConfigId == configuration.ConfigId, ct);
-            if (runtimeQueries is not null && rules.Count > 0) await runtimeQueries.EnsureSchema(ct);
             foreach (var rule in rules) await RemoveRulePreservingHistory(rule, ct);
             // Retain historical events; remove only their optional rule references.
             await store.Remove(configuration, ct);
@@ -183,19 +208,22 @@ public sealed partial class MonitoringSetup(ISetupStore store, ICurrentUser curr
     {
         rows ??= (await store.List<MonitoringRule>(r => r.ConfigId == configuration.ConfigId, ct)).ToArray();
         var eventTypes = (await store.List<OperationalEventType>(ct: ct)).ToDictionary(t => t.EventTypeId);
-        return ConfigurationView(configuration, rows, eventTypes);
+        var incidentTypes = rows.Any(r => r.OutcomeType == "INCIDENT")
+            ? (await store.List<IncidentType>(ct: ct)).ToDictionary(t => t.IncidentTypeId) : null;
+        return ConfigurationView(configuration, rows, eventTypes, incidentTypes);
     }
     internal static MonitoringConfigurationView ConfigurationView(MonitoringConfiguration configuration, MonitoringRule[] rows,
-        IReadOnlyDictionary<Guid, OperationalEventType> eventTypes)
+        IReadOnlyDictionary<Guid, OperationalEventType> eventTypes, IReadOnlyDictionary<Guid, IncidentType>? incidentTypes = null)
     {
         var views = rows.Select(r =>
         {
             var eventType=r.EventTypeId is { } eventTypeId ? eventTypes.GetValueOrDefault(eventTypeId) : null;
-            var (warningExit,criticalExit)=RuleHysteresis.Read(r.ParametersJson);
+            var incidentType=r.OutcomeType == "INCIDENT" && r.IncidentTypeId is { } incidentTypeId ? incidentTypes?.GetValueOrDefault(incidentTypeId) : null;
+            var (warningExit,criticalExit)=r.OutcomeType == "INCIDENT" ? (null, null) : RuleHysteresis.Read(r.ParametersJson);
             return new MonitoringRuleView(r.RuleId,eventType?.EventTypeId??Guid.Empty,
-                eventType?.Code??"UNKNOWN",eventType?.Name??"Unknown event type",
+                incidentType?.Code??eventType?.Code??"UNKNOWN",incidentType?.Name??eventType?.Name??"Unknown rule target",
                 r.WarningThreshold,r.CriticalThreshold,r.ThresholdUnit,r.SustainSec,r.CooldownSec,r.ClearDurationSec,r.Enabled,r.ParametersJson,
-                warningExit,criticalExit);
+                warningExit,criticalExit,r.OutcomeType,r.IncidentTypeId);
         }).OrderBy(r => r.EventCode).ToArray();
         return new(configuration.ConfigId,configuration.ZoneId,configuration.Name,configuration.ConfidenceThreshold,configuration.Status,
             configuration.CreatedByUserId,configuration.CreatedAt,configuration.UpdatedAt,views);

@@ -16,10 +16,11 @@ public sealed class MonitoringRule : TrackedEntity
     public Guid RuleId { get; set; }
     public Guid ConfigId { get; set; }
     public Guid? EventTypeId { get; set; }
+    public Guid? IncidentTypeId { get; set; }
     public string OutcomeType { get; set; } = "OPERATIONAL_EVENT";
-    public decimal WarningThreshold { get; set; }
-    public decimal CriticalThreshold { get; set; }
-    public string ThresholdUnit { get; set; } = "";
+    public decimal? WarningThreshold { get; set; }
+    public decimal? CriticalThreshold { get; set; }
+    public string? ThresholdUnit { get; set; }
     public int SustainSec { get; set; } = 30;
     public int CooldownSec { get; set; } = 300;
     public int ClearDurationSec { get; set; } = 60;
@@ -66,7 +67,7 @@ public static class MonitoringPolicy
         if (type.Code=="CHECKOUT_CAPACITY")
             return rule.ThresholdUnit=="PEOPLE_PER_STAFFED_COUNTER"
                 ? new("CHECKOUT_CAPACITY","PEOPLE_PER_STAFFED_COUNTER",true,null)
-                : new("CHECKOUT_CAPACITY",rule.ThresholdUnit,false,"Checkout capacity requires configured PEOPLE_PER_STAFFED_COUNTER thresholds.");
+                : new("CHECKOUT_CAPACITY",rule.ThresholdUnit??"",false,"Checkout capacity requires configured PEOPLE_PER_STAFFED_COUNTER thresholds.");
         if (type.Code=="EXCESSIVE_WAIT" && type.MeasurementType=="WAITING_TIME" && rule.ThresholdUnit=="MINUTES")
             return new("WAITING_TIME","MINUTES",true,null);
         if (type.Code=="LONG_QUEUE" && type.MeasurementType=="QUEUE_LENGTH" && rule.ThresholdUnit=="PEOPLE")
@@ -74,8 +75,8 @@ public static class MonitoringPolicy
         if (SupportsCongestion(type))
             return rule.ThresholdUnit == "PEOPLE"
                 ? new("PEOPLE_COUNT", "PEOPLE", true, null)
-                : new("UNSUPPORTED", rule.ThresholdUnit, false, "Congestion requires people count thresholds.");
-        return new(type.MeasurementType??"UNSUPPORTED",rule.ThresholdUnit,false,"This measurement has no runtime yet; keep its rule disabled in Draft.");
+                : new("UNSUPPORTED", rule.ThresholdUnit??"", false, "Congestion requires people count thresholds.");
+        return new(type.MeasurementType??"UNSUPPORTED",rule.ThresholdUnit??"",false,"This measurement has no runtime yet; keep its rule disabled in Draft.");
     }
     public static void ValidateForActivation(MonitoringRule rule, OperationalEventType type, bool requireDualThresholds = false)
     {
@@ -98,12 +99,13 @@ public static class MonitoringPolicy
     }
     public static void Validate(MonitoringRule rule, OperationalEventType type, bool requireDualThresholds = false)
     {
-        Rules.Require(rule.OutcomeType == "OPERATIONAL_EVENT" && rule.EventTypeId is not null,
+        Rules.Require(rule.OutcomeType == "OPERATIONAL_EVENT" && rule.EventTypeId is not null && rule.IncidentTypeId is null,
             "INVALID_RULE_TARGET", "Monitoring rules require an operational event type.");
         Rules.Require(!rule.Enabled || type.Status == "ACTIVE", "OPERATIONAL_EVENT_TYPE_INACTIVE", "Enabled rules require an active operational event type.");
-        Rules.Require(rule.WarningThreshold >= 0 && rule.CriticalThreshold > rule.WarningThreshold
-            && rule.CriticalThreshold <= 99999999999999.9999m && decimal.Round(rule.WarningThreshold, 4) == rule.WarningThreshold
-            && decimal.Round(rule.CriticalThreshold, 4) == rule.CriticalThreshold,
+        Rules.Require(rule.WarningThreshold is { } warning && rule.CriticalThreshold is { } critical
+            && warning >= 0 && critical > warning
+            && critical <= 99999999999999.9999m && decimal.Round(warning, 4) == warning
+            && decimal.Round(critical, 4) == critical,
             "INVALID_THRESHOLDS", "Use 0 <= warning < critical, at most four decimal places, within decimal(18,4).");
         rule.ThresholdUnit = Rules.Text(rule.ThresholdUnit, 30, "Threshold unit");
         Rules.Require(rule.SustainSec >= 0 && rule.CooldownSec >= 0 && rule.ClearDurationSec is >= 1 and <= 86400,
@@ -127,7 +129,7 @@ public static class MonitoringPolicy
             }
         }
         if (rule.ThresholdUnit == "PEOPLE" && (rule.Enabled || requireDualThresholds))
-            Rules.Require(decimal.Truncate(rule.WarningThreshold) == rule.WarningThreshold && decimal.Truncate(rule.CriticalThreshold) == rule.CriticalThreshold,
+            Rules.Require(decimal.Truncate(rule.WarningThreshold!.Value) == rule.WarningThreshold && decimal.Truncate(rule.CriticalThreshold!.Value) == rule.CriticalThreshold,
                 "INVALID_THRESHOLDS", "Thresholds must be whole people counts.");
         Rules.Optional(rule.ParametersJson, 16000, "Rule parameters");
         if (rule.ParametersJson is not null && !(checkout && !rule.Enabled && string.IsNullOrWhiteSpace(rule.ParametersJson)))
@@ -142,4 +144,73 @@ public static class MonitoringPolicy
         RuleHysteresis.Validate(rule, requireDualThresholds);
         _=RecoverySeconds(rule);
     }
+}
+
+/// <summary>AI hazard targets reuse the existing rule, incident catalog and camera-zone ROI.</summary>
+public static class HazardRulePolicy
+{
+    public static string? Mode(string? code) => code switch
+    {
+        "SPILL_BROKEN_EQUIPMENT" => "SPILL",
+        "PATHWAY_OBSTRUCTION" => "OBSTRUCTION",
+        _ => null
+    };
+
+    public static void Validate(MonitoringRule rule, IncidentType type, decimal configurationConfidence)
+    {
+        Rules.Require(rule.OutcomeType == "INCIDENT" && rule.EventTypeId is null
+            && rule.IncidentTypeId == type.IncidentTypeId && rule.IncidentTypeId != Guid.Empty,
+            "INVALID_RULE_TARGET", "An incident rule requires only an incident type target.");
+        var mode = Mode(type.Code);
+        Rules.Require(mode is not null, "HAZARD_TYPE_UNSUPPORTED", "Only Spill and Pathway Obstruction support hazard monitoring.");
+        Rules.Require(!rule.Enabled || type.Status == "ACTIVE", "INCIDENT_TYPE_INACTIVE", "Enabled hazard rules require an active incident type.");
+        Rules.Require(rule.WarningThreshold is null && rule.CriticalThreshold is null && rule.ThresholdUnit is null,
+            "INVALID_HAZARD_THRESHOLDS", "Hazard rules use parameters, not scalar thresholds or units.");
+        var validSustain = mode == "SPILL" ? rule.SustainSec is >= 3 and <= 600 : rule.SustainSec is >= 5 and <= 1800;
+        Rules.Require(validSustain && rule.ClearDurationSec is >= 1 and <= 600 && rule.CooldownSec >= 0,
+            "INVALID_RULE_TIMING", "Spill sustain must be 3–600 seconds; obstruction sustain 5–1800; clear 1–600; cooldown non-negative.");
+        _ = MinConfidence(rule.ParametersJson, configurationConfidence);
+    }
+
+    // The caller supplies the current configuration confidence; do not persist a duplicate default.
+    public static decimal MinConfidence(string? json, decimal configurationConfidence)
+    {
+        MonitoringPolicy.Confidence(configurationConfidence);
+        Rules.Optional(json, 16000, "Rule parameters");
+        if (json is null) return configurationConfidence;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            Rules.Require(root.ValueKind == JsonValueKind.Object, "INVALID_RULE_PARAMETERS", "Hazard parameters must be a JSON object.");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in root.EnumerateObject())
+            {
+                Rules.Require(seen.Add(property.Name), "INVALID_RULE_PARAMETERS", "Hazard parameters cannot contain duplicate keys.");
+                switch (property.Name)
+                {
+                    case "minConfidence":
+                    case "minBlockRatio":
+                        Number(property.Value, 0, 1);
+                        break;
+                    case "diffThreshold":
+                        Number(property.Value, 5, 100);
+                        Rules.Require(property.Value.TryGetInt32(out _), "INVALID_RULE_PARAMETERS", "diffThreshold must be an integer between 5 and 100.");
+                        break;
+                    case "referenceVersion":
+                        Rules.Require(property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out var version) && version >= 0,
+                            "INVALID_RULE_PARAMETERS", "referenceVersion must be a non-negative 32-bit integer.");
+                        break;
+                    default:
+                        throw new DomainException("INVALID_RULE_PARAMETERS", $"Unsupported hazard parameter: {property.Name}.");
+                }
+            }
+            return root.TryGetProperty("minConfidence", out var confidence) ? confidence.GetDecimal() : configurationConfidence;
+        }
+        catch (JsonException) { throw new DomainException("INVALID_RULE_PARAMETERS", "Hazard parameters must be valid JSON."); }
+    }
+
+    private static void Number(JsonElement value, decimal min, decimal max) =>
+        Rules.Require(value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number) && number >= min && number <= max,
+            "INVALID_RULE_PARAMETERS", $"Hazard parameter must be a number between {min} and {max}.");
 }

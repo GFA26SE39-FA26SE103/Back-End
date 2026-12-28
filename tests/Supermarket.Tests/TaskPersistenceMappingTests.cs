@@ -119,7 +119,7 @@ public sealed class TaskPersistenceMappingTests
         var store = new EfSetupStore(db, new Clock());
         var detection = new Supermarket.Domain.IncidentDetection
         {
-            IncidentId = Guid.NewGuid(), CameraId = Guid.NewGuid(), ZoneId = Guid.NewGuid(), DetectorCode = "FALLEN_PERSON_POSE_V1",
+            IncidentId = Guid.NewGuid(), CameraId = Guid.NewGuid(), ZoneId = Guid.NewGuid(),
             AiSessionId = Guid.NewGuid(), EpisodeId = Guid.NewGuid(), TrackId = 7, DetectionMethod = "POSE", Confidence = 0.8765m,
             DetectedAt = new Clock().UtcNow, LastObservedAt = new Clock().UtcNow, MetadataJson = "{}"
         };

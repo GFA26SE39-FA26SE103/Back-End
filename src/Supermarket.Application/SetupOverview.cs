@@ -38,6 +38,7 @@ public sealed class SetupOverview(ISetupStore store, ICurrentUser current, ICloc
             var configIds = configurations.Values.Select(c => c.ConfigId).ToArray();
             var rules = (await store.List<MonitoringRule>(r => configIds.Contains(r.ConfigId), ct)).ToLookup(r => r.ConfigId);
             var eventTypes = (await store.List<OperationalEventType>(ct: ct)).ToDictionary(t => t.EventTypeId);
+            var incidentTypes = (await store.List<IncidentType>(ct: ct)).ToDictionary(t => t.IncidentTypeId);
             var events = await store.List<CameraHealthEvent>(e => cameraIds.Contains(e.CameraId) && e.Status != "RESOLVED", ct);
             var floorViews = floors.OrderBy(f => f.FloorNumber).Select(f => new SetupFloor(f.FloorId, f.FloorNumber, f.Name,
                 !string.IsNullOrWhiteSpace(f.MapAssetUrl), zones.Where(z => z.FloorId == f.FloorId).OrderBy(z => z.Code).Select(z =>
@@ -47,10 +48,15 @@ public sealed class SetupOverview(ISetupStore store, ICurrentUser current, ICloc
                             MonitoringSetup.MappedCameras(z, mappings, cameras, connections),
                             [new("CONFIGURATION_MISSING", "Create a monitoring configuration and add rules.")], []);
                     var rows = rules[configuration.ConfigId].ToArray();
-                    var review = MonitoringSetup.EvaluateReview(z, MonitoringSetup.ConfigurationView(configuration, rows, eventTypes), rows, eventTypes, mappings, cameras, connections);
+                    var review = MonitoringSetup.EvaluateReview(z, MonitoringSetup.ConfigurationView(configuration, rows, eventTypes, incidentTypes),
+                        rows, eventTypes, mappings, cameras, connections, incidentTypes);
+                    // This summary does not load incident dispatch dependencies; only full Review can verify them.
+                    var incidentReviewRequired = configuration.Status != "ACTIVE" && rows.Any(r => r.Enabled && r.OutcomeType == "INCIDENT");
+                    var ready = review.CanActivate && !incidentReviewRequired;
                     return new SetupZone(z.ZoneId, z.Code, z.Name, z.Status,
                         new(configuration.ConfigId, configuration.Name, configuration.Status, rows.Length, rows.Count(r => r.Enabled)),
-                        review.CanActivate, configuration.Status != "ACTIVE" && review.CanActivate, review.Cameras, review.Issues, review.Warnings);
+                        ready, configuration.Status != "ACTIVE" && ready, review.Cameras, review.Issues,
+                        incidentReviewRequired ? [..review.Warnings, "Use configuration review to validate incident SLA and response task mappings before activation."] : review.Warnings);
                 }).ToArray())).ToArray();
             var cameraViews = cameras.Values.OrderBy(c => c.Code).Select(c =>
             {

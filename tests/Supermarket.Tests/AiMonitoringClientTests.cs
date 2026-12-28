@@ -10,6 +10,25 @@ namespace Supermarket.Tests;
 public sealed class AiMonitoringClientTests
 {
     [Fact]
+    public async Task SendsIncidentRulesAsHazardConfigInTheExistingMonitoringSession()
+    {
+        var version = DateTime.UtcNow; var cameraId = Guid.NewGuid(); var zoneId = Guid.NewGuid();
+        var handler = new Handler(async request => {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var hazards = json.RootElement.GetProperty("hazard_detection");
+            var zone = hazards.GetProperty("zone_settings")[0];
+            Assert.Equal(zoneId, zone.GetProperty("zone_id").GetGuid());
+            Assert.Equal(15, zone.GetProperty("obstruction").GetProperty("sustain_seconds").GetInt32());
+            Assert.Equal(.4, zone.GetProperty("obstruction").GetProperty("min_block_ratio").GetDouble());
+            return Json(new { camera_id=cameraId, state="STARTING", session_id=Guid.NewGuid(), purpose="MONITORING", updated_at=version, frame_sequence=0 });
+        });
+        var client = new AiMonitoringClient(new HttpClient(handler) { BaseAddress=new("http://ai.test") }, Options.Create(new AiPreviewOptions()), new Protector());
+        await client.Start(new(cameraId, new CameraConnection { SourceType="LIVE", Protocol="HTTP", StreamUri="http://camera.test/video" }, "f",
+            [new(zoneId,"Aisle",Guid.NewGuid(),version,[new(0,0),new(1,0),new(0,1)],.5m,
+                [new(Guid.NewGuid(),Guid.NewGuid(),"PATHWAY_OBSTRUCTION","Obstruction","OBSTRUCTION","",0,0,15,0,ClearDurationSec:10,
+                    OutcomeType:"INCIDENT",ParametersJson:"{\"minBlockRatio\":0.4}")])]), Guid.NewGuid(), default);
+    }
+    [Fact]
     public async Task StartsPrivateSnapshotAndReadsOrderedSourceTimeWithoutLeakingCredentials()
     {
         var camera=Guid.NewGuid(); var owner=Guid.NewGuid(); var session=Guid.NewGuid(); var zone=Guid.NewGuid(); var config=Guid.NewGuid(); var version=DateTime.Parse("2026-10-03T00:00:00Z").ToUniversalTime();

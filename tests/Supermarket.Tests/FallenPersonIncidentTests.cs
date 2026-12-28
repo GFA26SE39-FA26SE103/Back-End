@@ -42,7 +42,7 @@ public sealed class FallenPersonIncidentTests
 
         var detection = Assert.Single(w.Store.Values.OfType<IncidentDetection>());
         Assert.Equal((incident.IncidentId, w.CameraId, w.ZoneId, w.SessionId, w.EpisodeId), (detection.IncidentId, detection.CameraId, detection.ZoneId, detection.AiSessionId, detection.EpisodeId));
-        Assert.Equal(("POSE", 0.8765m, "FALLEN_PERSON_POSE_V1"), (detection.DetectionMethod, detection.Confidence, detection.DetectorCode));
+        Assert.Equal(("POSE", 0.8765m), (detection.DetectionMethod, detection.Confidence));
         Assert.Equal(Now.AddSeconds(-5), detection.DetectedAt); // started 5 s of source time before the batch
         Assert.Null(detection.EndedAt);
 
@@ -271,6 +271,48 @@ public sealed class FallenPersonIncidentTests
     }
 
     private static (int, int, int) Criteria(FallDetectionStatusView view) => (view.SustainSeconds, view.ClearSeconds, view.MinConfidencePercent);
+
+    [Theory]
+    [InlineData("SPILL", "SPILL_BROKEN_EQUIPMENT")]
+    [InlineData("OBSTRUCTION", "PATHWAY_OBSTRUCTION")]
+    public async Task HazardUsesExistingIncidentSlaMappingDispatchAndEpisode(string kind, string code)
+    {
+        var w = new World();
+        var type = w.Store.Values.OfType<IncidentType>().Single(); type.Code = code; type.Name = kind;
+        var rule = new MonitoringRuleSnapshot(Guid.NewGuid(), w.FallenTypeId, code, kind, kind, "", 0, 0, 5, 0, OutcomeType: "INCIDENT");
+        var camera = w.Camera with { Zones = [w.Camera.Zones[0] with { Rules = [rule] }] };
+        var hazard = new AiHazardObservation(w.ZoneId, w.ConfigId, ConfigVersion, w.EpisodeId, kind, kind, "ACTIVE", 0, 5000, .85,
+            [.1, .2, .6, .7], AiVerdict: kind == "SPILL" ? "SPILL" : null);
+        var eligible = w.OnShiftStaff(checkedIn: true);
+        var writer = w.Writer();
+        var created = await writer.Observe(camera, w.Batch(1), hazard, default);
+        var repeated = await writer.Observe(camera, w.Batch(2), hazard, default);
+        Assert.Equal(FallIncidentOutcome.Created, created.Outcome);
+        Assert.Equal(FallIncidentOutcome.Existing, repeated.Outcome);
+        var task = Assert.Single(w.Store.Values.OfType<WorkTask>());
+        Assert.Equal(TaskVerificationMode.Manual, task.VerificationMode);
+        Assert.Equal(created.IncidentId, task.IncidentId);
+        Assert.Contains(w.Store.Values.OfType<TaskOffer>(), offer => offer.TaskId == task.TaskId && offer.StaffUserId == eligible);
+        var otherEpisode = await writer.Observe(camera with { CameraId = Guid.NewGuid() }, w.Batch(2), hazard with { EpisodeId = Guid.NewGuid() }, default);
+        Assert.Equal(FallIncidentOutcome.Duplicate, otherEpisode.Outcome);
+        Assert.Single(w.Store.Values.OfType<WorkTask>());
+        Assert.Null(Assert.Single(w.Store.Values.OfType<IncidentDetection>()).TrackId);
+        await writer.Observe(camera, w.Batch(3), hazard with { State = "CLEARED", EndReason = "SOURCE_RESET" }, default);
+        Assert.Null(w.Store.Values.OfType<IncidentDetection>().Single().EndedAt);
+        await writer.Observe(camera, w.Batch(4), hazard with { State = "CLEARED", EndReason = "RECOVERED" }, default);
+        Assert.NotNull(w.Store.Values.OfType<IncidentDetection>().Single().EndedAt);
+        Assert.Null(w.Store.Values.OfType<Incident>().Single().ClosedAt);
+        Assert.Empty(w.Store.Values.OfType<OperationalEvent>());
+    }
+    [Fact]
+    public async Task UnverifiedFloorChangeCannotCreateAnIncident()
+    {
+        var w = new World();
+        var hazard = new AiHazardObservation(w.ZoneId, w.ConfigId, ConfigVersion, w.EpisodeId, "FLOOR_CHANGE", "floor", "ACTIVE", 0, 5000, .85, [.1,.2,.6,.7]);
+        var result = await w.Writer().Observe(w.Camera, w.Batch(1), hazard, default);
+        Assert.Equal(FallIncidentOutcome.Ignored, result.Outcome);
+        Assert.Empty(w.Store.Values.OfType<Incident>());
+    }
 
     private sealed class World
     {

@@ -161,7 +161,8 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
             {
                 var rules = (await store.List<MonitoringRule>(x => x.ConfigId == config.ConfigId, ct)).ToArray();
                 var eventTypes = (await store.List<OperationalEventType>(ct: ct)).ToDictionary(x => x.EventTypeId);
-                var view = MonitoringSetup.ConfigurationView(config, rules, eventTypes);
+                var incidentTypes = (await store.List<IncidentType>(ct: ct)).ToDictionary(x => x.IncidentTypeId);
+                var view = MonitoringSetup.ConfigurationView(config, rules, eventTypes, incidentTypes);
                 monitoring = new(view.Name, view.Status,
                     view.Rules.Select(x => new ZoneRuleUsageView(x.RuleId, x.EventName, x.Enabled)).ToArray());
             }

@@ -54,7 +54,17 @@ public partial class AppDbContext
             entity.HasOne<TaskType>().WithMany().HasForeignKey(m => m.TaskTypeId).OnDelete(DeleteBehavior.NoAction);
         });
 
-        // dbo.IncidentDetection (migration 20261203_01): AI-originated FALLEN_PERSON source and evidence.
+        // V30 adds incident targets to the existing MonitoringRule without a detector selector.
+        modelBuilder.Entity<MonitoringRule>(entity =>
+        {
+            entity.Property(e => e.IncidentTypeId).HasColumnName("incident_type_id");
+            entity.HasIndex(e => new { e.ConfigId, e.IncidentTypeId }, "UX_MonitoringRule_Config_IncidentType")
+                .IsUnique().HasFilter("([outcome_type]=N'INCIDENT' AND [incident_type_id] IS NOT NULL)");
+            entity.HasOne<IncidentType>().WithMany().HasForeignKey(e => e.IncidentTypeId)
+                .OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_MonitoringRule_IncidentType");
+        });
+
+        // dbo.IncidentDetection: shared AI incident source and evidence (V30 hazard extension).
         // Configured here before the loop below so its UpdatedAt also becomes a concurrency token.
         modelBuilder.Entity<IncidentDetection>(entity =>
         {
@@ -65,11 +75,10 @@ public partial class AppDbContext
             entity.Property(e => e.IncidentId).ValueGeneratedNever().HasColumnName("incident_id");
             entity.Property(e => e.CameraId).HasColumnName("camera_id");
             entity.Property(e => e.ZoneId).HasColumnName("zone_id");
-            entity.Property(e => e.DetectorCode).HasMaxLength(40).HasColumnName("detector_code");
             entity.Property(e => e.AiSessionId).HasColumnName("ai_session_id");
             entity.Property(e => e.EpisodeId).HasColumnName("episode_id");
             entity.Property(e => e.TrackId).HasColumnName("track_id");
-            entity.Property(e => e.DetectionMethod).HasMaxLength(10).HasColumnName("detection_method");
+            entity.Property(e => e.DetectionMethod).HasMaxLength(30).HasColumnName("detection_method");
             entity.Property(e => e.Confidence).HasColumnType("decimal(5, 4)").HasColumnName("confidence");
             entity.Property(e => e.DetectedAt).HasPrecision(3).HasColumnName("detected_at");
             entity.Property(e => e.LastObservedAt).HasPrecision(3).HasColumnName("last_observed_at");

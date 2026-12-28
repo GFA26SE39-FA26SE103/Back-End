@@ -11,13 +11,11 @@ public partial class IncidentDetection
 
     public Guid ZoneId { get; set; }
 
-    public string DetectorCode { get; set; } = null!;
-
     public Guid AiSessionId { get; set; }
 
     public Guid EpisodeId { get; set; }
 
-    public int TrackId { get; set; }
+    public int? TrackId { get; set; }
 
     public string DetectionMethod { get; set; } = null!;
 

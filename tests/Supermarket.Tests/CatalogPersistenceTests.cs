@@ -141,7 +141,7 @@ public sealed class CatalogPersistenceTests
                 description TEXT, measurement_type TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE MonitoringRule (rule_id TEXT PRIMARY KEY, config_id TEXT, warning_threshold NUMERIC, critical_threshold NUMERIC,
                 threshold_unit TEXT, sustain_sec INTEGER, cooldown_sec INTEGER, parameters_json TEXT, enabled INTEGER,
-                created_at TEXT, updated_at TEXT, event_type_id TEXT, outcome_type TEXT, clear_duration_sec INTEGER);
+                created_at TEXT, updated_at TEXT, event_type_id TEXT, incident_type_id TEXT, outcome_type TEXT, clear_duration_sec INTEGER);
             CREATE TABLE SLAPolicy (policy_id TEXT PRIMARY KEY, is_enabled INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, problem_domain TEXT NOT NULL, event_type_id TEXT,
                 incident_type_id TEXT, priority_code TEXT NOT NULL, response_target_sec INTEGER NOT NULL,

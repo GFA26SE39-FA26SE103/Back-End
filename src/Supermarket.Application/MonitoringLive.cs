@@ -26,9 +26,20 @@ public sealed class MonitoringLive(ISetupStore store,ICurrentUser current,IMonit
                         if(MonitoringPolicy.UsesCheckoutRuntime(type?.Code,zone.ZoneType)) continue;
                         ruleViews.Add(RuleView(rule,type,config.Status));
                     }
+                    else if (rule.OutcomeType == "INCIDENT")
+                    {
+                        var type=rule.IncidentTypeId is { } incidentId ? await store.Find<IncidentType>(incidentId,ct) : null;
+                        var reason=config.Status!="ACTIVE" ? "NO_ACTIVE_CONFIGURATION" : "STARTING";
+                        if(type is null) reason="INCIDENT_TYPE_UNAVAILABLE";
+                        else try { HazardRulePolicy.Validate(rule,type,config.ConfidenceThreshold); }
+                            catch(DomainException e) { reason=e.Code; }
+                        ruleViews.Add(new(rule.RuleId,type?.Code??"UNKNOWN",type?.Name??"Unknown incident type",
+                            HazardRulePolicy.Mode(type?.Code)??"UNSUPPORTED","",0,0,
+                            rule.SustainSec,rule.CooldownSec,rule.ClearDurationSec,null,0,0,0,reason));
+                    }
                     else
                     {
-                        ruleViews.Add(new(rule.RuleId,"UNKNOWN","Invalid monitoring outcome","UNSUPPORTED",rule.ThresholdUnit,rule.WarningThreshold,rule.CriticalThreshold,
+                        ruleViews.Add(new(rule.RuleId,"UNKNOWN","Invalid monitoring outcome","UNSUPPORTED",rule.ThresholdUnit??"",rule.WarningThreshold??0,rule.CriticalThreshold??0,
                             rule.SustainSec,rule.CooldownSec,rule.ClearDurationSec,null,0,0,0,"MONITORING_OUTCOME_INVALID"));
                     }
                 }
@@ -98,10 +109,10 @@ public sealed class MonitoringLive(ISetupStore store,ICurrentUser current,IMonit
 
     private static MonitoringRuleRuntimeView RuleView(MonitoringRule rule,OperationalEventType? type,string configStatus,bool checkout=false)
     {
-        var definition=type is null ? new RuntimeMeasurementDefinition("UNSUPPORTED",rule.ThresholdUnit,false,"Operational event type unavailable.")
+        var definition=type is null ? new RuntimeMeasurementDefinition("UNSUPPORTED",rule.ThresholdUnit??"",false,"Operational event type unavailable.")
             : checkout ? MonitoringPolicy.CheckoutRuntimeDefinition(rule,type) : MonitoringPolicy.RuntimeDefinition(rule,type);
         var (warningExit,criticalExit)=RuleHysteresis.Read(rule.ParametersJson);
-        return new(rule.RuleId,type?.Code??"UNKNOWN",type?.Name??"Unknown event type",definition.Mode,definition.Unit,rule.WarningThreshold,rule.CriticalThreshold,
+        return new(rule.RuleId,type?.Code??"UNKNOWN",type?.Name??"Unknown event type",definition.Mode,definition.Unit,rule.WarningThreshold??0,rule.CriticalThreshold??0,
             rule.SustainSec,rule.CooldownSec,rule.ClearDurationSec,null,0,0,0,
             configStatus!="ACTIVE"?"NO_ACTIVE_CONFIGURATION":!definition.Supported?"RULE_RUNTIME_UNSUPPORTED":"STARTING",
             WarningExitThreshold:warningExit??rule.WarningThreshold,CriticalExitThreshold:criticalExit??rule.CriticalThreshold);
