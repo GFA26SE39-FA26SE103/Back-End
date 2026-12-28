@@ -18,6 +18,8 @@ public sealed class AiMonitoringClientTests
             var hazards = json.RootElement.GetProperty("hazard_detection");
             var zone = hazards.GetProperty("zone_settings")[0];
             Assert.Equal(zoneId, zone.GetProperty("zone_id").GetGuid());
+            // Required by the AI contract: without prompts it rejects the whole camera session.
+            Assert.Equal(["cardboard box", "ladder"], hazards.GetProperty("obstruction").GetProperty("prompts").EnumerateArray().Select(p => p.GetString()));
             Assert.Equal(15, zone.GetProperty("obstruction").GetProperty("sustain_seconds").GetInt32());
             Assert.Equal(.4, zone.GetProperty("obstruction").GetProperty("min_block_ratio").GetDouble());
             return Json(new { camera_id=cameraId, state="STARTING", session_id=Guid.NewGuid(), purpose="MONITORING", updated_at=version, frame_sequence=0 });
@@ -26,7 +28,7 @@ public sealed class AiMonitoringClientTests
         await client.Start(new(cameraId, new CameraConnection { SourceType="LIVE", Protocol="HTTP", StreamUri="http://camera.test/video" }, "f",
             [new(zoneId,"Aisle",Guid.NewGuid(),version,[new(0,0),new(1,0),new(0,1)],.5m,
                 [new(Guid.NewGuid(),Guid.NewGuid(),"PATHWAY_OBSTRUCTION","Obstruction","OBSTRUCTION","",0,0,15,0,ClearDurationSec:10,
-                    OutcomeType:"INCIDENT",ParametersJson:"{\"minBlockRatio\":0.4}")])]), Guid.NewGuid(), default);
+                    OutcomeType:"INCIDENT",ParametersJson:"{\"minBlockRatio\":0.4}",ObstructionPrompts:["cardboard box","ladder"])])]), Guid.NewGuid(), default);
     }
     [Fact]
     public async Task StartsPrivateSnapshotAndReadsOrderedSourceTimeWithoutLeakingCredentials()

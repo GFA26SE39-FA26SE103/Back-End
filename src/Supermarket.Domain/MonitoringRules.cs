@@ -149,10 +149,14 @@ public static class MonitoringPolicy
 /// <summary>AI hazard targets reuse the existing rule, incident catalog and camera-zone ROI.</summary>
 public static class HazardRulePolicy
 {
+    public const string Obstruction = "OBSTRUCTION";
+    // Lower bound of the AI-Service contract; the AI rejects the whole camera session below it.
+    public const decimal MinObstructionConfidence = 0.05m;
+
     public static string? Mode(string? code) => code switch
     {
         "SPILL_BROKEN_EQUIPMENT" => "SPILL",
-        "PATHWAY_OBSTRUCTION" => "OBSTRUCTION",
+        "PATHWAY_OBSTRUCTION" => Obstruction,
         _ => null
     };
 
@@ -169,7 +173,9 @@ public static class HazardRulePolicy
         var validSustain = mode == "SPILL" ? rule.SustainSec is >= 3 and <= 600 : rule.SustainSec is >= 5 and <= 1800;
         Rules.Require(validSustain && rule.ClearDurationSec is >= 1 and <= 600 && rule.CooldownSec >= 0,
             "INVALID_RULE_TIMING", "Spill sustain must be 3–600 seconds; obstruction sustain 5–1800; clear 1–600; cooldown non-negative.");
-        _ = MinConfidence(rule.ParametersJson, configurationConfidence);
+        var confidence = MinConfidence(rule.ParametersJson, configurationConfidence);
+        Rules.Require(mode != Obstruction || confidence >= MinObstructionConfidence, "INVALID_HAZARD_CONFIDENCE",
+            FormattableString.Invariant($"Pathway Obstruction needs a minimum confidence of at least {MinObstructionConfidence}; set it on the rule or raise the configuration confidence."));
     }
 
     // The caller supplies the current configuration confidence; do not persist a duplicate default.

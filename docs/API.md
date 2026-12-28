@@ -71,6 +71,7 @@ With `AccountOnboarding:Enabled=true`, Admin creates accounts without entering a
 | Checkout configuration | [Checkout API](CHECKOUT_API.md): GET/POST /zones/{zoneId}/checkout-counters; GET/PATCH/DELETE /checkout-counters/{counterId}; GET /cameras/{cameraId}/checkout-mappings; GET /checkout-counters/{counterId}/camera-mappings; PUT/DELETE /checkout-counters/{counterId}/camera-mappings/{cameraId} |
 | Checkout runtime | GET /zones/{zoneId}/checkout-runtime (ADMIN/OPERATOR/MANAGER; no-store, missing measurements stay null) |
 | AI catalog | GET /incident-types (ADMIN, read-only AI types) |
+| Obstruction objects | GET/POST /obstruction-objects; PUT /obstruction-objects/{id} (ADMIN). Body `{name, prompt, status}`; `prompt` is the English description sent to the AI (1–40 characters, stored lowercase, unique). At most 16 active. Errors: `OBSTRUCTION_OBJECT_DUPLICATE`, `OBSTRUCTION_OBJECT_LIMIT`, `OBSTRUCTION_OBJECT_IN_USE` (409). Requires V31. |
 | Monitoring | GET/PUT/DELETE /zones/{zoneId}/monitoring; GET .../review; POST .../activate, .../deactivate |
 | Setup dashboard | GET /setup/overview (ADMIN, read-only saved-data snapshot) |
 | Health | GET /cameras/{id}/health; POST /cameras/{id}/health/check; GET /camera-health-events?cameraId=...&status=... |

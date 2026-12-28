@@ -50,6 +50,7 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
     {
         var zones=new List<object>();
         object? firstObstruction=null, firstSpill=null;
+        string[] prompts=[];
         var obstructionConfidence=1.0;
         foreach(var zone in snapshot.Zones)
         {
@@ -60,7 +61,7 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
                 var root=json.RootElement;
                 double Number(string key,double fallback)=>root.TryGetProperty(key,out var v)&&v.TryGetDouble(out var n)?n:fallback;
                 var confidence=Number("minConfidence",(double)zone.Confidence);
-                if(rule.Code=="PATHWAY_OBSTRUCTION") { obstructionConfidence=Math.Min(obstructionConfidence,confidence); obstruction=new { min_confidence=confidence,min_block_ratio=Number("minBlockRatio",.3),
+                if(rule.Code=="PATHWAY_OBSTRUCTION") { prompts=rule.ObstructionPrompts??[]; obstructionConfidence=Math.Min(obstructionConfidence,confidence); obstruction=new { min_confidence=confidence,min_block_ratio=Number("minBlockRatio",.3),
                     sustain_seconds=rule.SustainSec,clear_seconds=rule.ClearDurationSec??10 }; }
                 if(rule.Code=="SPILL_BROKEN_EQUIPMENT") spill=new { min_confidence=confidence,sustain_seconds=rule.SustainSec,clear_seconds=rule.ClearDurationSec??10,
                     diff_threshold=(int)Number("diffThreshold",22),reference_version=(int)Number("referenceVersion",0) };
@@ -69,7 +70,7 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
             firstObstruction??=obstruction; firstSpill??=spill;
             zones.Add(new { zone_id=zone.ZoneId,obstruction,floor_change=spill });
         }
-        if(zones.Count>0) body["hazard_detection"]=new { obstruction=firstObstruction is null?null:new { min_confidence=obstructionConfidence },floor_change=firstSpill,zone_settings=zones };
+        if(zones.Count>0) body["hazard_detection"]=new { obstruction=firstObstruction is null?null:new { prompts,min_confidence=obstructionConfidence },floor_change=firstSpill,zone_settings=zones };
     }
     public async Task<AiMeasurementPage> Read(Guid cameraId,Guid ownerId,Guid? afterSessionId,long afterSequence,int limit,CancellationToken ct)
     {

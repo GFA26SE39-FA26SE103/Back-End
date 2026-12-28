@@ -59,9 +59,10 @@ public sealed class EfMonitoringIncidentQueries(AppDbContext db):IMonitoringInci
                     AND name=N'UX_MonitoringRule_Config_IncidentType' AND is_unique=1 AND is_disabled=0
                     AND has_filter=1 AND filter_definition LIKE N'%INCIDENT%')
                 AND EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.OperationalEvent') AND name=N'UX_OperationalEvent_Active_Rule_Zone')
+                AND OBJECT_ID(N'dbo.ObstructionObject',N'U') IS NOT NULL
                 THEN 1 ELSE 0 END AS Value
             """).SingleAsync(ct);
-        if(ready!=1) throw new Supermarket.Application.ApplicationException("MONITORING_SCHEMA_NOT_READY","Apply the monitoring schema through V30 before using monitoring configuration or runtime.",503);
+        if(ready!=1) throw new Supermarket.Application.ApplicationException("MONITORING_SCHEMA_NOT_READY","Apply the monitoring schema through V31 before using monitoring configuration or runtime.",503);
     }
     public async Task<IncidentFeedView> PageForCamera(Guid cameraId,IncidentFeedQuery query,CancellationToken ct)
     {

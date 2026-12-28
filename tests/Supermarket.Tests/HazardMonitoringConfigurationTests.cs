@@ -115,6 +115,7 @@ public sealed class HazardMonitoringConfigurationTests
         var snapshot = Assert.Single(zone.Rules);
         Assert.Equal(("INCIDENT", code, mode, (Guid?)type.IncidentTypeId),
             (snapshot.OutcomeType, snapshot.Code, snapshot.Mode, snapshot.IncidentTypeId));
+        Assert.Equal(mode == "OBSTRUCTION" ? ["cardboard box"] : null, snapshot.ObstructionPrompts);
         Assert.Null(snapshot.EventTypeId);
         Assert.Equal(.7m, zone.Confidence);
         Assert.NotEmpty(zone.Roi);
@@ -144,6 +145,7 @@ public sealed class HazardMonitoringConfigurationTests
     [InlineData("type")]
     [InlineData("sla")]
     [InlineData("mapping")]
+    [InlineData("objects")]
     public async Task ActivationRechecksHazardDependencies(string missing)
     {
         var h = new MonitoringSetupTests.Harness();
@@ -153,6 +155,7 @@ public sealed class HazardMonitoringConfigurationTests
         if (missing == "type") type.Status = "INACTIVE";
         if (missing == "sla") h.Store.Values.RemoveAll(x => x is SlaPolicy);
         if (missing == "mapping") h.Store.Values.RemoveAll(x => x is IncidentTypeTaskType);
+        if (missing == "objects") h.Store.Values.OfType<ObstructionObject>().Single().Status = "INACTIVE";
         Assert.False((await h.Setup.Review(h.Zone.ZoneId, default)).CanActivate);
     }
 
@@ -192,6 +195,31 @@ public sealed class HazardMonitoringConfigurationTests
         Assert.Empty(h.Store.Values.OfType<MonitoringRule>());
     }
 
+    [Fact]
+    public async Task EditingTheObjectListChangesPromptsAndFingerprintOfActiveMonitoring()
+    {
+        var h = new MonitoringSetupTests.Harness();
+        var type = AddType(h, "PATHWAY_OBSTRUCTION");
+        var saved = await h.Setup.Save(h.Zone.ZoneId, new MonitoringRequest("Hazard", Rules: [Request(type.IncidentTypeId)],
+            ExpectedUpdatedAt: h.Configuration.UpdatedAt), default);
+        await h.Setup.Activate(h.Zone.ZoneId, true, saved.UpdatedAt, default);
+        var catalog = new ObstructionObjectCatalog(h.Store, new MonitoringSetupTests.User("ADMIN"), new DisplayClock());
+        var before = Assert.Single(await new MonitoringSnapshotReader(h.Store).ReadAll(default));
+
+        await catalog.Create(new("Pallet", " Wooden   Pallet "), default);
+
+        var after = Assert.Single(await new MonitoringSnapshotReader(h.Store).ReadAll(default));
+        Assert.Equal(["cardboard box", "wooden pallet"], Assert.Single(Assert.Single(after.Zones).Rules).ObstructionPrompts!);
+        Assert.NotEqual(before.Fingerprint, after.Fingerprint);
+
+        // The last active object cannot disappear while a camera is using the list.
+        foreach (var item in (await catalog.List(default)).Skip(1)) await catalog.Update(item.ObstructionObjectId, new(item.Name, item.Prompt, "INACTIVE"), default);
+        var last = Assert.Single(await catalog.List(default), o => o.Status == "ACTIVE");
+        var error = await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() =>
+            catalog.Update(last.ObstructionObjectId, new(last.Name, last.Prompt, "INACTIVE"), default));
+        Assert.Equal("OBSTRUCTION_OBJECT_IN_USE", error.Code);
+    }
+
     private static MonitoringRuleRequest Request(Guid id, string? parameters = null) =>
         new(OutcomeType: "INCIDENT", IncidentTypeId: id, SustainSec: 5, ClearDurationSec: 1, ParametersJson: parameters);
 
@@ -204,6 +232,7 @@ public sealed class HazardMonitoringConfigurationTests
             new SlaPolicy { PolicyId = Guid.NewGuid(), IncidentTypeId = type.IncidentTypeId, ProblemDomain = "INCIDENT",
                 IsEnabled = true, Version = 1, PriorityCode = "HIGH", ResponseTargetSec = 30,
                 ResolutionTargetSec = 300, OfferTimeoutSec = 15, WarningPercent = 80 }]);
+        if (code == "PATHWAY_OBSTRUCTION") h.Store.Values.Add(new ObstructionObject { ObstructionObjectId = Guid.NewGuid(), Name = "Box", Prompt = "cardboard box" });
         return type;
     }
 

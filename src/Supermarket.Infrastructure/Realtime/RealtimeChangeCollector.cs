@@ -48,7 +48,7 @@ public static class RealtimeChangeCollector
             if (entry.Entity is Db.MonitoringConfiguration or Db.MonitoringRule or Db.OperationalEventType or Db.IncidentType
                 or Db.TaskType or Db.Slapolicy or Db.SlapolicyAction or Db.SystemSetting or Db.StaffSpecialty
                 or Db.CameraZoneMapping or Db.CameraCheckoutMapping or Db.CameraConnection or Db.Camera
-                or Db.IncidentTypeTaskType or Db.OperationalEventTypeTaskType)
+                or Db.IncidentTypeTaskType or Db.OperationalEventTypeTaskType or Db.ObstructionObject)
                 config = entry.Entity is not Db.Camera || entry.State != EntityState.Modified
                     || entry.Property(nameof(Db.Camera.Status)).IsModified || entry.Property(nameof(Db.Camera.Name)).IsModified
                     || entry.Property(nameof(Db.Camera.FloorId)).IsModified || config;

@@ -64,6 +64,20 @@ public partial class AppDbContext
                 .OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_MonitoringRule_IncidentType");
         });
 
+        // V31: Admin-maintained objects sent to the AI as obstruction prompts.
+        modelBuilder.Entity<ObstructionObject>(entity =>
+        {
+            entity.ToTable("ObstructionObject");
+            entity.HasKey(e => e.ObstructionObjectId);
+            entity.HasIndex(e => e.Prompt, "UQ_ObstructionObject_Prompt").IsUnique();
+            entity.Property(e => e.ObstructionObjectId).ValueGeneratedNever().HasColumnName("obstruction_object_id");
+            entity.Property(e => e.Name).HasMaxLength(100).HasColumnName("name");
+            entity.Property(e => e.Prompt).HasMaxLength(40).HasColumnName("prompt");
+            entity.Property(e => e.Status).HasMaxLength(20).HasColumnName("status");
+            entity.Property(e => e.CreatedAt).HasPrecision(3).HasColumnName("created_at");
+            entity.Property(e => e.UpdatedAt).HasPrecision(3).HasColumnName("updated_at");
+        });
+
         // dbo.IncidentDetection: shared AI incident source and evidence (V30 hazard extension).
         // Configured here before the loop below so its UpdatedAt also becomes a concurrency token.
         modelBuilder.Entity<IncidentDetection>(entity =>

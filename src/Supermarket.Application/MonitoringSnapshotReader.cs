@@ -16,6 +16,7 @@ public sealed class MonitoringSnapshotReader(ISetupStore store,CheckoutMonitorin
         var grouped=new Dictionary<Guid,(CameraConnection Connection,List<MonitoringZoneSnapshot> Zones,List<CheckoutMappingSnapshot> Checkouts,List<string> CheckoutVersions)>();
         var configurations=await store.List<MonitoringConfiguration>(c=>c.Status=="ACTIVE",ct);
         var checkoutZones=new HashSet<Guid>();
+        string[]? obstructionPrompts=null; // One shared list, read once and only when an obstruction rule needs it.
         foreach(var configuration in configurations)
         {
             var zone=UseCase.Found(await store.Find<Zone>(configuration.ZoneId,ct));
@@ -51,10 +52,17 @@ public sealed class MonitoringSnapshotReader(ISetupStore store,CheckoutMonitorin
                     if (type is null) issue ??= "INCIDENT_TYPE_UNAVAILABLE";
                     else try { HazardRulePolicy.Validate(rule, type, configuration.ConfidenceThreshold); }
                         catch (DomainException e) { issue ??= e.Code; }
+                    var obstruction = HazardRulePolicy.Mode(type?.Code) == HazardRulePolicy.Obstruction;
+                    if (obstruction)
+                    {
+                        obstructionPrompts ??= await ObstructionObjectCatalog.ActivePrompts(store, ct);
+                        if (obstructionPrompts.Length == 0) issue ??= "OBSTRUCTION_OBJECTS_MISSING";
+                    }
                     // Kept in Rules for transport, never an input to the scalar event evaluator.
                     rules.Add(new(rule.RuleId, rule.IncidentTypeId, type?.Code??"UNKNOWN", type?.Name??"Unknown incident type",
                         HazardRulePolicy.Mode(type?.Code)??"UNSUPPORTED", "", 0, 0, rule.SustainSec, rule.CooldownSec,
-                        ClearDurationSec: rule.ClearDurationSec, OutcomeType: "INCIDENT", ParametersJson: rule.ParametersJson));
+                        ClearDurationSec: rule.ClearDurationSec, OutcomeType: "INCIDENT", ParametersJson: rule.ParametersJson,
+                        ObstructionPrompts: obstruction ? obstructionPrompts : null));
                     continue;
                 }
                 issue??="MONITORING_OUTCOME_INVALID";

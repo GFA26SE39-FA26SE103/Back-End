@@ -4,7 +4,7 @@ namespace Supermarket.Application;
 // Private worker snapshots: never returned by a controller or logged.
 public sealed record MonitoringRuleSnapshot(Guid RuleId,Guid? IncidentTypeId,string Code,string Name,string Mode,string Unit,
     decimal WarningThreshold,decimal CriticalThreshold,int SustainSec,int CooldownSec,Guid? EventTypeId=null,string EventTypeCode="",int? ClearDurationSec=null,
-    string OutcomeType="OPERATIONAL_EVENT",string? ParametersJson=null);
+    string OutcomeType="OPERATIONAL_EVENT",string? ParametersJson=null,string[]? ObstructionPrompts=null);
 public sealed record MonitoringZoneSnapshot(Guid ZoneId,string ZoneName,Guid ConfigId,DateTime ConfigVersion,Point[] Roi,
     decimal Confidence,MonitoringRuleSnapshot[] Rules,string? IssueCode=null,Point[][]? AdditionalRois=null,decimal? AreaM2=null);
 public sealed record MonitoringCameraSnapshot(Guid CameraId,CameraConnection Connection,string Fingerprint,MonitoringZoneSnapshot[] Zones,string? IssueCode=null,

@@ -139,6 +139,60 @@ public sealed class MonitoringWorkerTests
         Assert.Equal(4,counted.Transactions); Assert.Equal(2,h.Store.Values.OfType<OperationalEvent>().Count());
         Assert.Empty(h.Store.Values.OfType<Incident>()); await coordinator.Shutdown(default);
     }
+    [Fact]
+    public async Task HazardWriteFailureKeepsOtherRulesRunningAndIsRetried()
+    {
+        var h=new MonitoringSetupTests.Harness(); h.AddRule(); h.Configuration.Status="ACTIVE";
+        var type=new IncidentType { IncidentTypeId=Guid.NewGuid(),Code="PATHWAY_OBSTRUCTION",Name="Pathway Obstruction" };
+        var obstruction=new MonitoringRule { RuleId=Guid.NewGuid(),ConfigId=h.Configuration.ConfigId,OutcomeType="INCIDENT",IncidentTypeId=type.IncidentTypeId,SustainSec=5,ClearDurationSec=1,CooldownSec=0 };
+        h.Store.Values.AddRange([type,obstruction,new ObstructionObject { ObstructionObjectId=Guid.NewGuid(),Name="Box",Prompt="cardboard box" }]);
+        var clock=new Clock(); var ai=new AiFake(); var store=new HazardFailingStore(h.Store);
+        var services=Services(store,clock,ai,new Queries());
+        services.AddScoped(_=> {
+            var notifier=new TaskNotifier(store,clock); var schema=new ReadySchema();
+            return new FallenPersonIncidents(store,clock,new IncidentSlaPolicyService(store,clock),new TaskDispatch(store,new StaffRoster(store,new StoreCalendar(StoreCalendar.Zone(null))),
+                notifier,new TaskVerification(store,clock,notifier),clock,schema),notifier,schema);
+        });
+        using var provider=services.BuildServiceProvider();
+        var coordinator=new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(),Options.Create(new MonitoringWorkerOptions()),clock);
+        var snapshot=Assert.Single(await provider.GetRequiredService<IMonitoringSnapshotReader>().ReadAll(default)); var z=snapshot.Zones[0];
+        var episode=Guid.NewGuid();
+        AiMeasurementBatch Batch(long seq,int people,string? state)=>new(1,ai.Session,ai.Epoch,seq,clock.UtcNow,seq*1000,snapshot.Fingerprint,[new(z.ZoneId,z.ConfigId,z.ConfigVersion,people,people)],
+            Hazards:state is null?null:[new(z.ZoneId,z.ConfigId,z.ConfigVersion,episode,"OBSTRUCTION","cardboard box",state,0,5000,.9,[.1,.1,.5,.5],EndReason:state=="CLEARED"?"RECOVERED":null)]);
+        MonitoringRuleRuntimeView View(Guid ruleId)=>Assert.Single(coordinator.Get(h.Camera.CameraId)!.Zones[0].Rules,r=>r.RuleId==ruleId);
+        var queueRule=h.Store.Values.OfType<MonitoringRule>().First(r=>r.OutcomeType=="OPERATIONAL_EVENT").RuleId;
+
+        store.Failing=true;
+        ai.Batches=[Batch(1,1,"ACTIVE"),Batch(2,2,"ACTIVE")]; await coordinator.Tick(default);
+        var runtime=coordinator.Get(h.Camera.CameraId)!;
+        Assert.Equal("RUNNING",runtime.State); Assert.Equal(2000,runtime.SourceElapsedMs);
+        Assert.Equal(2m,View(queueRule).MetricValue);
+        Assert.Equal("CONCURRENT_UPDATE",View(obstruction.RuleId).Reason);
+        Assert.Empty(h.Store.Values.OfType<IncidentDetection>());
+
+        store.Failing=false; ai.Batches.Add(Batch(3,2,"ACTIVE")); await coordinator.Tick(default);
+        var detection=Assert.Single(h.Store.Values.OfType<IncidentDetection>());
+
+        // The AI reports the end once: a failed write must survive until a later batch without hazards.
+        store.Failing=true; ai.Batches.Add(Batch(4,2,"CLEARED")); await coordinator.Tick(default);
+        Assert.Null(detection.EndedAt);
+        store.Failing=false; ai.Batches.Add(Batch(5,3,null)); await coordinator.Tick(default);
+        Assert.NotNull(detection.EndedAt);
+        Assert.Equal("OBSERVATION_ENDED",View(obstruction.RuleId).Reason);
+        Assert.Equal(3m,View(queueRule).MetricValue);
+        await coordinator.Shutdown(default);
+    }
+    private sealed class ReadySchema:ITaskSchema,IFallDetectionSchema { public Task<bool> Ready(CancellationToken ct)=>Task.FromResult(true); }
+    private sealed class HazardFailingStore(ISetupStore inner):ISetupStore {
+        public bool Failing;
+        private void Guard<T>() { if(Failing && typeof(T)==typeof(IncidentDetection)) throw new Supermarket.Application.ApplicationException("CONCURRENT_UPDATE","Controlled failure",409); }
+        public Task<T?> Find<T>(Guid id,CancellationToken ct=default) where T:Entity,new()=>inner.Find<T>(id,ct);
+        public Task<List<T>> List<T>(System.Linq.Expressions.Expression<Func<T,bool>>? filter=null,CancellationToken ct=default) where T:Entity,new() { Guard<T>(); return inner.List(filter,ct); }
+        public Task Add<T>(T e,CancellationToken ct=default) where T:Entity,new()=>inner.Add(e,ct);
+        public Task Update<T>(T e,CancellationToken ct=default) where T:Entity,new()=>inner.Update(e,ct);
+        public Task Remove<T>(T e,CancellationToken ct=default) where T:Entity,new()=>inner.Remove(e,ct);
+        public Task<T> Transaction<T>(Func<Task<T>> work,CancellationToken ct=default)=>inner.Transaction(work,ct);
+    }
     private sealed class CountingStore(ISetupStore inner):ISetupStore {
         public int Transactions;
         public Task<T?> Find<T>(Guid id,CancellationToken ct=default) where T:Entity,new()=>inner.Find<T>(id,ct);

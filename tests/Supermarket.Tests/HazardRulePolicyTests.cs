@@ -41,6 +41,21 @@ public sealed class HazardRulePolicyTests
         Assert.Equal(confidence, HazardRulePolicy.MinConfidence(parameters, .5m));
 
     [Theory]
+    [InlineData("PATHWAY_OBSTRUCTION", "{\"minConfidence\":0.04}", 0.5, false)]
+    [InlineData("PATHWAY_OBSTRUCTION", null, 0.04, false)]
+    [InlineData("PATHWAY_OBSTRUCTION", "{\"minConfidence\":0.05}", 0.01, true)]
+    [InlineData("PATHWAY_OBSTRUCTION", null, 0.05, true)]
+    [InlineData("SPILL_BROKEN_EQUIPMENT", "{\"minConfidence\":0}", 0.5, true)]
+    public void ObstructionConfidenceFollowsTheAiLowerBound(string code, string? parameters, double configuration, bool valid)
+    {
+        var type = Type(code);
+        var rule = Rule(type); rule.ParametersJson = parameters;
+        void Act() => HazardRulePolicy.Validate(rule, type, (decimal)configuration);
+        if (valid) Act();
+        else Assert.Equal("INVALID_HAZARD_CONFIDENCE", Assert.Throws<DomainException>(Act).Code);
+    }
+
+    [Theory]
     [InlineData("OTHER_OPERATIONAL_ISSUE")]
     [InlineData("FALLEN_PERSON")]
     [InlineData("EQUIPMENT_MALFUNCTION")]

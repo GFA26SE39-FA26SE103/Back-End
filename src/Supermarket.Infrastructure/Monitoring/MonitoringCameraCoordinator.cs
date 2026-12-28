@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Supermarket.Application;
 using Supermarket.Domain;
@@ -198,7 +199,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         }
                         if(hasCheckout) checkout?.Observe(snapshot,batch,checkoutUsable);
                         if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
-                        if(batch.Hazards is { Length: >0 } hazards) await ObserveHazards(services,ai,job,snapshot,batch,hazards,ct);
+                        if(batch.Hazards is { Length: >0 } || job.PendingHazardEnds.Count>0) await ObserveHazards(services,ai,job,snapshot,batch,batch.Hazards??[],ct);
                         await TrafficAccumulator.Save(services, job.Traffic.Observe(snapshot, batch), ct);
                         job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt; job.LastBatch=batch;
                     }
@@ -245,48 +246,80 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     }
 
     /// <summary>
-    /// The sole AI Incident path (BR-49–BR-53). A fall episode is sent to the writer when first seen and when it ends;
-    /// repeated FALLEN frames of a handled episode are skipped. A failure never stops queue/crowd monitoring: the
-    /// episode stays unhandled and the next FALLEN frame retries it.
+    /// A hazard failure never stops queue/crowd monitoring of the camera. The AI repeats ACTIVE observations, so the next
+    /// one retries by itself; it reports CLEARED only once, so a failed end is kept and retried with the following batches.
     /// </summary>
     private static async Task ObserveHazards(IServiceProvider services,IAiMonitoringClient ai,Job job,MonitoringCameraSnapshot snapshot,
         AiMeasurementBatch batch,AiHazardObservation[] hazards,CancellationToken ct)
     {
-        var writer=services.GetRequiredService<FallenPersonIncidents>();
-        foreach(var hazard in hazards)
+        var pending=job.PendingHazardEnds.Values.ToArray();
+        foreach(var (source,hazard) in pending.Concat(hazards.Select(h=>(batch,h))))
         {
-            if(hazard.Kind=="FLOOR_CHANGE")
+            try
             {
-                var pending=snapshot.Zones.SingleOrDefault(z=>z.ZoneId==hazard.ZoneId)?.Rules.SingleOrDefault(r=>r.OutcomeType=="INCIDENT" && r.Mode=="SPILL");
-                if(pending is not null) job.RuleViews[pending.RuleId]=new(pending.RuleId,pending.Code,pending.Name,pending.Mode,pending.Unit,0,0,pending.SustainSec,pending.CooldownSec,
-                    pending.ClearDurationSec??10,null,0,0,0,hazard.State=="CLEARED"?"OBSERVATION_ENDED":"HAZARD_UNVERIFIED");
-                continue;
+                await ObserveHazard(services,ai,job,snapshot,source,hazard,ct);
+                if(hazard.State=="CLEARED") job.PendingHazardEnds.Remove(hazard.EpisodeId);
             }
-            var result=await writer.Observe(snapshot,batch,hazard,ct);
-            if(result.Outcome==FallIncidentOutcome.Unavailable)
-                throw new AppError(result.Reason??"HAZARD_UNAVAILABLE","Hazard monitoring is unavailable; check the schema and configuration.",503);
-            var evidenceUnavailable=false;
-            if(result.IncidentId is {} incidentId && (result.Outcome==FallIncidentOutcome.Created || result.Reason=="EVIDENCE_PENDING"))
+            catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
+            catch(Exception error)
             {
-                try
-                {
-                    if(services.GetService<ITaskEvidenceStorage>() is {} storage && await ai.HazardEvidence(snapshot.CameraId,job.OwnerId,hazard.EpisodeId,ct) is {} jpeg)
-                    {
-                        using var content=new MemoryStream(jpeg,writable:false);
-                        var stored=await storage.Save(incidentId,content,"hazard-evidence.jpg","image/jpeg",jpeg.Length,ct);
-                        await writer.AttachEvidence(incidentId,stored.Token,ct);
-                    }
-                    else evidenceUnavailable=true;
-                }
-                catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
-                catch(Exception) { evidenceUnavailable=true; } // Retry on the next active sample; never undo a dispatched response.
+                if(hazard.State=="CLEARED" && job.PendingHazardEnds.Count<MaxPendingHazardEnds) job.PendingHazardEnds[hazard.EpisodeId]=(source,hazard);
+                var reason=Code(error);
+                var rule=HazardRule(snapshot,hazard);
+                // Observations repeat many times per second: log when the failure starts, not on every sample.
+                if(rule is null || job.RuleViews.GetValueOrDefault(rule.RuleId)?.Reason!=reason)
+                    services.GetService<ILogger<MonitoringCameraCoordinator>>()?.LogWarning(error,"Hazard observation failed for camera {CameraId}, episode {EpisodeId}: {Reason}",
+                        snapshot.CameraId,hazard.EpisodeId,reason);
+                if(rule is not null) HazardView(job,rule,reason,job.RuleViews.GetValueOrDefault(rule.RuleId)?.IncidentId);
             }
-            var zone=snapshot.Zones.SingleOrDefault(z=>z.ZoneId==hazard.ZoneId);
-            var rule=zone?.Rules.SingleOrDefault(r=>r.OutcomeType=="INCIDENT" && r.Mode==hazard.Kind);
-            if(rule is not null) job.RuleViews[rule.RuleId]=new(rule.RuleId,rule.Code,rule.Name,rule.Mode,rule.Unit,0,0,rule.SustainSec,rule.CooldownSec,
-                rule.ClearDurationSec??10,null,0,0,0,evidenceUnavailable?"HAZARD_EVIDENCE_UNAVAILABLE":result.Reason??(hazard.State=="ACTIVE"?"HAZARD_DETECTED":"OBSERVATION_ENDED"),result.IncidentId);
         }
     }
+    private static async Task ObserveHazard(IServiceProvider services,IAiMonitoringClient ai,Job job,MonitoringCameraSnapshot snapshot,
+        AiMeasurementBatch batch,AiHazardObservation hazard,CancellationToken ct)
+    {
+        var rule=HazardRule(snapshot,hazard);
+        if(hazard.Kind=="FLOOR_CHANGE")
+        {
+            if(rule is not null) HazardView(job,rule,hazard.State=="CLEARED"?"OBSERVATION_ENDED":"HAZARD_UNVERIFIED");
+            return;
+        }
+        var writer=services.GetRequiredService<FallenPersonIncidents>();
+        var result=await writer.Observe(snapshot,batch,hazard,ct);
+        if(result.Outcome==FallIncidentOutcome.Unavailable)
+            throw new AppError(result.Reason??"HAZARD_UNAVAILABLE","Hazard monitoring is unavailable; check the schema and configuration.",503);
+        var evidenceUnavailable=false;
+        if(result.IncidentId is {} incidentId && (result.Outcome==FallIncidentOutcome.Created || result.Reason=="EVIDENCE_PENDING"))
+        {
+            try
+            {
+                if(services.GetService<ITaskEvidenceStorage>() is {} storage && await ai.HazardEvidence(snapshot.CameraId,job.OwnerId,hazard.EpisodeId,ct) is {} jpeg)
+                {
+                    using var content=new MemoryStream(jpeg,writable:false);
+                    var stored=await storage.Save(incidentId,content,"hazard-evidence.jpg","image/jpeg",jpeg.Length,ct);
+                    await writer.AttachEvidence(incidentId,stored.Token,ct);
+                }
+                else evidenceUnavailable=true;
+            }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; }
+            catch(Exception) { evidenceUnavailable=true; } // Retry on the next active sample; never undo a dispatched response.
+        }
+        if(rule is not null) HazardView(job,rule,evidenceUnavailable?"HAZARD_EVIDENCE_UNAVAILABLE"
+            :result.Reason??(hazard.State=="ACTIVE"?"HAZARD_DETECTED":"OBSERVATION_ENDED"),result.IncidentId);
+    }
+    private static MonitoringRuleSnapshot? HazardRule(MonitoringCameraSnapshot snapshot,AiHazardObservation hazard)
+    {
+        var mode=hazard.Kind=="FLOOR_CHANGE"?"SPILL":hazard.Kind; // An unverified floor change belongs to the spill rule.
+        return snapshot.Zones.SingleOrDefault(z=>z.ZoneId==hazard.ZoneId)?.Rules.SingleOrDefault(r=>r.OutcomeType=="INCIDENT" && r.Mode==mode);
+    }
+    private static void HazardView(Job job,MonitoringRuleSnapshot rule,string reason,Guid? incidentId=null)
+        =>job.RuleViews[rule.RuleId]=new(rule.RuleId,rule.Code,rule.Name,rule.Mode,rule.Unit,0,0,rule.SustainSec,rule.CooldownSec,
+            rule.ClearDurationSec??10,null,0,0,0,reason,incidentId);
+
+    /// <summary>
+    /// A fall episode (BR-49–BR-53) is sent to the writer when first seen and when it ends; repeated FALLEN frames of a
+    /// handled episode are skipped. A failure never stops queue/crowd monitoring: the episode stays unhandled and the
+    /// next FALLEN frame retries it.
+    /// </summary>
     private static async Task ObserveFalls(IServiceProvider services,IAiMonitoringClient ai,Job job,MonitoringCameraSnapshot snapshot,
         AiMeasurementBatch batch,AiFallObservation[] falls,CancellationToken ct)
     {
@@ -363,6 +396,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     }
     private static string Code(Exception error)=>error switch { AppError e=>e.Code,DomainException e=>e.Code,_=>"MONITORING_UNAVAILABLE" };
     private static (string,string,string,string?,string?) Source(CameraConnection c)=>(c.SourceType,c.Protocol,c.StreamUri,c.Username,c.CredentialSecretRef);
+    private const int MaxPendingHazardEnds=256; // Memory bound while the database stays unavailable.
     private sealed class Job(MonitoringCameraSnapshot snapshot)
     {
         public readonly TrafficAccumulator Traffic = new();
@@ -379,5 +413,6 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
         public string AppliedFallDetection="";
         /// <summary>Fall episode → last state sent to the Incident writer.</summary>
         public readonly Dictionary<Guid,string> FallEpisodes=[];
+        public readonly Dictionary<Guid,(AiMeasurementBatch Batch,AiHazardObservation Hazard)> PendingHazardEnds=[];
     }
 }

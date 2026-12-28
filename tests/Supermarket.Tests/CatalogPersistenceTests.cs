@@ -36,6 +36,20 @@ public sealed class CatalogPersistenceTests
             Assert.Equal(id, Assert.Single(await new MonitoringSetup(Store(read), Admin).IncidentTypes(default)).IncidentTypeId);
     }
 
+    [Fact]
+    public async Task ObstructionObjectSurvivesRefreshAndEdit()
+    {
+        await using var connection = await Open();
+        Guid id;
+        await using (var write = Context(connection))
+            id = (await new ObstructionObjectCatalog(Store(write), Admin, new Clock()).Create(new("Pallet", "Pallet"), default)).ObstructionObjectId;
+        await using (var edit = Context(connection))
+            await new ObstructionObjectCatalog(Store(edit), Admin, new Clock()).Update(id, new("Wooden pallet", "wooden pallet", "INACTIVE"), default);
+        await using var read = Context(connection);
+        Assert.Equal(new ObstructionObjectView(id, "Wooden pallet", "wooden pallet", "INACTIVE"),
+            Assert.Single(await new ObstructionObjectCatalog(Store(read), Admin, new Clock()).List(default)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -146,6 +160,10 @@ public sealed class CatalogPersistenceTests
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, problem_domain TEXT NOT NULL, event_type_id TEXT,
                 incident_type_id TEXT, priority_code TEXT NOT NULL, response_target_sec INTEGER NOT NULL,
                 resolution_target_sec INTEGER NOT NULL, offer_timeout_sec INTEGER NOT NULL, warning_percent INTEGER NOT NULL, task_type_id TEXT);
+            CREATE TABLE MonitoringConfiguration (config_id TEXT PRIMARY KEY, zone_id TEXT, name TEXT, confidence_threshold NUMERIC,
+                status TEXT, created_by_user_id TEXT, created_at TEXT, updated_at TEXT);
+            CREATE TABLE ObstructionObject (obstruction_object_id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE AuditLog (audit_log_id TEXT PRIMARY KEY, user_id TEXT, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT,
                 old_values_json TEXT, new_values_json TEXT, reason TEXT, ip_address TEXT, created_at TEXT NOT NULL, result_status TEXT);
             """;

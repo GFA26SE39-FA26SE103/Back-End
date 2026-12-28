@@ -14,7 +14,7 @@ public sealed partial class MonitoringSetup
         var eventTypes = (await store.List<OperationalEventType>(ct: ct)).ToDictionary(t => t.EventTypeId);
         var incidentTypes = rules.Any(r => r.OutcomeType == "INCIDENT")
             ? (await store.List<IncidentType>(ct: ct)).ToDictionary(t => t.IncidentTypeId) : new Dictionary<Guid, IncidentType>();
-        var hazardIssues = await HazardDependencies(rules, ct);
+        var hazardIssues = await HazardDependencies(rules, incidentTypes, ct);
         var checkoutRules = rules.Where(r => r.Enabled && r.OutcomeType == "OPERATIONAL_EVENT"
             && r.EventTypeId is { } id && MonitoringPolicy.UsesCheckoutRuntime(eventTypes.GetValueOrDefault(id)?.Code, zone.ZoneType)).ToArray();
         var genericRules = rules.Except(checkoutRules).ToArray();
@@ -114,9 +114,13 @@ public sealed partial class MonitoringSetup
         return new(configuration, StoreSetup.View(zone), cameras, issues.ToArray(), warnings.ToArray(), issues.Count == 0);
     }
 
-    private async Task<MonitoringIssue[]> HazardDependencies(MonitoringRule[] rules, CancellationToken ct)
+    private async Task<MonitoringIssue[]> HazardDependencies(MonitoringRule[] rules, IReadOnlyDictionary<Guid, IncidentType> incidentTypes, CancellationToken ct)
     {
         var issues = new List<MonitoringIssue>();
+        if (rules.Any(r => r.Enabled && r.OutcomeType == "INCIDENT" && r.IncidentTypeId is { } typeId
+                && HazardRulePolicy.Mode(incidentTypes.GetValueOrDefault(typeId)?.Code) == HazardRulePolicy.Obstruction)
+            && (await ObstructionObjectCatalog.ActivePrompts(store, ct)).Length == 0)
+            issues.Add(new("OBSTRUCTION_OBJECTS_MISSING", "Add at least one active obstruction object before enabling pathway obstruction."));
         foreach (var id in rules.Where(r => r.Enabled && r.OutcomeType == "INCIDENT" && r.IncidentTypeId is not null)
             .Select(r => r.IncidentTypeId!.Value).Distinct())
         {
