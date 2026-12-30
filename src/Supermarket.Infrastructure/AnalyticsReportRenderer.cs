@@ -41,6 +41,10 @@ public sealed class AnalyticsReportRenderer : IAnalyticsReportRenderer
         foreach (var zone in report.Zones) Row("Zones", zone.ZoneId, zone.ZoneName, zone.Summary.Events.Total,
             zone.Summary.Incidents.Total, zone.Summary.Incidents.Dismissed, zone.Summary.Tasks.Total,
             zone.Summary.Tasks.ByStatus.GetValueOrDefault("VERIFIED"), zone.Summary.Tasks.ResponseSla.MetPercent);
+        Row(); Row(["Customers by hour", .. TrafficHourHeadings]);
+        foreach (var values in TrafficHours(report)) Row(["Customers by hour", .. values]);
+        Row(); Row(["Customers by zone", .. TrafficZoneHeadings]);
+        foreach (var values in TrafficZones(report)) Row(["Customers by zone", .. values]);
         return [0xef, 0xbb, 0xbf, .. Encoding.UTF8.GetBytes(text.ToString())];
     }
 
@@ -80,6 +84,8 @@ public sealed class AnalyticsReportRenderer : IAnalyticsReportRenderer
         WriteTable(zones, ["Zone ID", "Zone", "Events", "Incidents excluding dismissed", "Dismissed incidents", "Tasks", "Verified", "Response SLA met %"],
             report.Zones.Select(zone => new object?[] { zone.ZoneId, zone.ZoneName, zone.Summary.Events.Total, zone.Summary.Incidents.Total,
                 zone.Summary.Incidents.Dismissed, zone.Summary.Tasks.Total, zone.Summary.Tasks.ByStatus.GetValueOrDefault("VERIFIED"), zone.Summary.Tasks.ResponseSla.MetPercent }));
+        WriteTable(workbook.Worksheets.Add("Customers by hour"), TrafficHourHeadings, TrafficHours(report));
+        WriteTable(workbook.Worksheets.Add("Customers by zone"), TrafficZoneHeadings, TrafficZones(report));
         var notes = workbook.Worksheets.Add("Notes");
         notes.Cell(1, 1).Value = "Data notes"; Header(notes.Cell(1, 1).AsRange());
         for (var index = 0; index < report.Notes.Length; index++) notes.Cell(index + 2, 1).Value = report.Notes[index];
@@ -146,12 +152,35 @@ public sealed class AnalyticsReportRenderer : IAnalyticsReportRenderer
                     foreach (var zone in report.Zones) PdfRow(table, zone.ZoneName, zone.Summary.Events.Total, zone.Summary.Incidents.Total,
                         zone.Summary.Incidents.Dismissed, zone.Summary.Tasks.Total, zone.Summary.Tasks.ByStatus.GetValueOrDefault("VERIFIED"), zone.Summary.Tasks.ResponseSla.MetPercent);
                 });
+                column.Item().Text("Customers by hour").Bold().FontSize(12);
+                TrafficTable(column, TrafficHourHeadings, TrafficHours(report));
+                column.Item().Text("Customers by zone").Bold().FontSize(12);
+                TrafficTable(column, TrafficZoneHeadings, TrafficZones(report));
                 column.Item().Text("Data notes").Bold().FontSize(12);
                 foreach (var note in report.Notes) column.Item().Text("• " + note).FontColor(Colors.Grey.Darken2);
             });
             page.Footer().AlignCenter().Text(text => { text.Span("Page "); text.CurrentPageNumber(); text.Span(" of "); text.TotalPages(); });
         });
     }).GeneratePdf();
+
+    private static readonly string[] TrafficHourHeadings = ["Source", "Hour", "Average people", "Average queue", "Measured minutes"];
+    private static readonly string[] TrafficZoneHeadings = ["Source", "Zone", "Average people", "Average queue", "Busiest hour", "Measured minutes"];
+    private static string SourceName(string source) => source == TrafficSource.Live ? "Live camera" : "Demo video";
+    private static string? HourRange(int? hour) => hour is { } start ? $"{start:00}:00-{start + 1:00}:00" : null;
+    private static double Minutes(TrafficFigures figures) => Math.Round(figures.ObservedSeconds / 60.0, 1);
+    private static object People(TrafficFigures figures) => figures.AveragePeople is { } people ? people : "No data";
+
+    private static IEnumerable<object?[]> TrafficHours(AnalyticsReportData report) => report.Traffic.SelectMany(traffic => traffic.Hours,
+        (traffic, hour) => new object?[] { SourceName(traffic.Source), HourRange(hour.Hour), People(hour.Figures), hour.Figures.AverageQueue, Minutes(hour.Figures) });
+    private static IEnumerable<object?[]> TrafficZones(AnalyticsReportData report) => report.Traffic.SelectMany(traffic => traffic.Zones,
+        (traffic, zone) => new object?[] { SourceName(traffic.Source), zone.ZoneName, People(zone.Figures), zone.Figures.AverageQueue, HourRange(zone.BusiestHour), Minutes(zone.Figures) });
+
+    private static void TrafficTable(ColumnDescriptor column, string[] headings, IEnumerable<object?[]> rows) => column.Item().Table(table =>
+    {
+        table.ColumnsDefinition(columns => { foreach (var _ in headings) columns.RelativeColumn(); });
+        PdfHeader(table, headings);
+        foreach (var values in rows) PdfRow(table, values);
+    });
 
     private static void PdfHeader(TableDescriptor table, params string[] values)
     {

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Supermarket.Application;
@@ -65,6 +66,36 @@ public sealed class MonitoringWorkerTests
         await coordinator.Tick(default); await coordinator.Tick(default);
         Assert.Empty(h.Store.Values.OfType<OperationalEvent>()); Assert.Equal("COMPLETED",coordinator.Get(h.Camera.CameraId)!.State);
         Assert.Equal(1,ai.Starts); await coordinator.Shutdown(default);
+    }
+    [Theory]
+    [InlineData("RECORDED", 1)]
+    [InlineData("LIVE", 0)]
+    public async Task FinishedVideoSavesItsUnfinishedTrafficIntervalOnce(string source, int saves)
+    {
+        var h = new MonitoringSetupTests.Harness(); h.AddRule(); h.Configuration.Status = "ACTIVE";
+        var video = h.Store.Values.OfType<CameraConnection>().Single();
+        if (source == "RECORDED") (video.SourceType, video.Protocol, video.StreamUri, video.SnapshotUri) = (source, "FILE", "file:///videos/demo.mp4", null);
+        var clock = new Clock(); var ai = new AiFake { State = "COMPLETED" }; var sql = new SqlLog();
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        using var provider = Services(h.Store, clock, ai, new Queries())
+            .AddDbContext<Supermarket.Infrastructure.Persistence.Scaffolded.AppDbContext>(o => o.UseSqlite(connection).AddInterceptors(sql)).BuildServiceProvider();
+        var coordinator = new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new MonitoringWorkerOptions()), clock);
+        var snapshot = Assert.Single(await provider.GetRequiredService<IMonitoringSnapshotReader>().ReadAll(default)); var z = snapshot.Zones[0];
+        ai.Batches = [new(1, ai.Session, ai.Epoch, 1, clock.UtcNow, 0, snapshot.Fingerprint, [new(z.ZoneId, z.ConfigId, z.ConfigVersion, 2, 0)])];
+        await coordinator.Tick(default); await coordinator.Tick(default); await coordinator.Shutdown(default);
+        Assert.Equal(saves, sql.Traffic);
+    }
+    /// <summary>Counts the traffic saves only; the SQL Server statement itself is covered by the SQL integration tests.</summary>
+    private sealed class SqlLog : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public int Traffic;
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData data, Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken ct = default)
+        {
+            if (command.CommandText.Contains("TrafficMetricBucket")) Traffic++;
+            return ValueTask.FromResult(Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>.SuppressWithResult(1));
+        }
     }
     private static ServiceCollection Services(ISetupStore store,IClock clock,IAiMonitoringClient ai,IMonitoringIncidentQueries queries)
     {

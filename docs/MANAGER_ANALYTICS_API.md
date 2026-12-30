@@ -11,6 +11,7 @@ All routes require an authenticated **MANAGER**. ADMIN/OPERATOR/STAFF receive 40
 | `GET /api/manager/analytics/overview` | `{period, summary}` — totals and aggregate KPIs |
 | `GET /api/manager/analytics/trends` | `{period, days: [{date, summary}]}` — daily creation/detection cohorts, oldest first |
 | `GET /api/manager/analytics/zones` | `{period, zones: [{zoneId, zoneName, summary}]}` — configured zones, including zones with no matching data |
+| `GET /api/manager/analytics/traffic` | `{period, source, summary, busiestHour, hours: [{hour, figures}], zones: [{zoneId, zoneName, figures, busiestHour}]}` — customers and queues, see below |
 | `GET /api/manager/analytics/export` | Download the same selected period as `csv`, `xlsx`, or `pdf` |
 
 Every route accepts the same optional query parameters:
@@ -21,9 +22,9 @@ Every route accepts the same optional query parameters:
 | `to` | Local calendar date, inclusive. Defaults to today in the configured store timezone. Future dates are rejected. |
 | `zoneId` | Existing Zone UUID. Omit for all zones; empty UUID is invalid. Inactive zones remain queryable for history. |
 
-`/export` additionally accepts `format=csv|xlsx|pdf` (default `csv`). It performs one analytics read so its summary, daily rows and Zone rows share one `generatedAt` boundary. The file includes the local date range, configured timezone, Zone scope, generation timestamp, KPI summary, daily activity, Zone breakdown and data notes. CSV is UTF-8 with BOM; XLSX contains Summary, Daily, Zones and Notes worksheets; PDF is a paginated landscape report. Spreadsheet text is protected against formula injection.
+`/export` additionally accepts `format=csv|xlsx|pdf` (default `csv`). It reads the data once per request so its summary, daily rows and Zone rows share one `generatedAt` boundary. The file includes the local date range, configured timezone, Zone scope, generation timestamp, KPI summary, daily activity, Zone breakdown, customers by hour and by Zone, and data notes. CSV is UTF-8 with BOM; XLSX contains Summary, Daily, Zones, Customers by hour, Customers by zone and Notes worksheets; PDF is a paginated landscape report. Spreadsheet text is protected against formula injection.
 
-Exports contain the recorded OperationalEvent, Incident and Task analytics available to these endpoints. The report marks camera-health and AI-measurement time series as unavailable. No stream credential, protected connection metadata or personal Staff data is exported. The export endpoint commits an `EXPORT_ANALYTICS_REPORT` row to SQL Server before it returns the download or reports a renderer failure. The row includes the Manager, result status and failure reason when applicable. Its report metadata records the format, date range, Zone, timezone and generation time.
+Exports contain the recorded OperationalEvent, Incident, Task and customer measurements available to these endpoints. Demo video rows appear only when the period has any. The report marks camera-health time series as unavailable. No stream credential, protected connection metadata or personal Staff data is exported. The export endpoint commits an `EXPORT_ANALYTICS_REPORT` row to SQL Server before it returns the download or reports a renderer failure. The row includes the Manager, result status and failure reason when applicable. Its report metadata records the format, date range, Zone, timezone and generation time.
 
 The range must contain 1–93 calendar days, beginning in year 2000 or later. Dates use the existing `Store:TimeZone` configuration (default `Asia/Ho_Chi_Minh`). Midnight boundaries are converted to UTC individually, including DST where configured. Query metadata exposes `from`, `to`, `timeZone`, `fromUtc`, `toUtcExclusive`, `generatedAt` (UTC) and `zoneId`.
 
@@ -43,7 +44,18 @@ For Vietnam, the above interval is `[2026-10-31T17:00:00Z, 2026-11-06T17:00:00Z)
 - A Task created before the period is excluded even if it was verified during the period. A Task created inside the period can contribute its later acceptance/verification through `generatedAt`. Trends group those results by the Task's creation day, not completion day.
 - With Redis configured, overview, trends and zones can reuse grouped SQL results for the same filters for up to 30 seconds. Their `generatedAt` reports when the reused results were calculated. Requests fall back to SQL if the cache is unavailable. Export always reads SQL when requested. `generatedAt` bounds timestamps and SLA evaluation within each analytics read.
 - Successful empty cohorts have count zero and duration/rate `null`, not invented measurements. SQL/timeout failures produce 503, never successful zeros or partial source totals.
-- Recorded business data does not prove camera uptime or monitoring coverage. No people-footfall, queue measurement time series, heatmap, unique customer count or revenue KPI is inferred from Event counts.
+- Recorded business data does not prove camera uptime or monitoring coverage. No footfall, unique customer count or revenue KPI is inferred from Event counts.
+
+## Customers and queues (`/traffic`)
+
+Accepts the common parameters plus `source=LIVE|RECORDED` (default `LIVE`; anything else is 400 `INVALID_ANALYTICS_QUERY`). The two sources are never combined.
+
+- `figures` is `{observedSeconds, averagePeople, averageQueue}`. Averages are weighted by measured seconds and rounded to one decimal. `averagePeople` is the average number of people **present in a monitored Zone**, never a visitor count; across several Zones it is an average per Zone, not a store total.
+- `null` means nothing was measured; `0` is a measured zero. `averageQueue` covers checkout Zones with exactly one queue lane.
+- `hours` always has 24 entries in store time, pooling all days of the period. `busiestHour` is the hour with the highest `averagePeople`, or `null` when nobody was seen.
+- When cameras overlap in a Zone, each five-minute interval uses the camera with the most measured seconds.
+- A recorded video is stored at the time it was played. Its last unfinished interval is saved when it ends, is replayed or stops; partial live intervals are still discarded. Historical recommendations and staffing impact read `LIVE` only.
+- Requires Database V32. Without it this endpoint reports no data and recommendations have no traffic evidence, so **apply V32 before deploying this Backend**.
 
 ## Summary schema and KPI definitions
 

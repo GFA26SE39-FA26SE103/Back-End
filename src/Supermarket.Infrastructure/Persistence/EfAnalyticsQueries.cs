@@ -35,6 +35,33 @@ public sealed class EfAnalyticsQueries(AppDbContext db) : IAnalyticsQueries
         }
     }
 
+    public async Task<List<TrafficTotals>> Traffic(AnalyticsWindow window, string source, CancellationToken ct)
+    {
+        try
+        {
+            // Before V32 the table (or its source) does not exist: nothing measured, not zero customers.
+            if (!await db.Database.SqlQueryRaw<int>("SELECT COALESCE(COL_LENGTH('dbo.TrafficMetricBucket','source_type'),0) AS [Value]").AnyAsync(x => x != 0, ct))
+                return [];
+            return await db.Database.SqlQuery<TrafficTotals>($"""
+                SELECT b.zone_id AS ZoneId, b.hour_offset AS HourOffset, SUM(b.observed) AS ObservedSeconds, SUM(b.people_seconds) AS PeopleSeconds,
+                       SUM(CASE WHEN b.queue_seconds IS NULL THEN 0 ELSE b.observed END) AS QueueObservedSeconds,
+                       SUM(COALESCE(b.queue_seconds,0)) AS QueueSeconds
+                FROM (SELECT t.zone_id, t.people_seconds, t.queue_seconds, CAST(t.observed_seconds AS bigint) AS observed,
+                             DATEDIFF(minute,{window.FromUtc},t.bucket_utc)/60 AS hour_offset,
+                             ROW_NUMBER() OVER (PARTITION BY t.zone_id,t.bucket_utc ORDER BY t.observed_seconds DESC,t.camera_id) AS camera_rank
+                      FROM dbo.TrafficMetricBucket t
+                      WHERE t.source_type={source} AND t.bucket_utc >= {window.FromUtc} AND t.bucket_utc < {window.ToUtcExclusive}
+                        AND t.bucket_utc <= {window.GeneratedAt} AND ({window.ZoneId} IS NULL OR t.zone_id={window.ZoneId})) b
+                WHERE b.camera_rank=1
+                GROUP BY b.zone_id, b.hour_offset
+                """).ToListAsync(ct);
+        }
+        catch (Exception error) when (error is DbException or TimeoutException)
+        {
+            throw new Supermarket.Application.ApplicationException("ANALYTICS_UNAVAILABLE", "Analytics data is temporarily unavailable. Retry later.", 503);
+        }
+    }
+
     // Group by local calendar day using explicit UTC boundaries. This also supports DST
     // without assuming every local day lasts 24 hours or relying on SQL time-zone IDs.
     private sealed class Dated<T>
