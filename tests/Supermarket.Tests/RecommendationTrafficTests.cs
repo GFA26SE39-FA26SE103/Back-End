@@ -40,12 +40,31 @@ public sealed class RecommendationTrafficTests
         Observe(1);
         Observe(1);
         Observe(60);
-        snapshot.Connection.SourceType = "RECORDED";
-        Observe(61);
-        snapshot.Connection.SourceType = "LIVE";
         var bucket = Assert.Single(Observe(300));
         Assert.Equal(2, bucket.ObservedSeconds);
         Assert.Equal(10, bucket.PeopleSeconds);
+        Assert.Equal("LIVE", bucket.SourceType);
         Assert.Null(bucket.QueueSeconds);
+        Assert.Empty(buffer.Flush());
+    }
+
+    [Fact]
+    public void RecordedVideoKeepsItsLastPartAndIsNeverMixedWithLive()
+    {
+        var zone = new MonitoringZoneSnapshot(Guid.NewGuid(), "A", Guid.NewGuid(), Start, [], .5m, []);
+        var snapshot = new MonitoringCameraSnapshot(Guid.NewGuid(), new() { SourceType = "RECORDED" }, "a", [zone]);
+        var buffer = new TrafficAccumulator();
+        TrafficSample[] Observe(int sec) => buffer.Observe(snapshot, new(1, Guid.Empty, Guid.Empty, sec,
+            Start.AddSeconds(sec), sec * 1000, "a", [new(zone.ZoneId, zone.ConfigId, Start, 5, 0)]));
+        Observe(1);
+        Observe(2);
+        var end = Assert.Single(buffer.Flush());
+        Assert.Equal((2, 10L, "RECORDED", Start), (end.ObservedSeconds, end.PeopleSeconds, end.SourceType, end.BucketUtc));
+        Assert.Empty(buffer.Flush());
+        Observe(3);
+        snapshot.Connection.SourceType = "LIVE";
+        Assert.Equal("RECORDED", Assert.Single(Observe(4)).SourceType);
+        var live = Assert.Single(Observe(300));
+        Assert.Equal((1, "LIVE"), (live.ObservedSeconds, live.SourceType));
     }
 }

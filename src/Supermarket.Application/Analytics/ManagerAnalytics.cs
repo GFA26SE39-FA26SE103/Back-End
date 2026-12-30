@@ -54,17 +54,21 @@ public sealed partial class ManagerAnalytics(IAnalyticsQueries queries, ISetupSt
         var data = await queries.Read(window, ct);
         var byDay = data.ToLookup(row => row.Day);
         var byZone = data.ToLookup(row => row.ZoneId);
-        var zones = await store.List<Zone>(z => window.ZoneId == null || z.ZoneId == window.ZoneId, ct);
+        var zones = await AnalyticsZoneList(window, ct);
+        var live = await Traffic(window, TrafficSource.Live, zones, ct);
+        var recorded = await Traffic(window, TrafficSource.Recorded, zones, ct);
         return new(window, Summarize(data),
             Enumerable.Range(0, window.DayStartsUtc.Length)
                 .Select(day => new AnalyticsDay(window.From.AddDays(day), Summarize(byDay[day]))).ToArray(),
             zones.OrderBy(zone => zone.Name).ThenBy(zone => zone.ZoneId)
                 .Select(zone => new AnalyticsZone(zone.ZoneId, zone.Name, Summarize(byZone[zone.ZoneId]))).ToArray(),
+            recorded.Summary.ObservedSeconds == 0 ? [live] : [live, recorded],
             [
                 "Incident KPI totals exclude records whose current status is DISMISSED; recorded and dismissed counts are retained for reconciliation.",
                 "Missing averages and SLA rates are unavailable, not zero.",
                 "Statuses are current at generation time; this report does not reconstruct historical end-of-day status.",
-                "This export contains recorded Operational Events, Incidents and Tasks. Camera-health and AI-measurement series are unavailable in the current analytics dataset."
+                "This export contains recorded Operational Events, Incidents, Tasks and customer measurements. Camera-health series are unavailable in the current analytics dataset.",
+                "Average people is the average number of people present in a monitored zone, not a visitor count. Live camera and demo video are reported separately."
             ]);
     }
 

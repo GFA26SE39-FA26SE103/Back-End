@@ -18,7 +18,7 @@ public sealed record AnalyticsTrends(AnalyticsWindow Period, AnalyticsDay[] Days
 public sealed record AnalyticsZone(Guid ZoneId, string ZoneName, AnalyticsSummary Summary);
 public sealed record AnalyticsZones(AnalyticsWindow Period, AnalyticsZone[] Zones);
 public sealed record AnalyticsReportData(AnalyticsWindow Period, AnalyticsSummary Summary, AnalyticsDay[] Days,
-    AnalyticsZone[] Zones, string[] Notes);
+    AnalyticsZone[] Zones, CustomerTraffic[] Traffic, string[] Notes);
 public sealed record AnalyticsExportFile(byte[] Content, string ContentType, string FileName);
 
 public interface IAnalyticsReportRenderer
@@ -35,4 +35,5 @@ public interface IAnalyticsQueries
 {
     IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow window, bool details = false) => throw new NotSupportedException();
     Task<List<AnalyticsBucket>> Read(AnalyticsWindow window, CancellationToken ct);
+    Task<List<TrafficTotals>> Traffic(AnalyticsWindow window, string source, CancellationToken ct);
 }

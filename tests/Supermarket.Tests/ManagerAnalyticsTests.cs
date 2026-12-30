@@ -49,6 +49,9 @@ public sealed class ManagerAnalyticsTests
             if (Fail) throw new AppError("ANALYTICS_UNAVAILABLE", "Analytics data is temporarily unavailable. Retry later.", 503);
             return Task.FromResult(rows.ToList());
         }
+        public Dictionary<string, TrafficTotals[]> Measured { get; } = [];
+        public Task<List<TrafficTotals>> Traffic(AnalyticsWindow window, string source, CancellationToken ct)
+            => Task.FromResult(Measured.GetValueOrDefault(source, []).ToList());
     }
     private static MonitoringSetupTests.MemoryStore Store() => new() { Values = { new Zone { ZoneId = ZoneId, Name = "Checkout" } } };
     private static ManagerAnalytics Service(Queries queries, string role = "MANAGER", StoreCalendar? calendar = null)
@@ -253,7 +256,7 @@ public sealed class ManagerAnalyticsTests
         var xlsx = await export.Generate(query, "xlsx", default);
         Assert.Equal("PK", System.Text.Encoding.ASCII.GetString(xlsx.Content, 0, 2));
         using (var workbook = new XLWorkbook(new MemoryStream(xlsx.Content)))
-            Assert.Equal(new[] { "Summary", "Daily", "Zones", "Notes" }, workbook.Worksheets.Select(sheet => sheet.Name));
+            Assert.Equal(new[] { "Summary", "Daily", "Zones", "Customers by hour", "Customers by zone", "Notes" }, workbook.Worksheets.Select(sheet => sheet.Name));
 
         var pdf = await export.Generate(query, "pdf", default);
         Assert.StartsWith("%PDF-", System.Text.Encoding.ASCII.GetString(pdf.Content, 0, 5));
@@ -276,6 +279,33 @@ public sealed class ManagerAnalyticsTests
         Assert.Equal("INVALID_REPORT_FORMAT", error.Code);
         Assert.Equal(0, queries.Reads);
         Assert.Empty(store.Values.OfType<Supermarket.Domain.AuditLog>());
+    }
+
+    [Fact]
+    public async Task TrafficUsesStoreHoursAndKeepsMissingHoursAndSourcesApart()
+    {
+        var queries = new Queries();
+        // Offset 18 h = 18:00 store time on the first day; offset 42 h = 18:00 the next day.
+        queries.Measured["LIVE"] = [new(ZoneId, 18, 300, 3000, 300, 600), new(ZoneId, 42, 100, 200, 0, 0), new(ZoneId, 9, 300, 0, 300, 0)];
+        queries.Measured["RECORDED"] = [new(ZoneId, 10, 60, 540, 0, 0)];
+        var live = await Service(queries).Traffic(new(), "LIVE", default);
+        Assert.Equal(new TrafficFigures(400, 8, 2), live.Hours[18].Figures);
+        Assert.Equal(new TrafficFigures(300, 0, 0), live.Hours[9].Figures);
+        Assert.Equal(new TrafficFigures(0, null, null), live.Hours[10].Figures);
+        Assert.Equal(18, live.BusiestHour);
+        Assert.Equal(new TrafficFigures(700, 4.6, 1), live.Summary);
+        Assert.Equal(live.Summary, Assert.Single(live.Zones).Figures);
+        Assert.Equal(9, (await Service(queries).Traffic(new(), "RECORDED", default)).Summary.AveragePeople);
+
+        Assert.Equal("INVALID_ANALYTICS_QUERY", (await Assert.ThrowsAsync<AppError>(() => Service(queries).Traffic(new(), "ALL", default))).Code);
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppError>(() => Service(queries, "OPERATOR").Traffic(new(), "LIVE", default))).Status);
+
+        var report = await Service(queries).Report(new(), default);
+        var csv = System.Text.Encoding.UTF8.GetString(new AnalyticsReportRenderer().Render(report, "csv").Content);
+        Assert.Contains("\"Live camera\",\"18:00-19:00\",\"8\",\"2\"", csv);
+        Assert.Contains("\"Live camera\",\"10:00-11:00\",\"No data\",\"\"", csv);
+        Assert.Contains("\"Demo video\",\"10:00-11:00\",\"9\"", csv);
+        Assert.Single((await Service(new()).Report(new(), default)).Traffic);
     }
 
     [Fact]
