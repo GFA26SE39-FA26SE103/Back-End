@@ -17,7 +17,7 @@ Updated: **2026-12-31**. Update this section with every feature or decision, in 
 
 - Form scope: dashboards and KPIs; customer traffic, queues and staff performance; AI recommendations; report export. Do not grow it into HR: no scores, rankings or reviews of people.
 - Analytics: customers by hour, daily activity, team performance, staff performance by name, zones, and csv/xlsx/pdf export. See [MANAGER_ANALYTICS_API.md](docs/MANAGER_ANALYTICS_API.md).
-- Heatmap: Records, Customers or Queue, by Zone × Hour or floor map.
+- Heatmap: Issues, Customers or Queue tabs; period Day, 7 days, Month or Custom (no Week); View by Zone, Day (Issues only) or Floor map. Hours show 08–21 and widen when data exists outside.
 - Customer figures are average people present, never visitor counts. Recorded video is a backup for demos: shown separately, never mixed with live data and never used for recommendations.
 - Recommendations: three reasons only (`historical-pattern-v5`, `OperationalRules.cs`, [RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md)). Serious: one critical record or an Event of 15 minutes. Repeated: same hour on 3 days. Increasing: last 7 days at least 3 records and twice the 7 before. Do not add more reasons without asking. Only cleared Events count. Accepting changes no shift or Task by itself.
 
@@ -29,7 +29,6 @@ Updated: **2026-12-31**. Update this section with every feature or decision, in 
 **Open before the defense**
 
 - Full run with a real camera on production: detection → Event cleared → Task → Analyze → suggestion. Measured AI accuracy and latency are still needed.
-- Report 3 on Drive still describes the old "at least two occurrences" recommendation rule.
 
 ## Read first and establish scope
 
