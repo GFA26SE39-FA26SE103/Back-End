@@ -69,7 +69,7 @@ public sealed partial class ManagerAnalytics(IAnalyticsQueries queries, ISetupSt
                 "Missing averages and SLA rates are unavailable, not zero.",
                 "Statuses are current at generation time; this report does not reconstruct historical end-of-day status.",
                 "This export contains recorded Operational Events, Incidents, Tasks and customer measurements. Camera-health series are unavailable in the current analytics dataset.",
-                "Average people is the average number of people present in a monitored zone, not a visitor count. Live camera and demo video are reported separately.",
+                "Average people is the average number of people present in a monitored zone, not a visitor count. People per m² divides it by the zone area entered in Store layout. Longest wait is the longest time one person stayed in a checkout queue. Live camera and demo video are reported separately.",
                 "Staff figures count Tasks created in the period: verified Tasks by current assignee, the share verified before the resolution deadline, and the time from assignment to acceptance. They are listed by name and are not a score or ranking."
             ]);
     }

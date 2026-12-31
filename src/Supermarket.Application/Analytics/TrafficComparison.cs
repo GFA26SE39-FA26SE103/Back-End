@@ -2,7 +2,7 @@ namespace Supermarket.Application;
 
 public sealed record TrafficSample(Guid ZoneId, string ZoneName, DateTime BucketUtc, int ObservedSeconds,
     long PeopleSeconds, long? QueueSeconds, Guid CameraId, string ConfigurationKey,
-    string SourceType = TrafficSource.Live);
+    string SourceType = TrafficSource.Live, int? MaxWaitSeconds = null);
 public sealed record TrafficContext(int Samples, double MeanPeople, double? MeanQueue,
     string? AdjacentZone, double? AdjacentQueue, int MatchedSamples, double? MatchedSourceQueue);
 

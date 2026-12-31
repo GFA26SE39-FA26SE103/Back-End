@@ -50,12 +50,14 @@ For Vietnam, the above interval is `[2026-10-31T17:00:00Z, 2026-11-06T17:00:00Z)
 
 Accepts the common parameters plus `source=LIVE|RECORDED` (default `LIVE`; anything else is 400 `INVALID_ANALYTICS_QUERY`). The two sources are never combined.
 
-- `figures` is `{observedSeconds, averagePeople, averageQueue}`. Averages are weighted by measured seconds and rounded to one decimal. `averagePeople` is the average number of people **present in a monitored Zone**, never a visitor count; across several Zones it is an average per Zone, not a store total.
-- `null` means nothing was measured; `0` is a measured zero. `averageQueue` covers checkout Zones with exactly one queue lane.
+- `figures` is `{observedSeconds, averagePeople, averageQueue, longestWaitSeconds, density}`. Averages are weighted by measured seconds and rounded to one decimal. `averagePeople` is the average number of people **present in a monitored Zone**, never a visitor count; across several Zones it is an average per Zone, not a store total.
+- `null` means nothing was measured; `0` is a measured zero. `averageQueue` and `longestWaitSeconds` cover checkout Zones with exactly one queue lane.
+- `longestWaitSeconds` is the longest time one person stayed in the queue lane during the period or hour. It is a maximum, not an average wait. Intervals saved before V33 have none.
+- `density` is people per m²: the average people of a Zone divided by its current area (Store layout). It is set in `zones` only and is `null` while the Zone has no area.
 - `hours` always has 24 entries in store time, pooling all days of the period. `busiestHour` is the hour with the highest `averagePeople`, or `null` when nobody was seen.
 - When cameras overlap in a Zone, each five-minute interval uses the camera with the most measured seconds.
 - A recorded video is stored at the time it was played. Its last unfinished interval is saved when it ends, is replayed or stops; partial live intervals are still discarded. Historical recommendations and staffing impact read `LIVE` only.
-- Requires Database V32. Without it this endpoint reports no data and recommendations have no traffic evidence, so **apply V32 before deploying this Backend**.
+- Requires Database V33. Without it this endpoint reports no data and recommendations have no traffic evidence, so **apply V33 before deploying this Backend**.
 
 ## Staff (`/staff`)
 

@@ -14,7 +14,7 @@ public sealed class EfHistoricalRecommendationQueries(AppDbContext db) : IHistor
             SELECT b.zone_id AS ZoneId, z.name AS ZoneName, b.bucket_utc AS BucketUtc,
                    b.observed_seconds AS ObservedSeconds, b.people_seconds AS PeopleSeconds,
                    b.queue_seconds AS QueueSeconds, b.camera_id AS CameraId, b.configuration_key AS ConfigurationKey,
-                   b.source_type AS SourceType
+                   b.source_type AS SourceType, CAST(NULL AS int) AS MaxWaitSeconds
             FROM dbo.TrafficMetricBucket b
             JOIN dbo.Zone z ON z.zone_id=b.zone_id AND z.status='ACTIVE'
             JOIN dbo.Zone origin ON origin.zone_id={zone} AND origin.floor_id=z.floor_id

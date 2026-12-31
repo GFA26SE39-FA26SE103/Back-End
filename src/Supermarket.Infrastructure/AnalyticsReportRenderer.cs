@@ -173,17 +173,18 @@ public sealed class AnalyticsReportRenderer : IAnalyticsReportRenderer
         { person.Name, person.Specialty, person.CompletedTasks, Rounded(person.OnTimePercent), Rounded(person.ResponseTime.AverageSeconds) });
     private static double? Rounded(double? value) => value is { } number ? Math.Round(number, 1) : null;
 
-    private static readonly string[] TrafficHourHeadings = ["Source", "Hour", "Average people", "Average queue", "Measured minutes"];
-    private static readonly string[] TrafficZoneHeadings = ["Source", "Zone", "Average people", "Average queue", "Busiest hour", "Measured minutes"];
+    private static readonly string[] TrafficHourHeadings = ["Source", "Hour", "Average people", "Average queue", "Longest wait (min)", "Measured minutes"];
+    private static readonly string[] TrafficZoneHeadings = ["Source", "Zone", "Average people", "People per m²", "Average queue", "Longest wait (min)", "Busiest hour", "Measured minutes"];
     private static string SourceName(string source) => source == TrafficSource.Live ? "Live camera" : "Demo video";
     private static string? HourRange(int? hour) => hour is { } start ? $"{start:00}:00-{start + 1:00}:00" : null;
     private static double Minutes(TrafficFigures figures) => Math.Round(figures.ObservedSeconds / 60.0, 1);
+    private static double? Wait(TrafficFigures figures) => figures.LongestWaitSeconds is { } seconds ? Math.Round(seconds / 60.0, 1) : null;
     private static object People(TrafficFigures figures) => figures.AveragePeople is { } people ? people : "No data";
 
     private static IEnumerable<object?[]> TrafficHours(AnalyticsReportData report) => report.Traffic.SelectMany(traffic => traffic.Hours,
-        (traffic, hour) => new object?[] { SourceName(traffic.Source), HourRange(hour.Hour), People(hour.Figures), hour.Figures.AverageQueue, Minutes(hour.Figures) });
+        (traffic, hour) => new object?[] { SourceName(traffic.Source), HourRange(hour.Hour), People(hour.Figures), hour.Figures.AverageQueue, Wait(hour.Figures), Minutes(hour.Figures) });
     private static IEnumerable<object?[]> TrafficZones(AnalyticsReportData report) => report.Traffic.SelectMany(traffic => traffic.Zones,
-        (traffic, zone) => new object?[] { SourceName(traffic.Source), zone.ZoneName, People(zone.Figures), zone.Figures.AverageQueue, HourRange(zone.BusiestHour), Minutes(zone.Figures) });
+        (traffic, zone) => new object?[] { SourceName(traffic.Source), zone.ZoneName, People(zone.Figures), zone.Figures.Density?.ToString("0.00", CultureInfo.InvariantCulture), zone.Figures.AverageQueue, Wait(zone.Figures), HourRange(zone.BusiestHour), Minutes(zone.Figures) });
 
     private static void DataTable(ColumnDescriptor column, string[] headings, IEnumerable<object?[]> rows) => column.Item().Table(table =>
     {

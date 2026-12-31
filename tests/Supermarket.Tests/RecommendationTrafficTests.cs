@@ -49,6 +49,23 @@ public sealed class RecommendationTrafficTests
     }
 
     [Fact]
+    public void CheckoutKeepsTheLongestWaitOfTheInterval()
+    {
+        var lane = new CheckoutMappingSnapshot(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "Checkout", Guid.NewGuid(), Start, Start, [], [], true, .5m, []);
+        var snapshot = new MonitoringCameraSnapshot(lane.CameraId, new() { SourceType = "LIVE" }, "a", []) { CheckoutMappings = [lane] };
+        var buffer = new TrafficAccumulator();
+        TrafficSample[] Observe(int sec, double? wait) => buffer.Observe(snapshot, new(2, Guid.Empty, Guid.Empty, sec, Start.AddSeconds(sec), sec * 1000, "a", [],
+            [new(lane.MappingId, lane.CounterId, lane.ConfigId, Start, Start, true, 2, true, wait, 3)]));
+        Observe(1, 40);
+        Observe(2, 95.4);
+        Observe(3, null);
+        Observe(4, 10);
+        Assert.Equal(95, Assert.Single(Observe(300, null)).MaxWaitSeconds);
+        Assert.Null(Assert.Single(Observe(600, 0)).MaxWaitSeconds);
+        Assert.Equal(0, Assert.Single(Observe(900, 5)).MaxWaitSeconds);
+    }
+
+    [Fact]
     public void RecordedVideoKeepsItsLastPartAndIsNeverMixedWithLive()
     {
         var zone = new MonitoringZoneSnapshot(Guid.NewGuid(), "A", Guid.NewGuid(), Start, [], .5m, []);

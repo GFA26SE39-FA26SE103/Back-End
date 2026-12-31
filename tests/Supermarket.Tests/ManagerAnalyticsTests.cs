@@ -56,8 +56,8 @@ public sealed class ManagerAnalyticsTests
         public Task<List<StaffTaskTotals>> Staff(AnalyticsWindow window, CancellationToken ct) => Task.FromResult(People);
     }
     private static MonitoringSetupTests.MemoryStore Store() => new() { Values = { new Zone { ZoneId = ZoneId, Name = "Checkout" } } };
-    private static ManagerAnalytics Service(Queries queries, string role = "MANAGER", StoreCalendar? calendar = null)
-        => new(queries, Store(), new MonitoringSetupTests.User(role), new Clock(), calendar ?? new(StoreCalendar.Zone(null)));
+    private static ManagerAnalytics Service(Queries queries, string role = "MANAGER", StoreCalendar? calendar = null, MonitoringSetupTests.MemoryStore? store = null)
+        => new(queries, store ?? Store(), new MonitoringSetupTests.User(role), new Clock(), calendar ?? new(StoreCalendar.Zone(null)));
     private static AnalyticsBucket Bucket(string domain, string status, int count = 1, int day = 0, string? priority = null,
         int responseSamples = 0, double responseSeconds = 0, int resolutionSamples = 0, double resolutionSeconds = 0,
         string responseSla = "EXCLUDED", string resolutionSla = "EXCLUDED")
@@ -288,14 +288,14 @@ public sealed class ManagerAnalyticsTests
     {
         var queries = new Queries();
         // Offset 18 h = 18:00 store time on the first day; offset 42 h = 18:00 the next day.
-        queries.Measured["LIVE"] = [new(ZoneId, 18, 300, 3000, 300, 600), new(ZoneId, 42, 100, 200, 0, 0), new(ZoneId, 9, 300, 0, 300, 0)];
+        queries.Measured["LIVE"] = [new(ZoneId, 18, 300, 3000, 300, 600, 270), new(ZoneId, 42, 100, 200, 0, 0), new(ZoneId, 9, 300, 0, 300, 0, 0)];
         queries.Measured["RECORDED"] = [new(ZoneId, 10, 60, 540, 0, 0)];
         var live = await Service(queries).Traffic(new(), "LIVE", default);
-        Assert.Equal(new TrafficFigures(400, 8, 2), live.Hours[18].Figures);
-        Assert.Equal(new TrafficFigures(300, 0, 0), live.Hours[9].Figures);
+        Assert.Equal(new TrafficFigures(400, 8, 2, 270), live.Hours[18].Figures);
+        Assert.Equal(new TrafficFigures(300, 0, 0, 0), live.Hours[9].Figures);
         Assert.Equal(new TrafficFigures(0, null, null), live.Hours[10].Figures);
         Assert.Equal(18, live.BusiestHour);
-        Assert.Equal(new TrafficFigures(700, 4.6, 1), live.Summary);
+        Assert.Equal(new TrafficFigures(700, 4.6, 1, 270), live.Summary);
         Assert.Equal(live.Summary, Assert.Single(live.Zones).Figures);
         Assert.Equal(live.Hours, live.Zones[0].Hours);
         Assert.Equal(9, (await Service(queries).Traffic(new(), "RECORDED", default)).Summary.AveragePeople);
@@ -305,10 +305,25 @@ public sealed class ManagerAnalyticsTests
 
         var report = await Service(queries).Report(new(), default);
         var csv = System.Text.Encoding.UTF8.GetString(new AnalyticsReportRenderer().Render(report, "csv").Content);
-        Assert.Contains("\"Live camera\",\"18:00-19:00\",\"8\",\"2\"", csv);
+        Assert.Contains("\"Live camera\",\"18:00-19:00\",\"8\",\"2\",\"4.5\"", csv);
         Assert.Contains("\"Live camera\",\"10:00-11:00\",\"No data\",\"\"", csv);
         Assert.Contains("\"Demo video\",\"10:00-11:00\",\"9\"", csv);
         Assert.Single((await Service(new()).Report(new(), default)).Traffic);
+    }
+
+    [Fact]
+    public async Task DensityNeedsAZoneAreaAndIsNeverSummedAcrossZones()
+    {
+        var queries = new Queries();
+        queries.Measured["LIVE"] = [new(ZoneId, 18, 300, 1500, 0, 0)];
+        var store = Store();
+        Assert.Null((await Service(queries, store: store).Traffic(new(), "LIVE", default)).Zones[0].Figures.Density);
+        store.Values.OfType<Zone>().Single().AreaM2 = 12;
+        var traffic = await Service(queries, store: store).Traffic(new(), "LIVE", default);
+        Assert.Equal(0.42, traffic.Zones[0].Figures.Density);
+        Assert.Equal(0.42, traffic.Zones[0].Hours[18].Figures.Density);
+        Assert.Null(traffic.Zones[0].Hours[10].Figures.Density);
+        Assert.Null(traffic.Summary.Density);
     }
 
     [Fact]

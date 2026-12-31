@@ -39,14 +39,14 @@ public sealed class EfAnalyticsQueries(AppDbContext db) : IAnalyticsQueries
     {
         try
         {
-            // Before V32 the table (or its source) does not exist: nothing measured, not zero customers.
-            if (!await db.Database.SqlQueryRaw<int>("SELECT COALESCE(COL_LENGTH('dbo.TrafficMetricBucket','source_type'),0) AS [Value]").AnyAsync(x => x != 0, ct))
+            // Before V33 the table (or its longest wait) does not exist: nothing measured, not zero customers.
+            if (!await db.Database.SqlQueryRaw<int>("SELECT COALESCE(COL_LENGTH('dbo.TrafficMetricBucket','max_wait_seconds'),0) AS [Value]").AnyAsync(x => x != 0, ct))
                 return [];
             return await db.Database.SqlQuery<TrafficTotals>($"""
                 SELECT b.zone_id AS ZoneId, b.hour_offset AS HourOffset, SUM(b.observed) AS ObservedSeconds, SUM(b.people_seconds) AS PeopleSeconds,
                        SUM(CASE WHEN b.queue_seconds IS NULL THEN 0 ELSE b.observed END) AS QueueObservedSeconds,
-                       SUM(COALESCE(b.queue_seconds,0)) AS QueueSeconds
-                FROM (SELECT t.zone_id, t.people_seconds, t.queue_seconds, CAST(t.observed_seconds AS bigint) AS observed,
+                       SUM(COALESCE(b.queue_seconds,0)) AS QueueSeconds, MAX(b.max_wait_seconds) AS MaxWaitSeconds
+                FROM (SELECT t.zone_id, t.people_seconds, t.queue_seconds, t.max_wait_seconds, CAST(t.observed_seconds AS bigint) AS observed,
                              DATEDIFF(minute,{window.FromUtc},t.bucket_utc)/60 AS hour_offset,
                              ROW_NUMBER() OVER (PARTITION BY t.zone_id,t.bucket_utc ORDER BY t.observed_seconds DESC,t.camera_id) AS camera_rank
                       FROM dbo.TrafficMetricBucket t

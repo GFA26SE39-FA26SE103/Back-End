@@ -14,6 +14,7 @@ internal sealed class TrafficAccumulator
         public int Seconds;
         public long People;
         public long? Queue = 0;
+        public int? MaxWait;
     }
 
     private readonly Dictionary<Guid, Totals> zones = [];
@@ -47,7 +48,7 @@ internal sealed class TrafficAccumulator
             var m = batch.Zones.FirstOrDefault(x => x.ZoneId == zone.ZoneId && x.ConfigId == zone.ConfigId
                 && x.ConfigVersion == zone.ConfigVersion);
             if (m is null || m.PeopleCount < 0) continue;
-            Add(zone.ZoneId, m.PeopleCount, null);
+            Add(zone.ZoneId, m.PeopleCount, null, null);
         }
         // Only compare a single mapped lane per zone. Multi-lane aggregates require synchronized counters.
         foreach (var group in lanes)
@@ -59,16 +60,17 @@ internal sealed class TrafficAccumulator
                 && o.CounterId == mapping.CounterId && o.MappingVersion == mapping.MappingVersion
                 && o.ConfigId == mapping.ConfigId && o.ConfigVersion == mapping.ConfigVersion);
             if (lane?.QueueCount is not >= 0 || lane.LanePeopleCount is not >= 0) continue;
-            Add(group.Key, lane.LanePeopleCount.Value, lane.QueueCount);
+            Add(group.Key, lane.LanePeopleCount.Value, lane.QueueCount, lane.MaxWaitSeconds is >= 0 and <= 86400 ? (int)Math.Round(lane.MaxWaitSeconds.Value) : null);
         }
         return completed;
 
-        void Add(Guid id, int people, int? queue)
+        void Add(Guid id, int people, int? queue, int? wait)
         {
             if (!zones.TryGetValue(id, out var value)) zones[id] = value = new();
             value.Seconds++;
             value.People += people;
             value.Queue += queue;
+            if (wait is not null && !(value.MaxWait >= wait)) value.MaxWait = wait;
         }
     }
 
@@ -78,7 +80,7 @@ internal sealed class TrafficAccumulator
     private TrafficSample[] Take()
     {
         var rows = zones.Select(x => new TrafficSample(x.Key, "", start, x.Value.Seconds,
-            x.Value.People, x.Value.Queue, camera, configuration!, source)).ToArray();
+            x.Value.People, x.Value.Queue, camera, configuration!, source, x.Value.MaxWait)).ToArray();
         zones.Clear();
         return rows;
     }
@@ -93,13 +95,15 @@ internal sealed class TrafficAccumulator
                 // A replay can fall in the interval of the previous run: different seconds, so add them.
                 if (row.SourceType == TrafficSource.Recorded && await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE dbo.TrafficMetricBucket SET observed_seconds+={row.ObservedSeconds}, people_seconds+={row.PeopleSeconds},
-                        queue_seconds+={row.QueueSeconds}, configuration_key={row.ConfigurationKey}
+                        queue_seconds+={row.QueueSeconds},
+                        max_wait_seconds=CASE WHEN max_wait_seconds>={row.MaxWaitSeconds} THEN max_wait_seconds ELSE COALESCE({row.MaxWaitSeconds},max_wait_seconds) END,
+                        configuration_key={row.ConfigurationKey}
                     WHERE zone_id={row.ZoneId} AND bucket_utc={row.BucketUtc} AND camera_id={row.CameraId}
                         AND source_type={row.SourceType} AND observed_seconds+{row.ObservedSeconds} <= 300
                     """, ct) > 0) continue;
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    INSERT dbo.TrafficMetricBucket(zone_id,bucket_utc,camera_id,configuration_key,observed_seconds,people_seconds,queue_seconds,source_type)
-                    SELECT {row.ZoneId},{row.BucketUtc},{row.CameraId},{row.ConfigurationKey},{row.ObservedSeconds},{row.PeopleSeconds},{row.QueueSeconds},{row.SourceType}
+                    INSERT dbo.TrafficMetricBucket(zone_id,bucket_utc,camera_id,configuration_key,observed_seconds,people_seconds,queue_seconds,max_wait_seconds,source_type)
+                    SELECT {row.ZoneId},{row.BucketUtc},{row.CameraId},{row.ConfigurationKey},{row.ObservedSeconds},{row.PeopleSeconds},{row.QueueSeconds},{row.MaxWaitSeconds},{row.SourceType}
                     WHERE NOT EXISTS (SELECT 1 FROM dbo.TrafficMetricBucket WITH (UPDLOCK,HOLDLOCK)
                         WHERE zone_id={row.ZoneId} AND bucket_utc={row.BucketUtc} AND camera_id={row.CameraId} AND source_type={row.SourceType})
                     """, ct);
