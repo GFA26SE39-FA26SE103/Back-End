@@ -2,6 +2,35 @@
 
 > Requirements baseline: **2026-11-19**, Report 3 SRS BR-01–BR-165. Target repository: `GFA26SE39-FA26SE103/Back-End`. This document guides coding agents; **it does not assert that planned features are implemented**. Read current branch/source and dated evidence before editing.
 
+## Project state and team decisions (keep current)
+
+Updated: **2026-12-31**. Update this section with every feature or decision, in the same push; replace outdated lines instead of adding a log.
+
+**Dates and workflow**
+
+- Documents are due 2027-01-09; the council starts 2027-01-17. The result is judged against the original registration form.
+- Work directly on `main` and push it. Back-End `main` deploys through GitHub Actions and Front-End `main` through Vercel. When both change, push Back-End first and wait until it is live. Database has no automatic deployment.
+- Commit as the user only, with no AI attribution lines.
+- Web UI stays clean: plain wording, no small explanatory notes under features.
+
+**Manager flow (WF-05)**
+
+- Form scope: dashboards and KPIs; customer traffic, queues and staff performance; AI recommendations; report export. Do not grow it into HR: no scores, rankings or reviews of people.
+- Analytics: customers by hour, daily activity, team performance, staff performance by name, zones, and csv/xlsx/pdf export. See [MANAGER_ANALYTICS_API.md](docs/MANAGER_ANALYTICS_API.md).
+- Heatmap: Records, Customers or Queue, by Zone × Hour or floor map.
+- Customer figures are average people present, never visitor counts. Recorded video is a backup for demos: shown separately, never mixed with live data and never used for recommendations.
+- Recommendations: the current rule is `historical-pattern-v4` in `OperationalRules.cs`, described in [RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md). One critical or 15-minute record is enough. Only cleared Events count. Accepting changes no shift or Task by itself.
+
+**Demo data on `FA26SE103` (production)**
+
+- The team resets it often with `Database/Demo/FA26SE103_Database_Initial_Schema.sql`, which deletes everything. Then run `FA26SE103_Manager_TopUp.sql` to fill the days up to yesterday and add Tasks with SLA. It can be rerun.
+- Seeded history is synthetic; say so in the demo. `FA26SE103_Dev` was behind V17–V32 when checked on 2026-12-31.
+
+**Open before the defense**
+
+- Full run with a real camera on production: detection → Event cleared → Task → Analyze → suggestion. Measured AI accuracy and latency are still needed.
+- Report 3 on Drive still describes the old "at least two occurrences" recommendation rule.
+
 ## Read first and establish scope
 
 1. Read this file and any workspace-root `AGENTS.md` that applies.

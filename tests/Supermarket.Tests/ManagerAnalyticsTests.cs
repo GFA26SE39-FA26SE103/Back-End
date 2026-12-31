@@ -52,6 +52,8 @@ public sealed class ManagerAnalyticsTests
         public Dictionary<string, TrafficTotals[]> Measured { get; } = [];
         public Task<List<TrafficTotals>> Traffic(AnalyticsWindow window, string source, CancellationToken ct)
             => Task.FromResult(Measured.GetValueOrDefault(source, []).ToList());
+        public List<StaffTaskTotals> People { get; } = [];
+        public Task<List<StaffTaskTotals>> Staff(AnalyticsWindow window, CancellationToken ct) => Task.FromResult(People);
     }
     private static MonitoringSetupTests.MemoryStore Store() => new() { Values = { new Zone { ZoneId = ZoneId, Name = "Checkout" } } };
     private static ManagerAnalytics Service(Queries queries, string role = "MANAGER", StoreCalendar? calendar = null)
@@ -256,7 +258,7 @@ public sealed class ManagerAnalyticsTests
         var xlsx = await export.Generate(query, "xlsx", default);
         Assert.Equal("PK", System.Text.Encoding.ASCII.GetString(xlsx.Content, 0, 2));
         using (var workbook = new XLWorkbook(new MemoryStream(xlsx.Content)))
-            Assert.Equal(new[] { "Summary", "Daily", "Zones", "Customers by hour", "Customers by zone", "Notes" }, workbook.Worksheets.Select(sheet => sheet.Name));
+            Assert.Equal(new[] { "Summary", "Daily", "Zones", "Staff", "Customers by hour", "Customers by zone", "Notes" }, workbook.Worksheets.Select(sheet => sheet.Name));
 
         var pdf = await export.Generate(query, "pdf", default);
         Assert.StartsWith("%PDF-", System.Text.Encoding.ASCII.GetString(pdf.Content, 0, 5));
@@ -295,6 +297,7 @@ public sealed class ManagerAnalyticsTests
         Assert.Equal(18, live.BusiestHour);
         Assert.Equal(new TrafficFigures(700, 4.6, 1), live.Summary);
         Assert.Equal(live.Summary, Assert.Single(live.Zones).Figures);
+        Assert.Equal(live.Hours, live.Zones[0].Hours);
         Assert.Equal(9, (await Service(queries).Traffic(new(), "RECORDED", default)).Summary.AveragePeople);
 
         Assert.Equal("INVALID_ANALYTICS_QUERY", (await Assert.ThrowsAsync<AppError>(() => Service(queries).Traffic(new(), "ALL", default))).Code);
@@ -306,6 +309,25 @@ public sealed class ManagerAnalyticsTests
         Assert.Contains("\"Live camera\",\"10:00-11:00\",\"No data\",\"\"", csv);
         Assert.Contains("\"Demo video\",\"10:00-11:00\",\"9\"", csv);
         Assert.Single((await Service(new()).Report(new(), default)).Traffic);
+    }
+
+    [Fact]
+    public async Task StaffFiguresAreListedByNameWithoutInventingMissingRates()
+    {
+        var queries = new Queries();
+        queries.People.AddRange([new(Guid.NewGuid(), "Floor B", "Floor Staff", 4, 4, 3, 5, 300), new(Guid.NewGuid(), "Cashier A", null, 1, 0, 0, 0, 0)]);
+        var staff = (await Service(queries).Staff(new(), default)).Staff;
+        Assert.Equal(["Cashier A", "Floor B"], staff.Select(person => person.Name));
+        Assert.Null(staff[0].OnTimePercent);
+        Assert.Equal(new AnalyticsDuration(0, null), staff[0].ResponseTime);
+        Assert.Equal(75, staff[1].OnTimePercent);
+        Assert.Equal(new AnalyticsDuration(5, 60), staff[1].ResponseTime);
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppError>(() => Service(queries, "OPERATOR").Staff(new(), default))).Status);
+
+        var report = await Service(queries).Report(new(), default);
+        var csv = System.Text.Encoding.UTF8.GetString(new AnalyticsReportRenderer().Render(report, "csv").Content);
+        Assert.Contains("\"Staff\",\"Floor B\",\"Floor Staff\",\"4\",\"75\",\"60\"", csv);
+        Assert.Contains("\"Staff\",\"Cashier A\",\"\",\"1\",\"\",\"\"", csv);
     }
 
     [Fact]

@@ -62,6 +62,45 @@ public sealed class EfAnalyticsQueries(AppDbContext db) : IAnalyticsQueries
         }
     }
 
+    public async Task<List<StaffTaskTotals>> Staff(AnalyticsWindow w, CancellationToken ct)
+    {
+        try
+        {
+            var tasks = db.Tasks.AsNoTracking().Where(row => row.CreatedAt >= w.FromUtc && row.CreatedAt < w.ToUtcExclusive
+                && row.CreatedAt <= w.GeneratedAt && (w.ZoneId == null || row.ZoneId == w.ZoneId));
+            var completed = await tasks.Where(row => row.Status == "VERIFIED" && row.CurrentAssigneeUserId != null)
+                .Select(row => new { StaffUserId = row.CurrentAssigneeUserId!.Value,
+                    // Same eligibility as the resolution SLA of the whole team.
+                    Evaluated = row.ResolutionDeadlineAt >= row.CreatedAt && row.VerifiedAt >= row.CreatedAt && row.VerifiedAt <= w.GeneratedAt,
+                    Met = row.VerifiedAt <= row.ResolutionDeadlineAt })
+                .GroupBy(row => row.StaffUserId)
+                .Select(group => new { group.Key, Count = group.Count(), Evaluated = group.Count(row => row.Evaluated), Met = group.Count(row => row.Evaluated && row.Met) })
+                .ToDictionaryAsync(row => row.Key, ct);
+            // Each person's clock starts when they are asked, so earlier unanswered offers are not theirs.
+            var responses = await db.TaskAssignmentHistories.AsNoTracking()
+                .Where(row => row.Status == "ACCEPTED" && row.RespondedAt >= row.AssignedAt && row.RespondedAt <= w.GeneratedAt
+                    && (row.AssignedByUserId == null || row.AssignedByUserId != row.StaffUserId)
+                    && tasks.Any(task => task.TaskId == row.TaskId && task.Status != "CANCELLED"))
+                .GroupBy(row => row.StaffUserId)
+                .Select(group => new { group.Key, Count = group.Count(), Seconds = group.Sum(row => (double)(EF.Functions.DateDiffSecond(row.AssignedAt, row.RespondedAt) ?? 0)) })
+                .ToDictionaryAsync(row => row.Key, ct);
+            var ids = completed.Keys.Union(responses.Keys).ToArray();
+            var people = await db.UserAccounts.AsNoTracking().Where(user => ids.Contains(user.UserId))
+                .Select(user => new { user.UserId, user.FullName, Specialty = user.Specialty == null ? null : user.Specialty.Name }).ToListAsync(ct);
+            return people.Select(user =>
+            {
+                var done = completed.GetValueOrDefault(user.UserId);
+                var response = responses.GetValueOrDefault(user.UserId);
+                return new StaffTaskTotals(user.UserId, user.FullName, user.Specialty, done?.Count ?? 0, done?.Evaluated ?? 0, done?.Met ?? 0,
+                    response?.Count ?? 0, response?.Seconds ?? 0);
+            }).ToList();
+        }
+        catch (Exception error) when (error is DbException or TimeoutException)
+        {
+            throw new Supermarket.Application.ApplicationException("ANALYTICS_UNAVAILABLE", "Analytics data is temporarily unavailable. Retry later.", 503);
+        }
+    }
+
     // Group by local calendar day using explicit UTC boundaries. This also supports DST
     // without assuming every local day lasts 24 hours or relying on SQL time-zone IDs.
     private sealed class Dated<T>

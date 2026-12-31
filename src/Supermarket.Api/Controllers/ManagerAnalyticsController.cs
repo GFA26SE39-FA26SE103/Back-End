@@ -26,6 +26,9 @@ public sealed class ManagerAnalyticsController(ManagerAnalytics analytics, Manag
     [HttpGet("traffic")]
     public Task<CustomerTraffic> Traffic([FromQuery] AnalyticsQuery query, CancellationToken ct, [FromQuery] string source = TrafficSource.Live) => analytics.Traffic(query, source, ct);
 
+    [HttpGet("staff")]
+    public Task<AnalyticsStaff> Staff([FromQuery] AnalyticsQuery query, CancellationToken ct) => analytics.Staff(query, ct);
+
     [HttpGet("export")]
     [Produces("text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/pdf")]
     [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK, "text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/pdf")]

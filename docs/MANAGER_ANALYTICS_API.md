@@ -11,7 +11,7 @@ All routes require an authenticated **MANAGER**. ADMIN/OPERATOR/STAFF receive 40
 | `GET /api/manager/analytics/overview` | `{period, summary}` — totals and aggregate KPIs |
 | `GET /api/manager/analytics/trends` | `{period, days: [{date, summary}]}` — daily creation/detection cohorts, oldest first |
 | `GET /api/manager/analytics/zones` | `{period, zones: [{zoneId, zoneName, summary}]}` — configured zones, including zones with no matching data |
-| `GET /api/manager/analytics/traffic` | `{period, source, summary, busiestHour, hours: [{hour, figures}], zones: [{zoneId, zoneName, figures, busiestHour}]}` — customers and queues, see below |
+| `GET /api/manager/analytics/traffic` | `{period, source, summary, busiestHour, hours: [{hour, figures}], zones: [{zoneId, zoneName, figures, busiestHour, hours: [{hour, figures}]}]}` — customers and queues, see below |
 | `GET /api/manager/analytics/export` | Download the same selected period as `csv`, `xlsx`, or `pdf` |
 
 Every route accepts the same optional query parameters:
@@ -56,6 +56,14 @@ Accepts the common parameters plus `source=LIVE|RECORDED` (default `LIVE`; anyth
 - When cameras overlap in a Zone, each five-minute interval uses the camera with the most measured seconds.
 - A recorded video is stored at the time it was played. Its last unfinished interval is saved when it ends, is replayed or stops; partial live intervals are still discarded. Historical recommendations and staffing impact read `LIVE` only.
 - Requires Database V32. Without it this endpoint reports no data and recommendations have no traffic evidence, so **apply V32 before deploying this Backend**.
+
+## Staff (`/staff`)
+
+`GET /api/manager/analytics/staff` takes the common parameters and returns `{period, staff: [{staffUserId, name, specialty, completedTasks, onTimePercent, responseTime}]}`. Export adds the same figures as a Staff table.
+
+- Tasks created in the period, including their later acceptance or verification. People without a verified or accepted Task are left out. Rows are ordered by name; there is no score or ranking.
+- `completedTasks`: verified Tasks by current assignee. `onTimePercent`: share of them verified by the resolution deadline, with the same eligibility as the team resolution SLA; `null` when none can be evaluated. Verification time includes the Operator's review.
+- `responseTime`: from the moment that person was asked to their acceptance, so earlier unanswered offers do not count against them. Tasks taken by their own reporter and cancelled Tasks are left out. It can therefore differ from the team figure, which starts at Task creation.
 
 ## Summary schema and KPI definitions
 

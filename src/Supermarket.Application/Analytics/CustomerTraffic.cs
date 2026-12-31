@@ -14,7 +14,7 @@ public sealed record TrafficTotals(Guid ZoneId, int HourOffset, long ObservedSec
 /// <summary>Averages are null when nothing was measured; zero always means a measured zero.</summary>
 public sealed record TrafficFigures(long ObservedSeconds, double? AveragePeople, double? AverageQueue);
 public sealed record TrafficHour(int Hour, TrafficFigures Figures);
-public sealed record TrafficZone(Guid ZoneId, string ZoneName, TrafficFigures Figures, int? BusiestHour);
+public sealed record TrafficZone(Guid ZoneId, string ZoneName, TrafficFigures Figures, int? BusiestHour, TrafficHour[] Hours);
 public sealed record CustomerTraffic(AnalyticsWindow Period, string Source, TrafficFigures Summary, int? BusiestHour,
     TrafficHour[] Hours, TrafficZone[] Zones);
 
@@ -41,8 +41,8 @@ public sealed partial class ManagerAnalytics
         var byZone = rows.ToLookup(item => item.Row.ZoneId);
         return new(window, source, summary, busiest, hours, zones.OrderBy(zone => zone.Name).ThenBy(zone => zone.ZoneId).Select(zone =>
         {
-            var (total, peak, _) = Figures(byZone[zone.ZoneId]);
-            return new TrafficZone(zone.ZoneId, zone.Name, total, peak);
+            var (total, peak, zoneHours) = Figures(byZone[zone.ZoneId]);
+            return new TrafficZone(zone.ZoneId, zone.Name, total, peak, zoneHours);
         }).ToArray());
     }
 
