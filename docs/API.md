@@ -176,7 +176,7 @@ Khi cấu hình Redis, `GET /api/floors/{floorId}/zones` dùng danh sách zone t
 
 ### Measured Zone area
 
-`POST /api/floors/{floorId}/zones` và `PATCH /api/zones/{zoneId}` nhận `areaM2` tùy chọn. Nhập diện tích đã đo, từ 0.01 đến 9999999999.99 m², tối đa hai chữ số thập phân. Bỏ field khi PATCH để giữ giá trị cũ. Gửi `null` để xóa giá trị. Zone response trả `areaM2`. Khi Crowd Density đang active, việc đổi diện tích trả `MONITORING_ACTIVE` cho tới khi Admin deactivate.
+`POST /api/floors/{floorId}/zones` và `PATCH /api/zones/{zoneId}` nhận `areaM2` tùy chọn. Nhập diện tích đã đo, từ 0.01 đến 9999999999.99 m², tối đa hai chữ số thập phân. Bỏ field khi PATCH để giữ giá trị cũ. Gửi `null` để xóa giá trị. Zone response trả `areaM2`. Khi rule Congestion đang active, việc đổi diện tích trả `MONITORING_ACTIVE` cho tới khi Admin deactivate.
 
 ### Monitoring Draft / Review / Activate / Delete
 
@@ -184,7 +184,7 @@ Khi cấu hình Redis, `GET /api/floors/{floorId}/zones` dùng danh sách zone t
 
 `PUT /zones/{zoneId}/monitoring` tạo hoặc thay toàn bộ Draft + rules trong transaction. `rules` bắt buộc và phải có ít nhất một incident rule; `[]` trả 422 `RULES_REQUIRED`, không tạo hoặc thay cấu hình đã lưu. Omit rule khỏi array để xóa nhưng phải giữ ít nhất một rule. Mỗi type tối đa một rule/config. Khi cấu hình đã tồn tại, gửi `expectedUpdatedAt` từ GET/Save gần nhất; thiếu/stale trả 409 `CONFIGURATION_CHANGED`. ACTIVE trả 409 `MONITORING_ACTIVE`, không tự deactivate khi Save. Disabled Draft rules vẫn được lưu; Activate cần ít nhất một enabled supported rule và readiness hợp lệ.
 
-Confidence 0–1 và threshold tối đa 4 decimal places; `0 <= warning < critical` (decimal(18,4)). PEOPLE phải nguyên, MINUTES có thể thập phân. Sustain/cooldown là int không âm theo giây; 0 được lưu đúng. Rule phải tham chiếu AI type; enabled type phải ACTIVE/supported. Disabled Checkout Draft vẫn cần explicit non-empty unit/valid thresholds. `parametersJson` null hoặc JSON object/array, tối đa 16000 ký tự; bảo toàn tham số mở rộng, không đánh giá trong MF-01.
+Confidence 0–1 và threshold tối đa 4 decimal places; `0 <= warning < critical` (decimal(18,4)). PEOPLE phải nguyên; MINUTES và PEOPLE_PER_M2 có thể thập phân. Sustain/cooldown là int không âm theo giây; 0 được lưu đúng. Rule phải tham chiếu AI type; enabled type phải ACTIVE/supported. Disabled Checkout Draft vẫn cần explicit non-empty unit/valid thresholds. `parametersJson` null hoặc JSON object/array, tối đa 16000 ký tự; bảo toàn tham số mở rộng, không đánh giá trong MF-01.
 
 Response gồm `configId, zoneId, name, confidenceThreshold, status, createdByUserId, createdAt, updatedAt, rules[]`; từng rule có `ruleId, incidentTypeId, incidentCode, incidentName` và toàn bộ fields cấu hình.
 
@@ -202,7 +202,7 @@ Ví dụ tạo Draft:
 }
 ```
 
-`GET .../review` trả `configuration, zone, cameras[], issues[], warnings[], canActivate`. Camera summary có mapping/ROI, source type, readiness và kết quả test, với credentials được giữ nội bộ. Generic monitoring cần Zone ACTIVE, ít nhất một rule enabled được hỗ trợ, và một camera nguồn hợp lệ cùng tầng. Nguồn có thể là LIVE HTTP/RTSP/HLS hoặc RECORDED FILE đã test thành công và bật. Crowd Density yêu cầu `zone.areaM2 > 0` và đúng một ROI active bao phủ vùng sàn đã đo. Hai điều kiện này trả `DENSITY_AREA_REQUIRED` hoặc `DENSITY_SINGLE_ROI_REQUIRED` trong review khi chưa đạt. Review dùng trạng thái đã lưu. RECORDED là nguồn test/fallback.
+`GET .../review` trả `configuration, zone, cameras[], issues[], warnings[], canActivate`. Camera summary có mapping/ROI, source type, readiness và kết quả test, với credentials được giữ nội bộ. Generic monitoring cần Zone ACTIVE, ít nhất một rule enabled được hỗ trợ, và một camera nguồn hợp lệ cùng tầng. Nguồn có thể là LIVE HTTP/RTSP/HLS hoặc RECORDED FILE đã test thành công và bật. Rule Congestion yêu cầu `zone.areaM2 > 0` và đúng một ROI active bao phủ vùng sàn đã đo. Hai điều kiện này trả `DENSITY_AREA_REQUIRED` hoặc `DENSITY_SINGLE_ROI_REQUIRED` trong review khi chưa đạt. Review dùng trạng thái đã lưu. RECORDED là nguồn test/fallback.
 
 `POST .../activate` và `POST .../deactivate` nhận:
 
@@ -210,7 +210,7 @@ Ví dụ tạo Draft:
 {"expectedUpdatedAt":"<updatedAt from reviewed/saved configuration, ISO UTC>"}
 ```
 
-Activate kiểm lại readiness trong Serializable transaction và trả `MONITORING_NOT_READY` khi có blocker. Response trả ConfigurationView và `updatedAt` mới. Xem runtime riêng để xác nhận worker RUNNING. API dành cho ADMIN. Deactivate trước khi sửa rule, confidence, nguồn, mapping, ROI hoặc diện tích của Zone đang chạy Crowd Density. Thiếu schema runtime trả 503 `MONITORING_SCHEMA_NOT_READY`.
+Activate kiểm lại readiness trong Serializable transaction và trả `MONITORING_NOT_READY` khi có blocker. Response trả ConfigurationView và `updatedAt` mới. Xem runtime riêng để xác nhận worker RUNNING. API dành cho ADMIN. Deactivate trước khi sửa rule, confidence, nguồn, mapping, ROI hoặc diện tích của Zone đang chạy Congestion. Thiếu schema runtime trả 503 `MONITORING_SCHEMA_NOT_READY`.
 
 `DELETE /api/zones/{zoneId}/monitoring` (ADMIN) nhận JSON body `{"configId":"<saved config UUID>","expectedUpdatedAt":"<saved updatedAt, ISO UTC>"}`. Chỉ xóa DRAFT hoặc INACTIVE; ACTIVE trả 409 `MONITORING_ACTIVE`, phải Deactivate trước. Config ID hoặc timestamp thay đổi trả 409 `CONFIGURATION_CHANGED`, kể cả khi config cũ đã bị xóa và tạo lại. Không có config trả 404. Thành công trả 204, xóa config và rules của nó trong cùng transaction; Zone, Camera và CameraZoneMapping/ROI được giữ. Historical OperationalEvent được giữ; `OperationalEvent.rule_id` được detach thành null, metadata snapshot không đổi. Incident từ StaffReport không phụ thuộc monitoring rule. Các FK khác vẫn được tôn trọng và lỗi persistence rollback transaction. Sau xóa, GET monitoring trả 404, setup overview có configuration null; có thể tạo Draft mới. UI yêu cầu xác nhận tên config/zone/floor, có Cancel/close/Escape; thất bại giữ config và hộp thoại để Admin đọc lỗi.
 
@@ -230,9 +230,9 @@ Rule validation codes: `INVALID_CONFIDENCE`, `INVALID_THRESHOLDS`, `INVALID_RULE
 
 ### ROI monitoring / incident feed increment
 
-Catalog trả `measurementOptions[]` với `mode`, `unit`, `supported`, `reason`, `defaultWarning` và `defaultCritical`. Với `CONGESTION`, rule dùng `PEOPLE` để đếm người hiện tại trong ROI hoặc `PEOPLE_PER_M2` để tính `peopleCount / areaM2` trên một ROI. Mỗi cấu hình có một rule cho loại Event này. Đổi đơn vị khi episode còn mở trả `OPEN_CONGESTION_EVENT`. Rule mật độ dùng ngưỡng thập phân, sustain, clear duration và cooldown hiện có. Runtime trả `CROWD_DENSITY`, `areaM2` và metric người/m². Metadata Event giữ số đếm, diện tích, mode và unit của quan sát.
+Catalog trả `measurementOptions[]` với `mode`, `unit`, `supported`, `reason`, `defaultWarning` và `defaultCritical`. Với `CONGESTION`, rule chỉ dùng `PEOPLE_PER_M2`: metric là `peopleCount / areaM2` trên một ROI, làm tròn bốn chữ số thập phân. Rule bật với đơn vị `PEOPLE` trả `INVALID_RULE_UNIT`; Event cũ đếm người vẫn giữ `PEOPLE_COUNT`. Mỗi cấu hình có một rule cho loại Event này. Đổi đơn vị khi episode còn mở trả `OPEN_CONGESTION_EVENT`. Rule mật độ dùng ngưỡng thập phân, sustain, clear duration và cooldown hiện có. Runtime trả `CROWD_DENSITY`, `areaM2` và metric người/m². Metadata Event giữ số đếm, diện tích, mode và unit của quan sát.
 
-Long Queue (`LONG_QUEUE`) chỉ kích hoạt ở zone `CHECKOUT`. Cấu hình dùng `QUEUE_LENGTH`/`PEOPLE`. Runtime checkout dùng `CHECKOUT_QUEUE_LENGTH` và tổng hợp số người từ Lane ROI của nguồn đo hàng chờ được chọn cho từng quầy đã bật. Việc kích hoạt yêu cầu Checkout AI contract được bật. Rule Congestion đếm người theo zone ROI và có thể dùng nhiều ROI trên cùng camera, lấy giá trị cao nhất theo ROI. Nhiều camera generic active cho cùng Zone trả `MEASUREMENT_SOURCE_AMBIGUOUS`. Event history được giữ khi bỏ rule và `rule_id` được đặt null.
+Long Queue (`LONG_QUEUE`) chỉ kích hoạt ở zone `CHECKOUT`. Cấu hình dùng `QUEUE_LENGTH`/`PEOPLE`. Runtime checkout dùng `CHECKOUT_QUEUE_LENGTH` và tổng hợp số người từ Lane ROI của nguồn đo hàng chờ được chọn cho từng quầy đã bật. Việc kích hoạt yêu cầu Checkout AI contract được bật. Rule Congestion chia số người trong zone ROI cho diện tích Zone, nên chỉ nhận một ROI; AI trả số của ROI đông nhất, không cộng các ROI. Nhiều camera generic active cho cùng Zone trả `MEASUREMENT_SOURCE_AMBIGUOUS`. Event history được giữ khi bỏ rule và `rule_id` được đặt null.
 
 `GET /api/cameras/{id}/monitoring-runtime` — JWT **ADMIN/OPERATOR**, read-only. Response `cameraId,state,reason,errorCode,videoSourceType,sessionId,sourceElapsedMs,observedAt,isStale,annotationContext,zones[]`. State STARTING/RUNNING/ERROR/COMPLETED, hoặc STOPPED với NO_ACTIVE_CONFIGURATION. Per-zone: `zoneId,zoneName,configId?,configVersion?,configurationStatus,confidence,peopleCount?,queueCount?,issueCode?,rules[]`. Counts chưa đo là **null**, không giả0. Per-rule: `ruleId,incidentCode,incidentName,mode,unit,warningThreshold,criticalThreshold,sustainSec,cooldownSec,clearDurationSec,metricValue?,warningProgressMs,criticalProgressMs,cooldownRemainingSec,reason,incidentId?`. QUEUE_DWELL_PENDING nghĩa đang chờ5s membership; SUSTAIN_PENDING là chờ thời gian trên threshold. Errors/stale giữ last-known, không khẳng định còn live. Poll không tạo measurement hay activate.
 

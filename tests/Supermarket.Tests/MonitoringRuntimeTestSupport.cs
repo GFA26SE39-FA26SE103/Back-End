@@ -41,7 +41,7 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
     {
         var supermarket=await SqlApiFixture.SeededStoreId(Client);
         var floor=await Read<Floor>(await Client.PostAsJsonAsync($"/api/supermarkets/{supermarket}/floors",new FloorRequest(Random.Shared.Next(1,1000000),"Runtime floor",null,null,null)));
-        var zone=await Read<ZoneView>(await Client.PostAsJsonAsync($"/api/floors/{floor.FloorId}/zones",new ZoneRequest(Guid.NewGuid().ToString("N"),"ROI zone","QUEUE",Roi)));
+        var zone=await Read<ZoneView>(await Client.PostAsJsonAsync($"/api/floors/{floor.FloorId}/zones",new ZoneRequest(Guid.NewGuid().ToString("N"),"ROI zone","QUEUE",Roi) { AreaM2=1 }));
         var camera=await Read<Camera>(await Client.PostAsJsonAsync($"/api/floors/{floor.FloorId}/cameras",new CameraRequest(Guid.NewGuid().ToString("N"),"Runtime camera",null,null,null,Clock.UtcNow,Clock.UtcNow.AddYears(1),.1m,.2m,0,"ACTIVE")));
         var connection=$"/api/cameras/{camera.CameraId}/connection";
         await Read<ConnectionView>(await Client.PutAsJsonAsync(connection,new ConnectionRequest("LIVE","HTTP","http://runtime.test/video")));
@@ -51,7 +51,7 @@ internal sealed class MonitoringRuntimeTestSupport : IAsyncDisposable
             await Execute("UPDATE dbo.CameraConnection SET source_type='RECORDED',protocol='FILE',stream_uri='file:///C:/runtime-test/video.mp4' WHERE camera_id=@camera",("@camera",camera.CameraId));
         await Read<MappingView>(await Client.PutAsJsonAsync($"/api/cameras/{camera.CameraId}/zones/{zone.ZoneId}",new MappingRequest(Roi)));
         var type=(await Client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!.Single(t=>t.Code=="CONGESTION");
-        var config=await Read<MonitoringConfigurationView>(await Client.PutAsJsonAsync($"/api/zones/{zone.ZoneId}/monitoring",new MonitoringRequest("Runtime config",.7m,[new(type.EventTypeId,2,4,"PEOPLE",1,30,clearDurationSec,WarningExitThreshold:1,CriticalExitThreshold:3)])));
+        var config=await Read<MonitoringConfigurationView>(await Client.PutAsJsonAsync($"/api/zones/{zone.ZoneId}/monitoring",new MonitoringRequest("Runtime config",.7m,[new(type.EventTypeId,2,4,"PEOPLE_PER_M2",1,30,clearDurationSec,WarningExitThreshold:1,CriticalExitThreshold:3)])));
         var review=await Read<MonitoringReviewView>(await Client.GetAsync($"/api/zones/{zone.ZoneId}/monitoring/review")); Assert.True(review.CanActivate);
         return(camera,zone,config);
     }

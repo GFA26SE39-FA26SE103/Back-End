@@ -9,16 +9,16 @@ namespace Supermarket.Tests;
 public sealed class MonitoringSetupTests
 {
     [Fact]
-    public async Task PeopleCountModeDoesNotRequireArea()
+    public async Task PeopleCountCongestionCannotActivate()
     {
-        var h=new Harness(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE");
+        var h=new Harness(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE"); h.Zone.AreaM2=5;
         var review=await h.Setup.Review(h.Zone.ZoneId,default);
-        Assert.True(review.CanActivate);
+        Assert.False(review.CanActivate); Assert.Contains(review.Issues,i=>i.Code=="INVALID_RULE_UNIT");
     }
     [Fact]
     public async Task ActivationRejectsMoreThanOneActiveMapping()
     {
-        var h=new Harness(); h.AddCongestionCountRule();
+        var h=new Harness(); h.AddCongestionRule();
         var second=new Camera { CameraId=Guid.NewGuid(), FloorId=h.Zone.FloorId, Status="ACTIVE" };
         h.Store.Values.Add(second);
         h.Store.Values.Add(new CameraZoneMapping { CameraZoneId=Guid.NewGuid(),CameraId=second.CameraId,ZoneId=h.Zone.ZoneId,RoiPolygon="[{\"x\":0,\"y\":0},{\"x\":1,\"y\":0},{\"x\":0,\"y\":1}]" });
@@ -60,13 +60,19 @@ public sealed class MonitoringSetupTests
     }
 
     [Fact]
-    public async Task CountNeedsNoAreaAndRechecksCurrentSourceAtActivation()
+    public async Task CongestionNeedsAnAreaAndRechecksCurrentSourceAtActivation()
     {
         var h = new Harness();
-        h.AddCongestionCountRule();
+        h.AddCongestionRule();
         var type = Assert.Single(await h.Setup.EventTypes(default));
-        Assert.Equal("PEOPLE_COUNT", type.MeasurementType);
-        Assert.Equal("PEOPLE_COUNT", Assert.Single(type.MeasurementOptions!).Mode);
+        Assert.Equal("CROWD_DENSITY", type.MeasurementType);
+        var option = Assert.Single(type.MeasurementOptions!);
+        Assert.Equal(("CROWD_DENSITY", "PEOPLE_PER_M2"), (option.Mode, option.Unit));
+        h.Zone.AreaM2 = null;
+        var missing = await h.Setup.Review(h.Zone.ZoneId, default);
+        Assert.False(missing.CanActivate);
+        Assert.Contains(missing.Issues, issue => issue.Code == "DENSITY_AREA_REQUIRED");
+        h.Zone.AreaM2 = 5;
         Assert.True((await h.Setup.Review(h.Zone.ZoneId, default)).CanActivate);
         h.Connection.LastTestResult = "FAILED";
         var error = await Assert.ThrowsAsync<AppError>(() => h.Setup.Activate(h.Zone.ZoneId, true, h.Configuration.UpdatedAt, default));
@@ -75,27 +81,28 @@ public sealed class MonitoringSetupTests
     }
 
     [Fact]
-    public async Task CountAllowsTwoRoisOnOneCamera()
+    public async Task CongestionRejectsTwoRoisOnOneCamera()
     {
         var h = new Harness();
-        h.AddCongestionCountRule();
+        h.AddCongestionRule();
         var roi = h.Store.Values.OfType<CameraZoneMapping>().Single();
         h.Store.Values.Add(new CameraZoneMapping { CameraZoneId = Guid.NewGuid(), CameraId = roi.CameraId,
             ZoneId = roi.ZoneId, RoiPolygon = roi.RoiPolygon });
 
         var review = await h.Setup.Review(h.Zone.ZoneId, default);
-        Assert.True(review.CanActivate);
+        Assert.False(review.CanActivate);
+        Assert.Contains(review.Issues, issue => issue.Code == "DENSITY_SINGLE_ROI_REQUIRED");
         h.Configuration.Status = "ACTIVE";
         var snapshot = Assert.Single(await new MonitoringSnapshotReader(h.Store).ReadAll(default));
-        Assert.Null(snapshot.IssueCode);
+        Assert.Equal("DENSITY_SINGLE_ROI_REQUIRED", snapshot.IssueCode);
     }
 
     [Fact]
     public async Task DraftSaveReplacesRulesRejectsStaleVersionAndActivatesOnlyValidSetup()
     {
         var h = new Harness();
-        var type = h.AddCongestionCountRule();
-        var input = new MonitoringRuleRequest(h.Store.Values.OfType<OperationalEventType>().Single().EventTypeId, 4, 7, "PEOPLE", 0, 0, 45, WarningExitThreshold: 3, CriticalExitThreshold: 6);
+        var type = h.AddCongestionRule();
+        var input = new MonitoringRuleRequest(h.Store.Values.OfType<OperationalEventType>().Single().EventTypeId, 4, 7, "PEOPLE_PER_M2", 0, 0, 45, WarningExitThreshold: 3, CriticalExitThreshold: 6);
         var stale = await Assert.ThrowsAsync<AppError>(() => h.Setup.Save(h.Zone.ZoneId, new MonitoringRequest("Stale", Rules: [input], ExpectedUpdatedAt: DateTime.UnixEpoch), default));
         Assert.Equal("CONFIGURATION_CHANGED", stale.Code);
         var saved = await h.Setup.Save(h.Zone.ZoneId, new MonitoringRequest("Saved", .6m, [input], h.Configuration.UpdatedAt), default);
@@ -203,7 +210,12 @@ public sealed class MonitoringSetupTests
             Store.Values.AddRange([Zone, Configuration, Camera, Connection, new CameraZoneMapping { CameraZoneId = Guid.NewGuid(), CameraId = Camera.CameraId, ZoneId = Zone.ZoneId, RoiPolygon = System.Text.Json.JsonSerializer.Serialize(new Point[] { new(0,0),new(1,0),new(0,1) }) }]);
             Setup = new(Store, new User(role));
         }
-        public IncidentType AddCongestionCountRule() => AddRule("OVERCROWDING_CONGESTION", "CROWD_DENSITY");
+        /// <summary>A 1 m² zone keeps density equal to the people count.</summary>
+        public IncidentType AddCongestionRule()
+        {
+            Zone.AreaM2 = 1;
+            return AddRule("OVERCROWDING_CONGESTION", "CROWD_DENSITY", MonitoringPolicy.DensityUnit);
+        }
 
         public IncidentType AddRule(string code = "LONG_QUEUE", string measurement = "QUEUE_LENGTH", string unit = "PEOPLE")
         {

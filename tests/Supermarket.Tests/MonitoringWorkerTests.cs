@@ -9,11 +9,66 @@ namespace Supermarket.Tests;
 public sealed class MonitoringWorkerTests
 {
     [Fact]
+    public async Task CongestionDividesPeopleByAreaForThresholdsAndEvidence()
+    {
+        var h = new MonitoringSetupTests.Harness();
+        h.AddCongestionRule();
+        h.Zone.AreaM2 = 6;
+        h.Configuration.Status = "ACTIVE";
+        var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());
+        rule.WarningThreshold = .60m;
+        rule.CriticalThreshold = 1m;
+        rule.ParametersJson = RuleHysteresis.Merge(rule.ParametersJson, .50m, .90m);
+        rule.SustainSec = 1;
+        rule.ClearDurationSec = 1;
+        var clock = new Clock();
+        var ai = new AiFake();
+        using var provider = Services(h.Store, clock, ai, new Queries()).BuildServiceProvider();
+        var coordinator = new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new MonitoringWorkerOptions()), clock);
+        var snapshot = Assert.Single(await provider.GetRequiredService<IMonitoringSnapshotReader>().ReadAll(default));
+        var zone = Assert.Single(snapshot.Zones);
+
+        async Task Observe(long seq, int people)
+        {
+            ai.Batches.Add(new(1, ai.Session, ai.Epoch, seq, clock.UtcNow, (seq - 1) * 1000,
+                snapshot.Fingerprint, [new(zone.ZoneId, zone.ConfigId, zone.ConfigVersion, people, 0)]));
+            await coordinator.Tick(default);
+        }
+
+        await Observe(1, 3);
+        await Observe(2, 3);
+        Assert.Empty(h.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal(.5m, Assert.Single(Assert.Single(coordinator.Get(h.Camera.CameraId)!.Zones).Rules).MetricValue);
+        await Observe(3, 4);
+        await Observe(4, 4);
+        var opened = Assert.Single(h.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal("WARNING", opened.Priority);
+        // Four decimals, as the database keeps: the metadata metric must match it for automatic verification.
+        Assert.Equal(.6667m, opened.MetricValue);
+        await Observe(5, 7);
+        await Observe(6, 7);
+        var escalated = Assert.Single(h.Store.Values.OfType<OperationalEvent>());
+        Assert.Equal(opened.EventId, escalated.EventId);
+        Assert.Equal("CRITICAL", escalated.Priority);
+        Assert.Equal(1.1667m, escalated.MetricValue);
+        using var evidence = System.Text.Json.JsonDocument.Parse(escalated.MetadataJson!);
+        Assert.Equal(1.1667m, evidence.RootElement.GetProperty("metric").GetDecimal());
+        Assert.Equal(6m, evidence.RootElement.GetProperty("areaM2").GetDecimal());
+        Assert.Equal(7, evidence.RootElement.GetProperty("peopleCount").GetInt32());
+        Assert.Equal("CROWD_DENSITY", evidence.RootElement.GetProperty("measurementMode").GetString());
+        Assert.Equal("PEOPLE_PER_M2", evidence.RootElement.GetProperty("thresholdUnit").GetString());
+        await Observe(7, 1);
+        await Observe(8, 1);
+        Assert.Equal("CLEARED", Assert.Single(h.Store.Values.OfType<OperationalEvent>()).Status);
+        await coordinator.Shutdown(default);
+    }
+
+    [Fact]
     public async Task ActiveWithoutViewerProcessesEveryFrameAndStopLastZoneReleasesOwner()
     {
-        var h=new MonitoringSetupTests.Harness(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE");
-        h.Zone.AreaM2 = 5;
-        h.Store.Values.OfType<MonitoringRule>().Single().ParametersJson="{\"measurementMode\":\"PEOPLE_COUNT\"}";
+        var h=new MonitoringSetupTests.Harness(); h.AddCongestionRule();
+        h.Store.Values.OfType<MonitoringRule>().Single().ParametersJson="{}";
         h.Store.Values.OfType<MonitoringRule>().Single().SustainSec=1;
         h.Configuration.Status="ACTIVE"; var clock=new Clock(); var ai=new AiFake();
         using var provider=Services(h.Store,clock,ai,new Queries()).BuildServiceProvider();
@@ -29,7 +84,7 @@ public sealed class MonitoringWorkerTests
         await coordinator.Tick(default);
         Assert.Empty(h.Store.Values.OfType<Incident>()); Assert.Single(h.Store.Values.OfType<OperationalEvent>());
         var runtimeZone = Assert.Single(coordinator.Get(h.Camera.CameraId)!.Zones);
-        Assert.Equal(5m, runtimeZone.AreaM2);
+        Assert.Equal(1m, runtimeZone.AreaM2);
         Assert.Equal(3m, Assert.Single(runtimeZone.Rules).MetricValue);
         Assert.Equal("RUNNING",coordinator.Get(h.Camera.CameraId)!.State);
         h.Configuration.Status="INACTIVE";
@@ -147,8 +202,8 @@ public sealed class MonitoringWorkerTests
     [Fact]
     public async Task HighFrameRateMaintainsOperationalEventEpisodeTransitions()
     {
-        var h=new MonitoringSetupTests.Harness(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE");
-        var r=h.Store.Values.OfType<MonitoringRule>().Single(); r.ParametersJson="{\"measurementMode\":\"PEOPLE_COUNT\"}"; r.SustainSec=0; r.ClearDurationSec=1; r.CooldownSec=2; r.WarningThreshold=1; r.CriticalThreshold=4; h.Configuration.Status="ACTIVE";
+        var h=new MonitoringSetupTests.Harness(); h.AddCongestionRule();
+        var r=h.Store.Values.OfType<MonitoringRule>().Single(); r.ParametersJson="{}"; r.SustainSec=0; r.ClearDurationSec=1; r.CooldownSec=2; r.WarningThreshold=1; r.CriticalThreshold=4; h.Configuration.Status="ACTIVE";
         var counted=new CountingStore(h.Store); var clock=new Clock(); var ai=new AiFake();
         using var provider=Services(counted,clock,ai,new Queries()).BuildServiceProvider();
         var coordinator=new MonitoringCameraCoordinator(provider.GetRequiredService<IServiceScopeFactory>(),Options.Create(new MonitoringWorkerOptions()),clock);
@@ -250,13 +305,13 @@ public sealed class MonitoringWorkerTests
     [Fact]
     public async Task PartialFrameRetryKeepsSuccessfulRuleAndDoesNotDuplicateEvidence()
     {
-        var h=new MonitoringSetupTests.Harness(); h.AddRule(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE");
+        var h=new MonitoringSetupTests.Harness(); h.AddRule(); h.AddCongestionRule();
         var rules=h.Store.Values.OfType<MonitoringRule>().ToArray();
         rules[0].RuleId=Guid.Parse("00000000-0000-0000-0000-000000000001");
         rules[1].RuleId=Guid.Parse("00000000-0000-0000-0000-000000000002");
         foreach(var rule in rules) { rule.SustainSec=1; rule.WarningThreshold=2; rule.CriticalThreshold=4; }
         rules[0].ParametersJson=RuleHysteresis.Merge(null,1,3);
-        rules[1].ParametersJson=RuleHysteresis.Merge("{\"measurementMode\":\"PEOPLE_COUNT\"}",1,3);
+        rules[1].ParametersJson=RuleHysteresis.Merge("{}",1,3);
         h.Configuration.Status="ACTIVE";
         var clock=new Clock(); var ai=new AiFake(); var failing=new FailingEventStore(h.Store,rules[1].EventTypeId!.Value);
         using var provider=Services(failing,clock,ai,new Queries()).BuildServiceProvider();

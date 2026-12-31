@@ -31,7 +31,7 @@ public sealed partial class ApiFlowTests
         var camera = await Camera(client, floor);
         // Long Queue in a checkout zone needs checkout counters with lane, staff and service ROIs;
         // this flow checks the generic rule path, so it monitors congestion in an ordinary zone.
-        var zone = await Read<ZoneView>(await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "Aisle", "AISLES", Triangle)));
+        var zone = await Read<ZoneView>(await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "Aisle", "AISLES", Triangle) { AreaM2 = 5 }));
         var catalog = (await client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!;
         var aiCatalog = catalog;
         Assert.Equal(4, aiCatalog.Length);
@@ -39,7 +39,7 @@ public sealed partial class ApiFlowTests
         var checkout = aiCatalog.Single(t => t.Code == "CHECKOUT_CAPACITY");
         Assert.False(checkout.Supported);
         var input = new[] {
-            new MonitoringRuleRequest(queue.EventTypeId, 3, 5, "PEOPLE", 0, 0, WarningExitThreshold: 2, CriticalExitThreshold: 4),
+            new MonitoringRuleRequest(queue.EventTypeId, 3, 5, "PEOPLE_PER_M2", 0, 0, WarningExitThreshold: 2, CriticalExitThreshold: 4),
             new MonitoringRuleRequest(checkout.EventTypeId, 0.5m, 1, "PENDING", Enabled: false, WarningExitThreshold: 0.25m, CriticalExitThreshold: 0.75m)
         };
         var route = $"/api/zones/{zone.ZoneId}/monitoring";

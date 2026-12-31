@@ -27,7 +27,7 @@ public sealed partial class ApiFlowTests(SqlApiFixture fixture)
         return (await Read<Floor>(await client.PostAsJsonAsync($"/api/supermarkets/{store}/floors", new FloorRequest(Random.Shared.Next(1, 1000000), "Floor", "https://assets.example.test/map.png", 960, 540)))).FloorId;
     }
     private async Task<Camera> Camera(HttpClient client, Guid floor) => await Read<Camera>(await client.PostAsJsonAsync($"/api/floors/{floor}/cameras", new CameraRequest(Guid.NewGuid().ToString("N"), "Camera", null, null, null, DateTime.UtcNow, DateTime.UtcNow.AddYears(2), .3m, .4m, 45, "ACTIVE")));
-    private async Task<ZoneView> Zone(HttpClient client, Guid floor) => await Read<ZoneView>(await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "Checkout", "CHECKOUT", Triangle)));
+    private async Task<ZoneView> Zone(HttpClient client, Guid floor) => await Read<ZoneView>(await client.PostAsJsonAsync($"/api/floors/{floor}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "Checkout", "CHECKOUT", Triangle) { AreaM2 = 5 }));
     [Fact]
     public async Task SeededStoreFloorZonePersistsAndValidates()
     {
@@ -127,7 +127,7 @@ public sealed partial class ApiFlowTests(SqlApiFixture fixture)
         var eventTypes = (await client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!;
         var congestion = eventTypes.Single(t => t.Code == "CONGESTION");
         var draft = await Read<MonitoringConfigurationView>(await client.PutAsJsonAsync(monitoring, new MonitoringRequest("Congestion monitoring",
-            Rules: [new MonitoringRuleRequest(congestion.EventTypeId, 3, 5, "PEOPLE", 30, 300, WarningExitThreshold: 2, CriticalExitThreshold: 4)])));
+            Rules: [new MonitoringRuleRequest(congestion.EventTypeId, 3, 5, "PEOPLE_PER_M2", 30, 300, WarningExitThreshold: 2, CriticalExitThreshold: 4)])));
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(monitoring + "/activate", new MonitoringActivationRequest(draft.UpdatedAt))).StatusCode);
         await Read<ConnectionView>(await client.PutAsJsonAsync(connection, new ConnectionRequest("LIVE", "HTTP", "http://camera.test/video")));
         await Read<ConnectionView>(await client.PostAsync(connection + "/test", null));

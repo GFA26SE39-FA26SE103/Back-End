@@ -31,10 +31,11 @@ public sealed record MeasurementDefinition(string Unit, decimal Warning, decimal
 public sealed record RuntimeMeasurementDefinition(string Mode, string Unit, bool Supported, string? Reason);
 public static class MonitoringPolicy
 {
-    public const string LegacyDensityMeasurement = "CROWD_DENSITY";
+    public const string DensityMode = "CROWD_DENSITY";
+    public const string DensityUnit = "PEOPLE_PER_M2";
 
     public static bool SupportsCongestion(OperationalEventType type) =>
-        type.Code == "CONGESTION" && type.MeasurementType is "PEOPLE_COUNT" or LegacyDensityMeasurement;
+        type.Code == "CONGESTION" && type.MeasurementType is "PEOPLE_COUNT" or DensityMode;
 
     public static bool ValidDensityArea(decimal? areaM2) =>
         areaM2 is >= 0.01m and <= 9999999999.99m && decimal.Round(areaM2.Value, 2) == areaM2;
@@ -73,9 +74,9 @@ public static class MonitoringPolicy
         if (type.Code=="LONG_QUEUE" && type.MeasurementType=="QUEUE_LENGTH" && rule.ThresholdUnit=="PEOPLE")
             return new("QUEUE_LENGTH","PEOPLE",true,null);
         if (SupportsCongestion(type))
-            return rule.ThresholdUnit == "PEOPLE"
-                ? new("PEOPLE_COUNT", "PEOPLE", true, null)
-                : new("UNSUPPORTED", rule.ThresholdUnit??"", false, "Congestion requires people count thresholds.");
+            return rule.ThresholdUnit == DensityUnit
+                ? new(DensityMode, DensityUnit, true, null)
+                : new("UNSUPPORTED", rule.ThresholdUnit??"", false, "Congestion requires people per m² thresholds.");
         return new(type.MeasurementType??"UNSUPPORTED",rule.ThresholdUnit??"",false,"This measurement has no runtime yet; keep its rule disabled in Draft.");
     }
     public static void ValidateForActivation(MonitoringRule rule, OperationalEventType type, bool requireDualThresholds = false)
@@ -89,7 +90,7 @@ public static class MonitoringPolicy
     {
         ("LONG_QUEUE", "QUEUE_LENGTH") => new("PEOPLE", 3, 5),
         ("EXCESSIVE_WAIT", "WAITING_TIME") => new("MINUTES", 4, 8),
-        ("CONGESTION", "PEOPLE_COUNT" or LegacyDensityMeasurement) => new("PEOPLE", 3, 5),
+        ("CONGESTION", "PEOPLE_COUNT" or DensityMode) => new(DensityUnit, 2, 3),
         _ => null
     };
     public static void Confidence(decimal value)
