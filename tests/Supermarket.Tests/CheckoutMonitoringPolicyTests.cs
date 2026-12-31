@@ -308,14 +308,13 @@ public sealed class CheckoutMonitoringPolicyTests
 
     [Theory]
     [InlineData("LONG_QUEUE", "QUEUE_LENGTH")]
-    [InlineData("CONGESTION", "CROWD_DENSITY")]
     public void GenericPolicyStillAllowsZeroWarningAndRejectsFractionalPeopleThresholds(string code, string measurement)
     {
         var type = new OperationalEventType { EventTypeId = Guid.NewGuid(), Code = code, MeasurementType = measurement };
         var rule = new MonitoringRule
         {
             EventTypeId = type.EventTypeId, ThresholdUnit = "PEOPLE", WarningThreshold = 0, CriticalThreshold = 2,
-            ParametersJson = "{\"measurementMode\":\"PEOPLE_COUNT\"}"
+            ParametersJson = "{}"
         };
         MonitoringPolicy.ValidateForActivation(rule, type);
         Assert.True(MonitoringPolicy.RuntimeDefinition(rule, type).Supported);

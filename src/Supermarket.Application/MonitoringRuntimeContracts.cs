@@ -41,8 +41,15 @@ public sealed record IncidentFeedItem(Guid IncidentId,Guid ZoneId,string ZoneNam
 public sealed record IncidentFeedView(IncidentFeedItem[] Items,bool HasMore,DateTime? NextCreatedAt,Guid? NextIncidentId);
 public static class MonitoringSettings
 {
-    public static decimal CameraMetric(this MonitoringRuleSnapshot rule, AiZoneMeasurement measurement) =>
-        rule.Mode == "QUEUE_LENGTH" ? measurement.QueueCount : measurement.PeopleCount;
+    /// <summary>Density keeps four decimals, the precision stored for metrics and thresholds.</summary>
+    public static decimal CameraMetric(this MonitoringRuleSnapshot rule, MonitoringZoneSnapshot zone, AiZoneMeasurement measurement)
+    {
+        if (rule.Mode == "QUEUE_LENGTH") return measurement.QueueCount;
+        if (rule.Mode != MonitoringPolicy.DensityMode) return measurement.PeopleCount;
+        if (!MonitoringPolicy.ValidDensityArea(zone.AreaM2))
+            throw new ApplicationException("DENSITY_AREA_REQUIRED", "Crowd density requires a zone area.", 503);
+        return decimal.Round(measurement.PeopleCount / zone.AreaM2!.Value, 4, MidpointRounding.AwayFromZero);
+    }
 
     public static MonitoringEvaluationSettings Settings(this MonitoringRuleSnapshot r)
     {

@@ -122,7 +122,7 @@ public sealed class RuleHysteresisTests
     public async Task SavedSingleThresholdRuleRequiresAnUpdateBeforeActivation()
     {
         var h = new MonitoringSetupTests.Harness();
-        var type = h.AddCongestionCountRule();
+        var type = h.AddCongestionRule();
         var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());
         rule.ParametersJson = null;
 
@@ -131,7 +131,7 @@ public sealed class RuleHysteresisTests
         Assert.Contains(review.Issues, issue => issue.Code == "DUAL_THRESHOLDS_REQUIRED");
         await Assert.ThrowsAsync<Supermarket.Application.ApplicationException>(() => h.Setup.Activate(h.Zone.ZoneId, true, h.Configuration.UpdatedAt, default));
 
-        var input = new MonitoringRuleRequest(h.Store.Values.OfType<OperationalEventType>().Single().EventTypeId, 3, 5, "PEOPLE", WarningExitThreshold: 2, CriticalExitThreshold: 4);
+        var input = new MonitoringRuleRequest(h.Store.Values.OfType<OperationalEventType>().Single().EventTypeId, 3, 5, "PEOPLE_PER_M2", WarningExitThreshold: 2, CriticalExitThreshold: 4);
         var saved = await h.Setup.Save(h.Zone.ZoneId, new MonitoringRequest("Updated", Rules: [input], ExpectedUpdatedAt: h.Configuration.UpdatedAt), default);
         Assert.Equal(rule.RuleId, Assert.Single(saved.Rules).RuleId);
         Assert.Equal("ACTIVE", (await h.Setup.Activate(h.Zone.ZoneId, true, saved.UpdatedAt, default)).Status);

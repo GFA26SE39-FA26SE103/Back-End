@@ -68,9 +68,9 @@ public sealed class MonitoringRuntimeApiFlowTests
         var mappings = $"/api/cameras/{camera.CameraId}/zones";
         (await h.Client.DeleteAsync($"{mappings}/{oldZone.ZoneId}")).EnsureSuccessStatusCode();
         var next = await MonitoringRuntimeTestSupport.Read<ZoneView>(await h.Client.PostAsJsonAsync(
-            $"/api/floors/{camera.FloorId}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "New aisle", "AISLES", MonitoringRuntimeTestSupport.Roi)));
+            $"/api/floors/{camera.FloorId}/zones", new ZoneRequest(Guid.NewGuid().ToString("N"), "New aisle", "AISLES", MonitoringRuntimeTestSupport.Roi) { AreaM2 = 1 }));
         (await h.Client.PutAsJsonAsync($"{mappings}/{next.ZoneId}", new MappingRequest(MonitoringRuntimeTestSupport.Roi))).EnsureSuccessStatusCode();
-        var rule = new MonitoringRuleRequest(active.Rules.Single().EventTypeId, 2, 4, "PEOPLE", 1, 30, WarningExitThreshold: 1, CriticalExitThreshold: 3);
+        var rule = new MonitoringRuleRequest(active.Rules.Single().EventTypeId, 2, 4, "PEOPLE_PER_M2", 1, 30, WarningExitThreshold: 1, CriticalExitThreshold: 3);
         var nextDraft = await MonitoringRuntimeTestSupport.Read<MonitoringConfigurationView>(await h.Client.PutAsJsonAsync(
             $"/api/zones/{next.ZoneId}/monitoring", new MonitoringRequest("New aisle", Rules: [rule])));
         await h.Activate(next.ZoneId, nextDraft);
@@ -91,10 +91,10 @@ public sealed class MonitoringRuntimeApiFlowTests
     {
         await using var h=new MonitoringRuntimeTestSupport(); await h.Initialize();
         var (camera,zone,first)=await h.Configure();
-        var secondZone=await MonitoringRuntimeTestSupport.Read<ZoneView>(await h.Client.PostAsJsonAsync($"/api/floors/{camera.FloorId}/zones",new ZoneRequest(Guid.NewGuid().ToString("N"),"Second ROI","QUEUE",MonitoringRuntimeTestSupport.Roi)));
+        var secondZone=await MonitoringRuntimeTestSupport.Read<ZoneView>(await h.Client.PostAsJsonAsync($"/api/floors/{camera.FloorId}/zones",new ZoneRequest(Guid.NewGuid().ToString("N"),"Second ROI","QUEUE",MonitoringRuntimeTestSupport.Roi) { AreaM2=1 }));
         await MonitoringRuntimeTestSupport.Read<MappingView>(await h.Client.PutAsJsonAsync($"/api/cameras/{camera.CameraId}/zones/{secondZone.ZoneId}",new MappingRequest(MonitoringRuntimeTestSupport.Roi)));
         var congestion=(await h.Client.GetFromJsonAsync<MonitoringEventTypeView[]>("/api/operational-event-types/monitoring"))!.Single(t=>t.Code=="CONGESTION");
-        var second=await MonitoringRuntimeTestSupport.Read<MonitoringConfigurationView>(await h.Client.PutAsJsonAsync($"/api/zones/{secondZone.ZoneId}/monitoring",new MonitoringRequest("Second zone",.8m,[new(congestion.EventTypeId,2,4,"PEOPLE",1,30,WarningExitThreshold:1,CriticalExitThreshold:3)])));
+        var second=await MonitoringRuntimeTestSupport.Read<MonitoringConfigurationView>(await h.Client.PutAsJsonAsync($"/api/zones/{secondZone.ZoneId}/monitoring",new MonitoringRequest("Second zone",.8m,[new(congestion.EventTypeId,2,4,"PEOPLE_PER_M2",1,30,WarningExitThreshold:1,CriticalExitThreshold:3)])));
         first=await h.Activate(zone.ZoneId,first); await h.Worker.Tick(default); h.Ai.Add(0,3); await h.Worker.Tick(default);
         var session=h.Worker.Get(camera.CameraId)!.SessionId;
         second=await h.Activate(secondZone.ZoneId,second); await h.Worker.Tick(default);

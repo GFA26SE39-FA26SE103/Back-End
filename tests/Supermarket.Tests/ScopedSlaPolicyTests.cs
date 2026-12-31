@@ -129,7 +129,7 @@ public sealed class ScopedSlaPolicyTests
     public async Task WarningNotificationCanTargetManagersButCriticalTaskCannotTargetARole()
     {
         var h = new MonitoringSetupTests.Harness();
-        h.AddRule("OVERCROWDING_CONGESTION", "PEOPLE_COUNT");
+        h.AddCongestionRule();
         h.Configuration.Status = "ACTIVE";
         var manager = new Role { RoleId = Guid.NewGuid(), Name = "MANAGER" };
         h.Store.Values.AddRange([new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" }, manager,

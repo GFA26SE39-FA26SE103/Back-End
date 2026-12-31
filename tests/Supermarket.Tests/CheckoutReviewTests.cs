@@ -67,7 +67,7 @@ public sealed class CheckoutReviewTests
     public async Task MixedReviewStillRequiresExactlyOneGenericCamera()
     {
         var f = new CheckoutFixture();
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         Assert.False((await f.Setup().Review(f.H.Zone.ZoneId, default)).CanActivate);
         f.Store.Values.Add(f.GenericMapping);
         f.AddSource(queueSource: false);
@@ -81,7 +81,7 @@ public sealed class CheckoutReviewTests
     {
         var f = new CheckoutFixture();
         f.Rule.Enabled = false;
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         f.Store.Values.Add(f.GenericMapping);
         f.Store.RejectCheckoutReads = true;
         Assert.True((await f.Setup().Review(f.H.Zone.ZoneId, default)).CanActivate);
@@ -133,7 +133,7 @@ public sealed class CheckoutReviewTests
     {
         var f = new CheckoutFixture();
         var generic = new MonitoringSetupTests.Harness();
-        generic.AddCongestionCountRule();
+        generic.AddCongestionRule();
         var genericMapping = generic.Store.Values.OfType<CameraZoneMapping>().Single();
         genericMapping.CameraId = f.H.Camera.CameraId;
         generic.Zone.FloorId = f.H.Zone.FloorId;

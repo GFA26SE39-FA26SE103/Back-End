@@ -7,17 +7,15 @@ public sealed class MonitoringPolicyTests
     [Theory]
     [InlineData("CROWD_DENSITY")]
     [InlineData("PEOPLE_COUNT")]
-    public void CongestionOnlySupportsCountEvenForLegacyCatalogs(string catalogMeasurement)
+    public void CongestionOnlySupportsDensityForEveryCatalog(string catalogMeasurement)
     {
         var type=new OperationalEventType { EventTypeId=Guid.NewGuid(),Code="CONGESTION", MeasurementType=catalogMeasurement };
         var count=new MonitoringRule { EventTypeId=type.EventTypeId,WarningThreshold=1,CriticalThreshold=2,ThresholdUnit="PEOPLE" };
-        MonitoringPolicy.Validate(count,type);
-        var definition=MonitoringPolicy.RuntimeDefinition(count,type);
-        Assert.True(definition.Supported); Assert.Equal("PEOPLE_COUNT",definition.Mode);
-        Assert.Equal("PEOPLE",definition.Unit);
+        Assert.Equal("INVALID_RULE_UNIT", Assert.Throws<DomainException>(() => MonitoringPolicy.ValidateForActivation(count,type)).Code);
+        Assert.False(MonitoringPolicy.RuntimeDefinition(count,type).Supported);
         var density=new MonitoringRule { EventTypeId=type.EventTypeId,WarningThreshold=.60m,CriticalThreshold=1,ThresholdUnit="PEOPLE_PER_M2" };
-        Assert.Equal("INVALID_RULE_UNIT", Assert.Throws<DomainException>(() => MonitoringPolicy.ValidateForActivation(density,type)).Code);
-        Assert.False(MonitoringPolicy.RuntimeDefinition(density,type).Supported);
+        MonitoringPolicy.ValidateForActivation(density,type);
+        Assert.Equal(new RuntimeMeasurementDefinition("CROWD_DENSITY","PEOPLE_PER_M2",true,null), MonitoringPolicy.RuntimeDefinition(density,type));
     }
 
     [Fact]
@@ -76,8 +74,8 @@ public sealed class MonitoringPolicyTests
     [Theory]
     [InlineData("LONG_QUEUE", "QUEUE_LENGTH", "PEOPLE", 3, 5)]
     [InlineData("EXCESSIVE_WAIT", "WAITING_TIME", "MINUTES", 4, 8)]
-    [InlineData("CONGESTION", "CROWD_DENSITY", "PEOPLE", 3, 5)]
-    [InlineData("CONGESTION", "PEOPLE_COUNT", "PEOPLE", 3, 5)]
+    [InlineData("CONGESTION", "CROWD_DENSITY", "PEOPLE_PER_M2", 2, 3)]
+    [InlineData("CONGESTION", "PEOPLE_COUNT", "PEOPLE_PER_M2", 2, 3)]
     public void UsesDocumentedConfigurableDefaults(string code, string measurement, string unit, int warning, int critical)
     {
         var definition = MonitoringPolicy.Definition(new OperationalEventType { Code = code, MeasurementType = measurement })!;

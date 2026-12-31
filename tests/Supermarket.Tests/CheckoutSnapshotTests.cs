@@ -33,7 +33,7 @@ public sealed class CheckoutSnapshotTests
     {
         var f = new CheckoutFixture();
         f.Store.Values.Remove(f.Rule);
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         f.Store.Values.Add(f.GenericMapping);
         f.Store.RejectCheckoutReads = true;
         var snapshot = Assert.Single(await f.Reader().ReadAll(default));
@@ -71,7 +71,7 @@ public sealed class CheckoutSnapshotTests
     {
         var f = new CheckoutFixture();
         f.Rule.Enabled = false;
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         f.Store.Values.Add(f.GenericMapping);
         f.Store.RejectCheckoutReads = true;
         Assert.Null(Assert.Single(await f.Reader().ReadAll(default)).IssueCode);
@@ -85,7 +85,7 @@ public sealed class CheckoutSnapshotTests
     {
         var f = new CheckoutFixture();
         f.Store.Values.Remove(f.Rule);
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         f.Store.Values.Add(f.GenericMapping);
         f.Options.MaxZones = checkoutLimit;
         f.Store.RejectCheckoutReads = true;
@@ -114,7 +114,7 @@ public sealed class CheckoutSnapshotTests
     public async Task MixedRulesKeepGenericAndCheckoutCameraCoverageIndependent()
     {
         var f = new CheckoutFixture();
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         var camera = f.AddSource(queueSource: false);
         f.GenericMapping.CameraId = camera.CameraId;
         f.Store.Values.Add(f.GenericMapping);
@@ -132,7 +132,7 @@ public sealed class CheckoutSnapshotTests
     public async Task MixedRulesWithoutGenericMappingBlockCheckoutSources()
     {
         var f = new CheckoutFixture();
-        f.H.AddCongestionCountRule();
+        f.H.AddCongestionRule();
         Assert.NotNull(Assert.Single(await f.Reader().ReadAll(default)).IssueCode);
     }
 
@@ -188,7 +188,7 @@ public sealed class CheckoutSnapshotTests
     public async Task GenericSnapshotStillCarriesConfiguredParameters()
     {
         var h = new MonitoringSetupTests.Harness();
-        h.AddRule("OVERCROWDING_CONGESTION", "CROWD_DENSITY", "PEOPLE");
+        h.AddCongestionRule();
         var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());
         rule.ParametersJson = "{\"measurementMode\":\"PEOPLE_COUNT\"}";
         h.Configuration.Status = "ACTIVE";

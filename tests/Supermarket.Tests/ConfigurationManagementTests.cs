@@ -106,6 +106,24 @@ public sealed class ConfigurationManagementTests
         Assert.Null(cleared.AreaM2);
     }
 
+    [Fact]
+    public async Task ZoneAreaCannotChangeWhileCongestionIsActive()
+    {
+        var h = new MonitoringSetupTests.Harness();
+        h.AddCongestionRule();
+        h.Configuration.Status = "ACTIVE";
+        h.Store.Values.Add(new Floor { FloorId = h.Zone.FloorId });
+        var setup = new StoreSetup(h.Store, new MonitoringSetupTests.User("ADMIN"));
+        Point[] rectangle = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
+        var request = new ZoneRequest("TEST", "Zone", "AISLES", rectangle);
+        Assert.Equal("MONITORING_ACTIVE", (await Assert.ThrowsAsync<AppError>(() => setup.SaveZone(
+            h.Zone.ZoneId, null, request with { AreaM2 = 2 }, default))).Code);
+        Assert.Equal(1m, h.Zone.AreaM2);
+        Assert.Equal(1m, (await setup.SaveZone(h.Zone.ZoneId, null, request with { AreaM2 = 1 }, default)).AreaM2);
+        h.Configuration.Status = "INACTIVE";
+        Assert.Equal(2m, (await setup.SaveZone(h.Zone.ZoneId, null, request with { AreaM2 = 2 }, default)).AreaM2);
+    }
+
     private static (MonitoringSetupTests.Harness H, Floor Floor, Store Store) World()
     {
         var h = new MonitoringSetupTests.Harness(); h.AddRule();
@@ -238,7 +256,7 @@ public sealed class ConfigurationManagementTests
     {
         var (h, _, _) = World();
         h.Configuration.Status = "DRAFT";
-        h.AddCongestionCountRule();
+        h.AddCongestionRule();
         var staff = new UserAccount { UserId = Guid.NewGuid(), FullName = "Floor Staff A" };
         var shift = new ShiftAssignment { ShiftAssignmentId = Guid.NewGuid(), UserId = staff.UserId };
         h.Store.Values.AddRange([staff, shift, new StaffZoneAssignment { ZoneId = h.Zone.ZoneId, ShiftAssignmentId = shift.ShiftAssignmentId }]);

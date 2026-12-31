@@ -464,7 +464,7 @@ public sealed class ResponsePolicyTests
     private static MonitoringSetupTests.Harness World()
     {
         var h = new MonitoringSetupTests.Harness();
-        h.AddRule("OVERCROWDING_CONGESTION", "PEOPLE_COUNT");
+        h.AddCongestionRule();
         h.Configuration.Status = "ACTIVE";
         var taskType = DefaultTaskType();
         h.Store.Values.Add(taskType);

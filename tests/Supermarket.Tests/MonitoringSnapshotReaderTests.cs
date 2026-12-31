@@ -7,7 +7,9 @@ public sealed class MonitoringSnapshotReaderTests
     [Fact]
     public async Task SameCameraCanCoverOneZoneWithMultipleIndependentRois()
     {
-        var h=new MonitoringSetupTests.Harness(); h.AddCongestionCountRule();
+        var h=new MonitoringSetupTests.Harness(); HazardMonitoringConfigurationTests.AddType(h,"SPILL_BROKEN_EQUIPMENT");
+        h.Store.Values.Add(new MonitoringRule { RuleId=Guid.NewGuid(),ConfigId=h.Configuration.ConfigId,OutcomeType="INCIDENT",
+            IncidentTypeId=h.Store.Values.OfType<IncidentType>().Single().IncidentTypeId,SustainSec=5,ClearDurationSec=1 });
         h.Store.Values.Add(new CameraZoneMapping { CameraZoneId=Guid.NewGuid(),CameraId=h.Camera.CameraId,ZoneId=h.Zone.ZoneId,
             RoiPolygon=System.Text.Json.JsonSerializer.Serialize(new Point[] { new(.5m,0),new(1,0),new(1,1) }),Status="ACTIVE" });
         var review=await h.Setup.Review(h.Zone.ZoneId,default);
@@ -22,7 +24,7 @@ public sealed class MonitoringSnapshotReaderTests
     [Fact]
     public async Task ActiveSnapshotIsVersionedButHealthUpdatesDoNotRestartTracking()
     {
-        var h=new MonitoringSetupTests.Harness(); h.AddCongestionCountRule(); h.Configuration.Status="ACTIVE";
+        var h=new MonitoringSetupTests.Harness(); h.AddCongestionRule(); h.Configuration.Status="ACTIVE";
         var reader=new MonitoringSnapshotReader(h.Store);
         var snapshot=Assert.Single(await reader.ReadAll(default));
         Assert.Equal(h.Camera.CameraId,snapshot.CameraId); Assert.Single(snapshot.Zones);
@@ -36,10 +38,10 @@ public sealed class MonitoringSnapshotReaderTests
         Assert.Empty(await reader.ReadAll(default));
     }
     [Fact]
-    public async Task LegacyDensityRuleCannotRunAsCount()
+    public async Task ActiveCongestionWithNoAreaIsUnavailable()
     {
         var h=new MonitoringSetupTests.Harness(); h.AddRule("OVERCROWDING_CONGESTION","CROWD_DENSITY","PEOPLE_PER_M2"); h.Configuration.Status="ACTIVE";
         var snapshot=Assert.Single(await new MonitoringSnapshotReader(h.Store).ReadAll(default));
-        Assert.Equal("INVALID_RULE_UNIT",snapshot.IssueCode);
+        Assert.Equal("DENSITY_AREA_REQUIRED",snapshot.IssueCode);
     }
 }

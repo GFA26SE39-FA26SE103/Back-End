@@ -163,12 +163,12 @@ public sealed class HazardMonitoringConfigurationTests
     public async Task BothHazardsCoexistWithExistingPositionalEventSetup()
     {
         var h = new MonitoringSetupTests.Harness();
-        h.AddCongestionCountRule();
+        h.AddCongestionRule();
         var eventType = Assert.Single(h.Store.Values.OfType<OperationalEventType>());
         var eventRuleId = Assert.Single(h.Store.Values.OfType<MonitoringRule>()).RuleId;
         var spill = AddType(h, "SPILL_BROKEN_EQUIPMENT");
         var obstruction = AddType(h, "PATHWAY_OBSTRUCTION");
-        var eventRequest = new MonitoringRuleRequest(eventType.EventTypeId, 3, 5, "PEOPLE",
+        var eventRequest = new MonitoringRuleRequest(eventType.EventTypeId, 3, 5, "PEOPLE_PER_M2",
             WarningExitThreshold: 2, CriticalExitThreshold: 4);
         var saved = await h.Setup.Save(h.Zone.ZoneId, new MonitoringRequest("Mixed", Rules:
             [eventRequest, Request(spill.IncidentTypeId), Request(obstruction.IncidentTypeId)],
@@ -223,7 +223,7 @@ public sealed class HazardMonitoringConfigurationTests
     private static MonitoringRuleRequest Request(Guid id, string? parameters = null) =>
         new(OutcomeType: "INCIDENT", IncidentTypeId: id, SustainSec: 5, ClearDurationSec: 1, ParametersJson: parameters);
 
-    private static IncidentType AddType(MonitoringSetupTests.Harness h, string code)
+    internal static IncidentType AddType(MonitoringSetupTests.Harness h, string code)
     {
         var type = new IncidentType { IncidentTypeId = Guid.NewGuid(), Code = code, Name = code };
         var task = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TEST", Name = "Respond", RequiredSpecialtyId = Guid.NewGuid() };

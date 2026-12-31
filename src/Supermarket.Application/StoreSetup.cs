@@ -129,7 +129,14 @@ public sealed class StoreSetup(ISetupStore store, ICurrentUser current, Checkout
             if (r.AreaM2Specified)
                 Rules.Require(r.AreaM2 is null || MonitoringPolicy.ValidDensityArea(r.AreaM2), "INVALID_ZONE_AREA",
                     "Zone area must be between 0.01 and 9999999999.99 m² with at most two decimal places.");
-            if (r.AreaM2Specified) x.AreaM2 = r.AreaM2;
+            if (r.AreaM2Specified && r.AreaM2 != x.AreaM2)
+            {
+                var monitored = (await store.List<MonitoringConfiguration>(m => m.ZoneId == x.ZoneId && m.Status == "ACTIVE", ct)).SingleOrDefault();
+                if (monitored is not null && (await store.List<MonitoringRule>(rule => rule.ConfigId == monitored.ConfigId
+                        && rule.Enabled && rule.ThresholdUnit == MonitoringPolicy.DensityUnit, ct)).Count > 0)
+                    throw new ApplicationException("MONITORING_ACTIVE", "Deactivate Congestion monitoring before changing the zone area.");
+                x.AreaM2 = r.AreaM2;
+            }
             x.Name = Rules.Text(r.Name, 100, "Name");
             x.ZoneType = r.ZoneType;
             x.ColorHex = r.ColorHex?.ToUpperInvariant();
