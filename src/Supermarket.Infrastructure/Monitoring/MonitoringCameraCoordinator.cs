@@ -8,7 +8,7 @@ using AppError=Supermarket.Application.ApplicationException;
 namespace Supermarket.Infrastructure.Monitoring;
 
 public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOptions<MonitoringWorkerOptions> configured,IClock clock,
-    CheckoutMonitoringRuntime? checkout=null,ICameraRuntimeUpdates? realtime=null):IMonitoringRuntimeState,IMonitoringSessionOwnership,IRecordedMonitoringReplay
+    CheckoutMonitoringRuntime? checkout=null,ICameraRuntimeUpdates? realtime=null,ZoneCrowdHistory? crowd=null):IMonitoringRuntimeState,IMonitoringSessionOwnership,IRecordedMonitoringReplay
 {
     private readonly MonitoringWorkerOptions options=configured.Value;
     private readonly Dictionary<Guid,Job> jobs=[];
@@ -198,6 +198,8 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                                     evaluation.WarningProgressMs,evaluation.CriticalProgressMs,written.CooldownRemainingSec,reason,written.IncidentId,written.OperationalEventPriority).WithExits(rule) with { CurrentLevel=evaluation.EligibleSeverity };
                             }
                             job.Measurements[zone.ZoneId]=measurement;
+                            // Checkout lanes are counted per counter below, after the lane readings are combined.
+                            if(!(snapshot.CheckoutMappings??[]).Any(m=>m.ZoneId==zone.ZoneId)) crowd?.Record(zone.ZoneId,zone.ConfigVersion,batch.CapturedAt,measurement.PeopleCount);
                         }
                         if(hasCheckout) checkout?.Observe(snapshot,batch,checkoutUsable);
                         if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
@@ -234,6 +236,8 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             {
                 // Final buffered observations may complete sustain and must reach the writer before coverage retires.
                 await checkout.Evaluate(services,ct,CaptureCheckout);
+                foreach(var zoneId in snapshots.SelectMany(s=>s.CheckoutMappings??[]).Select(m=>m.ZoneId).Distinct())
+                    if(checkout.Get(zoneId) is { LanePeopleCount: { } people } lanes) crowd?.Record(zoneId,lanes.ConfigVersion,lanes.GeneratedAt,people);
                 if(drainedCheckoutSources.Count>0)
                 {
                     foreach(var cameraId in drainedCheckoutSources) checkout.Unavailable(cameraId);
@@ -396,7 +400,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             using var scope=scopes.CreateScope(); var ai=scope.ServiceProvider.GetRequiredService<IAiMonitoringClient>();
             foreach(var job in jobs.Values) await TrafficAccumulator.Save(scope.ServiceProvider,job.Traffic.Flush(),ct);
             foreach(var job in jobs.Values.Where(j=>j.Started)) try { await ai.Stop(job.Snapshot.CameraId,job.OwnerId,ct); } catch(Exception) when(!ct.IsCancellationRequested) { }
-            jobs.Clear(); views.Clear(); checkout?.Clear();
+            jobs.Clear(); views.Clear(); checkout?.Clear(); crowd?.Clear();
         } finally { gate.Release(); }
     }
     private static string Code(Exception error)=>error switch { AppError e=>e.Code,DomainException e=>e.Code,_=>"MONITORING_UNAVAILABLE" };
