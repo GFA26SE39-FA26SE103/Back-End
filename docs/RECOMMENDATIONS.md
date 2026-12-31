@@ -1,30 +1,27 @@
 # Manager recommendations: review rules
 
-Current rule (`historical-pattern-v4`, code: `OperationalRules.Assess`). Records are grouped by kind (Event or Incident), type and Zone. A group qualifies for a suggestion when **any one** of these triggers applies. **One record is enough when it is critical or lasted 15 minutes or more**; the other triggers need repetition. The thresholds are project decisions, not an industry standard or proof of a cause.
+Current rule (`historical-pattern-v5`, code: `OperationalRules.Assess`). Records are grouped by kind (Event or Incident), type and Zone. A group gets a suggestion when **any one** of three reasons applies. The thresholds are project decisions, not an industry standard or proof of a cause.
 
-| Checked in this order | Trigger | Condition |
+| Reason | Condition | Priority |
 |---|---|---|
-| 1 | `CRITICAL` | At least one critical record: a CRITICAL Event, or an Incident whose saved SLA priority is CRITICAL |
-| 2 | `PROLONGED` | At least one record lasted 15 minutes or more, from detection to clearing |
-| 3 | `SURGE` | Period of 14 days or more: the last 7 days have at least 3 records and at least twice the previous 7 days, which must not be empty |
-| 4 | `REPEATED_HOUR` | Same local clock hour on two different days, no more than 7 days apart |
-| 5 | `CLUSTER` | Two records starting within 1 hour of each other |
-| 6 | `FREQUENT` | Two consecutive records less than 7 calendar days apart |
-| – | `MONITOR` | None of the above: shown in the summary only, no AI call |
+| `SERIOUS` | At least one critical record, **or** one Event that lasted 15 minutes or more. One record is enough | `HIGH` |
+| `REPEATED` | Same local clock hour on at least 3 different days, each no more than 7 days after the one before | `MEDIUM` |
+| `INCREASING` | The last 7 days have at least 3 records and at least twice the previous 7 days, which must not be empty. Needs a period of 14 days or more | `MEDIUM` |
+| `MONITOR` | None of the above: shown in the summary only, no AI call | `LOW` |
 
-Events cleared in under 60 seconds stay in the evidence and still count for triggers 1 and 2, but not for triggers 3–6. Incident duration is not measured, so `PROLONGED` applies to Events only.
+When several apply, the first in this order is saved as the reason. Critical means a CRITICAL Event, or an Incident whose saved SLA priority is CRITICAL. An Event keeps its highest level after it eases.
 
-Priority is `HIGH` for a critical, prolonged or surging group, or one repeated in the same hour on three or more days; `MEDIUM` for the other triggers; `LOW` for `MONITOR`. Staffing can be planned only from Event groups with a repeated hour.
+Events cleared in under 60 seconds stay in the evidence and can be `SERIOUS`, but do not count toward `REPEATED` or `INCREASING`. Incident duration is not measured. Staffing can be planned only from Event groups with a repeated hour.
 
 An occurrence is a distinct, non-empty persisted Event ID or Incident ID. Repeated frames, measurements, WARNING/CRITICAL updates or repeated reads of one ID count once. Events and Incidents are analyzed separately; different types or Zones never combine.
 
 | Selected activity | Result |
 |---|---|
-| No records, or no trigger applies | Summary only; no AI call |
+| No records, or no reason applies | Summary only; no AI call |
 | One short WARNING Event | `MONITOR`; summary only |
 | One CRITICAL Event, or one WARNING Event lasting 15 minutes | Qualifies |
-| Two Events of the same type and Zone, 40 minutes apart | Qualifies (`CLUSTER`) |
-| Two Events at different hours, 10 days apart | `MONITOR`; does not qualify |
+| Two short WARNING Events, 40 minutes apart or on two days | `MONITOR`; does not qualify |
+| Short WARNING Events at 18:00 on three days in a week | Qualifies (`REPEATED`) |
 | One short WARNING Event in each of two Zones or types | Two separate groups; neither qualifies |
 
 The selected period is 1–93 inclusive store-local calendar days, through today. Eligible Events are cleared Long Queue, Excessive Wait, Checkout Capacity or Congestion records in an active Zone. Eligible Incidents exclude dismissed records. Store activity uses identified live-camera records and Staff-reported/manual Incidents; recorded demo video and unknown sources are excluded. The compatibility API retains a separate recorded-video scope. Existing source, store and authorization checks remain in force.
@@ -33,7 +30,7 @@ Groups rank by qualification, `HIGH` priority, critical count, record count, the
 
 The Manager reads the problem, counts and original records, then accepts, defers or declines the proposed improvement. Evidence supports severity, duration or repetition; causes remain hypotheses to verify. Acceptance records the decision and audit only. It creates no Task, sends no Operator handoff and changes no shift or SLA policy. Accept rechecks the saved evidence; missing or changed evidence returns a conflict without an acceptance audit.
 
-New analyses save evidence version `historical-pattern-v4` and advice version `manager-prevention-v8` in the existing Recommendation JSON. Old v1/v2/v3 snapshots remain readable and are revalidated using their saved rule, including their historical date/hour grouping. They are not reused as current advice. No database migration, backfill, shared-data reset or release tag is required.
+New analyses save evidence version `historical-pattern-v5` and advice version `manager-prevention-v9` in the existing Recommendation JSON. Old v1–v4 snapshots remain readable and are revalidated using their saved rule, including their historical date/hour grouping. They are not reused as current advice. No database migration, backfill, shared-data reset or release tag is required.
 
 Automated proof: `ManagerRecommendationTests` covers single critical, prolonged and short Events, repeated hours, surges, same-day and mixed-hour groups, duplicate/missing IDs, type/Zone/source separation, eligibility exclusions, ranking, acceptance, archived evidence and uncapped counts. `RecommendationModelTests` checks the prompt contract. Frontend tests cover same-day analysis and review links. Run results are recorded in [VALIDATION.md](VALIDATION.md) and the authorized RP5 Unit Test matrix; these isolated checks do not call the live AI provider or modify the shared database.
 

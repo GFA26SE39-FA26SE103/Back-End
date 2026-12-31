@@ -19,7 +19,7 @@ Updated: **2026-12-31**. Update this section with every feature or decision, in 
 - Analytics: customers by hour, daily activity, team performance, staff performance by name, zones, and csv/xlsx/pdf export. See [MANAGER_ANALYTICS_API.md](docs/MANAGER_ANALYTICS_API.md).
 - Heatmap: Records, Customers or Queue, by Zone × Hour or floor map.
 - Customer figures are average people present, never visitor counts. Recorded video is a backup for demos: shown separately, never mixed with live data and never used for recommendations.
-- Recommendations: the current rule is `historical-pattern-v4` in `OperationalRules.cs`, described in [RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md). One critical or 15-minute record is enough. Only cleared Events count. Accepting changes no shift or Task by itself.
+- Recommendations: three reasons only (`historical-pattern-v5`, `OperationalRules.cs`, [RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md)). Serious: one critical record or an Event of 15 minutes. Repeated: same hour on 3 days. Increasing: last 7 days at least 3 records and twice the 7 before. Do not add more reasons without asking. Only cleared Events count. Accepting changes no shift or Task by itself.
 
 **Demo data on `FA26SE103` (production)**
 

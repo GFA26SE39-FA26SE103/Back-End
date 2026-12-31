@@ -23,7 +23,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task ClosedEventHistoryGeneratesAllTypesAndKeepsDecisionsWithManager()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         world.Event.Status = "CLEARED";
         var zoneId = world.Event.ZoneId;
         var operatorRole = new Role { RoleId = Guid.NewGuid(), Name = "OPERATOR" };
@@ -93,7 +93,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task ZoneFilterAndManagerDecisionsLeaveOperationalRecordsUntouched()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var zoneA = world.Event.ZoneId;
         var zoneB = Guid.NewGuid();
         foreach (var zone in new[] { zoneA, zoneB })
@@ -131,8 +131,8 @@ public sealed class ManagerRecommendationTests
 
     [Theory]
     [InlineData(10, "WARNING", "MONITOR")]
-    [InlineData(900, "WARNING", "PROLONGED")]
-    [InlineData(10, "CRITICAL", "CRITICAL")]
+    [InlineData(900, "WARNING", "SERIOUS")]
+    [InlineData(10, "CRITICAL", "SERIOUS")]
     public async Task SingleEventReviewCannotPlanStaffing(int seconds, string priority, string trigger)
     {
         var world = new World();
@@ -157,18 +157,19 @@ public sealed class ManagerRecommendationTests
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var result = await Analyze(manager, new());
-        Assert.Equal("CRITICAL", Assert.Single(result.Recommendations).HistoricalEvidence!.Assessment!.Trigger);
+        Assert.Equal("SERIOUS", Assert.Single(result.Recommendations).HistoricalEvidence!.Assessment!.Trigger);
     }
 
     [Theory]
-    [InlineData(1, 10, "MONITOR", false)]
-    [InlineData(1, 120, "REPEATED_HOUR", true)]
-    [InlineData(7, 120, "REPEATED_HOUR", true)]
-    [InlineData(80, 120, "MONITOR", false)]
-    public async Task PlanningNeedsComparableHoursOnDifferentDays(int gap, int seconds, string trigger, bool plan)
+    [InlineData(2, 1, 120, "MONITOR", false)]
+    [InlineData(3, 1, 10, "MONITOR", false)]
+    [InlineData(3, 1, 120, "REPEATED", true)]
+    [InlineData(3, 7, 120, "REPEATED", true)]
+    [InlineData(3, 8, 120, "MONITOR", false)]
+    public async Task RepeatedNeedsTheSameHourOnThreeNearbyDays(int days, int gap, int seconds, string trigger, bool plan)
     {
         var world = new World();
-        foreach (var date in new[] { Now.AddHours(-1), Now.AddHours(-1).AddDays(-gap) })
+        foreach (var date in Enumerable.Range(0, days).Select(day => Now.AddHours(-1).AddDays(-gap * day)))
             world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", date,
                 Guid.NewGuid(), Priority: "WARNING", ClearedAt: date.AddSeconds(seconds)));
         await using var factory = world.Factory();
@@ -178,6 +179,31 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(trigger, assessment.Trigger);
         Assert.Equal(plan, assessment.CanPlanStaffing);
         Assert.Equal(plan ? 1 : 0, result.Recommendations.Length);
+    }
+
+    [Fact]
+    public async Task AdviceSavedUnderTheSixTriggerRuleCanStillBeAccepted()
+    {
+        var world = new World();
+        foreach (var minutes in new[] { 60, 100 })
+            world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddMinutes(-minutes), Guid.NewGuid()));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        Assert.Empty((await Analyze(manager, new())).Recommendations);
+
+        world.History.Serious = true;
+        var item = Assert.Single((await Analyze(manager, new())).Recommendations);
+        var saved = world.Store.Values.OfType<Recommendation>().Single(row => row.RecommendationId == item.RecommendationId);
+        var data = System.Text.Json.Nodes.JsonNode.Parse(saved.SupportingDataJson!)!;
+        var evidence = data["historicalEvidence"]!;
+        evidence["ruleVersion"] = "historical-pattern-v4";
+        evidence["assessment"]!["trigger"] = "CLUSTER";
+        evidence["assessment"]!["priority"] = "MEDIUM";
+        evidence["assessment"]!["criticalCount"] = 0;
+        saved.SupportingDataJson = data.ToJsonString();
+        world.History.Serious = false;
+        using var accepted = await manager.PostAsJsonAsync($"{Route}/{item.RecommendationId}/decision", new RecommendationDecision("ACCEPTED"));
+        accepted.EnsureSuccessStatusCode();
     }
 
     [Fact]
@@ -191,7 +217,7 @@ public sealed class ManagerRecommendationTests
         using var manager = ManagerClient(factory);
         var result = await Analyze(manager, new(new(2026, 10, 30), new(2026, 11, 12)));
         var evidence = Assert.Single(result.Recommendations).HistoricalEvidence!;
-        Assert.Equal("SURGE", evidence.Assessment!.Trigger);
+        Assert.Equal("INCREASING", evidence.Assessment!.Trigger);
         Assert.Equal(3, evidence.Assessment.RecentWeek);
         Assert.Equal(1, evidence.Assessment.PreviousWeek);
         Assert.False(evidence.Assessment.CanPlanStaffing);
@@ -200,7 +226,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task HistoryUsesIndependentEpisodesAndRevalidatesThemBeforeAcceptance()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         world.Event.Status = "CLEARED";
         var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1), Guid.NewGuid());
         world.History.Rows.AddRange([first, first with { RecordId = Guid.NewGuid(), RecordedAt = first.RecordedAt.AddMinutes(10) }]);
@@ -222,7 +248,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("EXPIRED", "AVAILABLE")]
     public async Task HistoricalReviewIgnoresOldExpiryAndStillValidatesEvidence(string storedStatus, string expectedStatus)
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1), Guid.NewGuid());
         world.History.Rows.AddRange([first, first with { RecordId = Guid.NewGuid(), RecordedAt = Now.AddDays(-2) }]);
         await using var factory = world.Factory();
@@ -267,7 +293,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("changed", HttpStatusCode.OK, "EVIDENCE_CHANGED")]
     public async Task MissingOrInvalidAiAdviceDoesNotSaveARecommendation(string scenario, HttpStatusCode status, string reason)
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1), Guid.NewGuid());
         world.History.Rows.AddRange([first, first with { RecordId = Guid.NewGuid(), RecordedAt = Now.AddDays(-2) }]);
         world.Model.OnDraft = _ =>
@@ -288,7 +314,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task HistoricalAdviceWithoutModelProvenanceIsNotReusedWhenGeneratingAgain()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1), Guid.NewGuid());
         world.History.Rows.AddRange([first, first with { RecordId = Guid.NewGuid(), RecordedAt = Now.AddDays(-2) }]);
         await using var factory = world.Factory();
@@ -307,7 +333,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task AdviceFromTheOldHandoffPromptIsReadableButNotReused()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var first = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-1), Guid.NewGuid());
         world.History.Rows.AddRange([first, first with { RecordId = Guid.NewGuid(), RecordedAt = Now.AddDays(-2) }]);
         await using var factory = world.Factory();
@@ -340,7 +366,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task IncidentHistoryUsesRecordDatesAcrossHoursAndRecordsManagerNoteWithoutHandoff()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var zoneId = world.Event.ZoneId;
         var first = new HistoricalRecordSample(zoneId, "Aisle A", "SPILL", "Spill", Now.AddDays(-2), Guid.NewGuid());
         world.History.Incidents.AddRange([first, first with { RecordId = Guid.NewGuid(), RecordedAt = Now.AddDays(-1).AddHours(2) },
@@ -408,7 +434,7 @@ public sealed class ManagerRecommendationTests
         var secondZone = Guid.NewGuid();
         foreach (var id in new[] { zone, secondZone })
             for (var day = 1; day <= 2; day++)
-                world.History.Rows.Add(new(id, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
+                world.History.Rows.Add(new(id, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid(), Priority: "CRITICAL"));
         world.History.Rows.Add(new(zone, "Checkout", "LONG_QUEUE", "Long queue", Now.AddMinutes(-1), Guid.NewGuid(), "ACTIVE", false));
         world.History.Incidents.Add(new(zone, "Checkout", "SPILL", "Spill", Now.AddDays(-1), Guid.NewGuid(), "DETECTED", true, "STAFF_REPORT"));
         world.History.Incidents.Add(new(zone, "Checkout", "SPILL", "Spill", Now.AddDays(-2), Guid.NewGuid(), "DISMISSED", false, "STAFF_REPORT"));
@@ -433,7 +459,7 @@ public sealed class ManagerRecommendationTests
     {
         var world = new World();
         HistoricalRecordSample Sample(string origin, string? metadata = null) => new(world.Event.ZoneId, "Checkout", "LONG_QUEUE",
-            "Long queue", Now.AddDays(-1), Guid.NewGuid(), SourceKind: origin, SourceMetadata: metadata);
+            "Long queue", Now.AddDays(-1), Guid.NewGuid(), SourceKind: origin, SourceMetadata: metadata, Priority: "CRITICAL");
         world.History.Rows.AddRange([Sample("UNKNOWN", "{\"videoSourceType\":\"LIVE\"}"), Sample("LIVE"),
             Sample("UNKNOWN", "{\"videoSourceType\":\"RECORDED\"}"), Sample("UNKNOWN"), Sample("UNKNOWN", "not json")]);
         world.History.Incidents.Add(Sample("STAFF_REPORT"));
@@ -444,8 +470,8 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(incidents, result.Summary.Incidents.Total);
         Assert.Equal(2, result.Summary.ExcludedUnknown);
         Assert.Equal(scope == "LIVE" ? 1 : 0, result.Summary.ExcludedRecorded);
-        Assert.Equal(scope == "LIVE" ? 1 : 0, result.Recommendations.Length);
-        Assert.Equal(scope == "LIVE" ? 1 : 0, world.Model.HistoricalCalls);
+        Assert.Equal(events, Assert.Single(result.Recommendations).HistoricalEvidence!.EventCount);
+        Assert.Equal(1, world.Model.HistoricalCalls);
     }
 
     [Fact]
@@ -472,7 +498,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("RECOMMENDATION_AI_NOT_CONFIGURED")]
     public async Task ProviderFailureKeepsTheAuthoritativeSummaryWithoutSavingAdvice(string code)
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         for (var day = 1; day <= 2; day++)
             world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
         world.Model.OnDraft = _ => throw new Supermarket.Application.ApplicationException(code, "private provider detail", 503);
@@ -491,7 +517,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task InvalidAdviceKeepsSummaryAndChangesDuringGenerationAreExplicit()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         for (var day = 1; day <= 2; day++)
             world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
         world.Model.OnDraft = _ => new("test-model", [new(99, "invalid", "invalid")]);
@@ -512,7 +538,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task SavedEvidenceLinksAreSnapshotsAndReplacementOfSameCountRecordsBlocksAcceptance()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         for (var day = 1; day <= 2; day++)
             world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue", Now.AddDays(-day), Guid.NewGuid()));
         await using var factory = world.Factory();
@@ -535,7 +561,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task RecordPreviewLimitNeverTruncatesCountsAndDemoAdviceIsExplicit()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         for (var i = 0; i < 105; i++)
             world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Long queue",
                 Now.AddDays(-1 - i % 2).AddMinutes(15).AddSeconds(-i), Guid.NewGuid(), SourceKind: "RECORDED"));
@@ -811,7 +837,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("INCIDENTS", 1)]
     [InlineData("INCIDENTS", 2)]
     [InlineData("INCIDENTS", 7)]
-    public async Task IndependentEpisodeThresholdAllowsOneDayAndDifferentHours(string source, int count)
+    public async Task SameDayRecordsAtDifferentHoursStayInTheSummaryOnly(string source, int count)
     {
         var world = new World();
         var rows = source == "EVENTS" ? world.History.Rows : world.History.Incidents;
@@ -820,18 +846,16 @@ public sealed class ManagerRecommendationTests
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var result = await Analyze(manager, new(new(2026, 11, 12), new(2026, 11, 12), Source: source));
-        Assert.Equal(count == 0 ? "NO_DATA" : count == 1 ? "NO_RECURRING_PATTERN" : null, result.Reason);
-        Assert.Equal(count >= 2 ? 1 : 0, result.Recommendations.Length);
-        Assert.Equal(count >= 2 ? 1 : 0, world.Model.HistoricalCalls);
-        if (count >= 2)
+        Assert.Equal(count == 0 ? "NO_DATA" : "NO_RECURRING_PATTERN", result.Reason);
+        Assert.Empty(result.Recommendations);
+        Assert.Equal(0, world.Model.HistoricalCalls);
+        if (count > 0)
         {
-            var evidence = Assert.Single(result.Recommendations).HistoricalEvidence!;
+            var evidence = Assert.Single(result.Summary!.Groups).Evidence;
+            Assert.Equal("MONITOR", evidence.Assessment!.Trigger);
             Assert.Equal(count, evidence.EventCount);
             Assert.Equal(1, evidence.DaysWithEvents);
-            Assert.Null(evidence.LocalHour);
-            Assert.Equal("historical-pattern-v4", evidence.EvidenceVersion);
-            Assert.Equal(count, Assert.Single(world.Model.HistoricalSignals).RecordCount);
-            Assert.Equal(1, world.Model.HistoricalSignals[0].DaysWithRecords);
+            Assert.Equal("historical-pattern-v5", evidence.EvidenceVersion);
         }
         Assert.Empty(world.Store.Values.OfType<WorkTask>());
         Assert.Empty(world.Store.Values.OfType<Notification>());
@@ -916,7 +940,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task AOneDayBurstRanksAheadOfASmallerMultiDayGroup()
     {
-        var world = new World(); var otherZone = Guid.NewGuid();
+        var world = new World(); world.History.Serious = true; var otherZone = Guid.NewGuid();
         for (var i = 0; i < 7; i++) world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.Date.AddHours(1 + i), Guid.NewGuid()));
         for (var i = 1; i <= 2; i++) world.History.Rows.Add(new(otherZone, "Other", "LONG_QUEUE", "Queue", Now.AddDays(-i), Guid.NewGuid()));
         await using var factory = world.Factory();
@@ -934,7 +958,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("INCIDENTS")]
     public async Task MixedHourSingleDayAdviceCanBeAcceptedWithoutOperationalSideEffects(string source)
     {
-        var world = new World(); var rows = source == "EVENTS" ? world.History.Rows : world.History.Incidents;
+        var world = new World(); world.History.Serious = true; var rows = source == "EVENTS" ? world.History.Rows : world.History.Incidents;
         for (var i = 0; i < 2; i++) rows.Add(new(world.Event.ZoneId, "Checkout", source == "EVENTS" ? "CONGESTION" : "SPILL",
             "Problem", Now.Date.AddHours(1 + i), Guid.NewGuid(), SourceKind: source == "EVENTS" ? "LIVE" : "STAFF_REPORT"));
         await using var factory = world.Factory();
@@ -953,7 +977,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task ArchivedHourlyEvidenceIsPreservedAndNotReusedAsCurrentAdvice()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         for (var i = 1; i <= 2; i++) world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-i), Guid.NewGuid()));
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
@@ -968,7 +992,7 @@ public sealed class ManagerRecommendationTests
         world.History.Rows.Add(new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-1).AddHours(-1), Guid.NewGuid()));
         var current = Assert.Single((await Analyze(manager, new())).Recommendations);
         Assert.NotEqual(old.RecommendationId, current.RecommendationId);
-        Assert.Equal("historical-pattern-v4", current.HistoricalEvidence!.EvidenceVersion);
+        Assert.Equal("historical-pattern-v5", current.HistoricalEvidence!.EvidenceVersion);
         Assert.Null(current.HistoricalEvidence.LocalHour);
         var oldDetail = (await manager.GetFromJsonAsync<RecommendationView>($"{Route}/{old.RecommendationId}"))!;
         Assert.Equal("historical-pattern-v2", oldDetail.HistoricalEvidence!.EvidenceVersion);
@@ -983,7 +1007,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("DISMISSED", "No preventive change is needed")]
     public async Task HistoricalDeferredAdviceCanBeFoundReviewedAndFinalized(string decision, string? reason)
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var item = await HistoricalForReview(world, manager);
@@ -1031,7 +1055,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("   ")]
     public async Task HistoricalDeferralRequiresAReasonWithoutChangingDecisionOrAudit(string? reason)
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var item = await HistoricalForReview(world, manager);
@@ -1047,7 +1071,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task DeferredHistoricalAdviceStillRevalidatesEvidenceBeforeAcceptance()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var item = await HistoricalForReview(world, manager);
@@ -1084,13 +1108,13 @@ public sealed class ManagerRecommendationTests
         var cashier = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-01", Name = "Cashier" };
         var support = new StaffSpecialty { SpecialtyId = Guid.NewGuid(), Code = "SPC-02", Name = "Floor Staff" };
         world.Store.Values.AddRange([shift, support, cashier, new CheckoutCounter { CheckoutCounterId = Guid.NewGuid(), ZoneId = zone.ZoneId, IsEnabled = true }]);
-        foreach (var days in new[] { 1, 2 })
+        foreach (var days in new[] { 1, 2, 3 })
             world.History.Rows.Add(new(zone.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-days), Guid.NewGuid()));
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var rec = Assert.Single((await GenerateHistory(manager, new(ZoneId: zone.ZoneId, DataScope: "LIVE"))).Recommendations);
         Assert.Equal(1, Assert.Single(world.Model.HistoricalSignals).Staffing?.EnabledCountersNow);
-        Assert.Equal(new StaffingContext(1, 2, 0, 2), rec.Staffing);
+        Assert.Equal(new StaffingContext(1, 3, 0, 3), rec.Staffing);
         var path = $"{Route}/{rec.RecommendationId}";
         var request = new StaffingApproval(shift.ShiftId, shift.WeekStart, zone.ZoneId, support.SpecialtyId, 1);
         var options = await manager.GetFromJsonAsync<StaffingOption[]>(Route + "/staffing-options");
@@ -1107,7 +1131,7 @@ public sealed class ManagerRecommendationTests
     [Fact]
     public async Task SameIssueRefreshesOpenEvidenceButPreservesAcceptedSnapshot()
     {
-        var world = new World();
+        var world = new World(); world.History.Serious = true;
         var sample = new HistoricalRecordSample(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-1), Guid.NewGuid());
         world.History.Rows.AddRange([sample, sample with { RecordedAt = Now.AddDays(-2), RecordId = Guid.NewGuid() }]);
         await using var factory = world.Factory();
@@ -1139,7 +1163,8 @@ public sealed class ManagerRecommendationTests
         var world = new World();
         var zone = world.Event.ZoneId;
         var first = new HistoricalRecordSample(zone, "Checkout", "LONG_QUEUE", "Queue", Now.AddDays(-4), Guid.NewGuid());
-        world.History.Rows.AddRange([first, first with { RecordedAt = Now.AddDays(-5), RecordId = Guid.NewGuid() }]);
+        world.History.Rows.AddRange([first, first with { RecordedAt = Now.AddDays(-5), RecordId = Guid.NewGuid() },
+            first with { RecordedAt = Now.AddDays(-6), RecordId = Guid.NewGuid() }]);
         await using var factory = world.Factory();
         using var manager = ManagerClient(factory);
         var original = Assert.Single((await Analyze(manager, new())).Recommendations);
@@ -1240,16 +1265,18 @@ public sealed class ManagerRecommendationTests
     {
         public List<HistoricalRecordSample> Rows { get; } = [];
         public List<HistoricalRecordSample> Incidents { get; } = [];
+        /// <summary>Makes every record critical, for tests about what happens after a group qualifies.</summary>
+        public bool Serious;
 
         public IAsyncEnumerable<HistoricalRecordSample> ClearedEvents(Guid supermarketId, AnalyticsWindow window) => Filter(Rows, window);
         public IAsyncEnumerable<HistoricalRecordSample> RecordedIncidents(Guid supermarketId, AnalyticsWindow window) => Filter(Incidents, window);
 
-        private static async IAsyncEnumerable<HistoricalRecordSample> Filter(List<HistoricalRecordSample> rows, AnalyticsWindow window)
+        private async IAsyncEnumerable<HistoricalRecordSample> Filter(List<HistoricalRecordSample> rows, AnalyticsWindow window)
         {
             await Task.Yield();
             foreach (var row in rows.Where(row => row.RecordedAt >= window.FromUtc && row.RecordedAt < window.ToUtcExclusive
                 && (window.ZoneId == null || row.ZoneId == window.ZoneId)))
-                yield return row;
+                yield return Serious ? row with { Priority = "CRITICAL", IncidentSla = """{"priorityCode":"CRITICAL"}""" } : row;
         }
     }
 

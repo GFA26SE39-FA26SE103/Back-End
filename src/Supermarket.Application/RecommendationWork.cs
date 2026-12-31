@@ -27,7 +27,7 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
     RecommendationEvidenceReader evidenceReader, IRecommendationModel model, StoreCalendar calendar,
     HistoricalRecommendationReader historical)
 {
-    private const string AdviceVersion = "manager-prevention-v8";
+    private const string AdviceVersion = "manager-prevention-v9";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public Task<HistoricalRecommendationResult> Analyze(HistoricalRecommendationQuery query, CancellationToken ct) =>
@@ -349,8 +349,9 @@ public sealed partial class RecommendationWork(ISetupStore store, IRecommendatio
             pattern = pattern with { Source = pattern.Source ?? HistoricalRecommendationReader.Events, DataScope = pattern.DataScope ?? "LEGACY" };
             if (pattern.Source is not (HistoricalRecommendationReader.Events or HistoricalRecommendationReader.Incidents)
                 || pattern.DataScope is not ("LIVE" or "RECORDED" or "LEGACY")
-                || pattern.RuleVersion is not (null or HistoricalRecommendationReader.IndependentEpisodesVersion or HistoricalRecommendationReader.OperationalVersion)
-                || (pattern.RuleVersion == HistoricalRecommendationReader.OperationalVersion) != (pattern.Assessment is not null)
+                || pattern.RuleVersion is not (null or HistoricalRecommendationReader.IndependentEpisodesVersion
+                    or HistoricalRecommendationReader.SixTriggerVersion or HistoricalRecommendationReader.OperationalVersion)
+                || (pattern.RuleVersion is HistoricalRecommendationReader.SixTriggerVersion or HistoricalRecommendationReader.OperationalVersion) != (pattern.Assessment is not null)
                 || pattern.LocalHour is < 0 or > 23
                 || (pattern.Source == HistoricalRecommendationReader.Incidents && pattern.LocalHour is not null)
                 || (pattern.RuleVersion is null && pattern.Source == HistoricalRecommendationReader.Events && pattern.LocalHour is null)

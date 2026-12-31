@@ -46,7 +46,8 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
 {
     internal Task<IReadOnlyList<TrafficSample>> Traffic(Guid zone, AnalyticsWindow window, CancellationToken ct) => queries.Traffic(zone, window, ct);
 
-    public const string OperationalVersion = "historical-pattern-v4";
+    public const string OperationalVersion = "historical-pattern-v5";
+    public const string SixTriggerVersion = "historical-pattern-v4";
     public const string IndependentEpisodesVersion = "historical-pattern-v3";
     public const string Events = "EVENTS";
     public const string Incidents = "INCIDENTS";
@@ -109,12 +110,13 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
             var days = rows.Select(row => DateOnly.FromDateTime(Local(row.RecordedAt))).Distinct().Count();
             var hours = rows.Select(row => Local(row.RecordedAt).Hour).Distinct().ToArray();
             int? commonHour = pair.Key.Source == Events && hours.Length == 1 ? hours[0] : null;
-            var assessment = operational ? OperationalRules.Assess(rows, pair.Key.Source == Events, window, Local) : null;
+            var assessment = operational ? OperationalRules.Assess(rows, pair.Key.Source == Events, window, Local, evidenceVersion == SixTriggerVersion) : null;
             var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", rows
                 .Select(row => $"{row.RecordId}:{row.RecordedAt:O}:{row.Status}:{row.SourceKind}").Order(StringComparer.Ordinal)))));
             var evidence = new HistoricalRecommendationEvidence(window.From, window.To, window.TimeZone, window.ZoneId,
                 pair.Key.ZoneId, rows[0].ZoneName, pair.Key.TypeCode, rows[0].TypeName, legacy ? pair.Key.Hour : commonHour, rows.Count, days,
-                pair.Key.Source, dataScope, dataScope == "LEGACY" ? null : fingerprint, legacy ? null : operational ? OperationalVersion : IndependentEpisodesVersion, assessment);
+                pair.Key.Source, dataScope, dataScope == "LEGACY" ? null : fingerprint, legacy ? null : !operational ? IndependentEpisodesVersion
+                    : evidenceVersion == SixTriggerVersion ? SixTriggerVersion : OperationalVersion, assessment);
             return new HistoricalAnalysisGroup(evidence, rows.OrderByDescending(row => row.RecordedAt).ThenBy(row => row.RecordId).Take(100)
                 .Select(row => new HistoricalSourceRecord(row.RecordId, pair.Key.Source, row.TypeName, row.ZoneName,
                     DateTime.SpecifyKind(row.RecordedAt, DateTimeKind.Utc), row.Status, row.SourceKind)).ToArray(),

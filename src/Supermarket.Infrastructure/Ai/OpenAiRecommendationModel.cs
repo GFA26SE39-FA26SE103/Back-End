@@ -71,9 +71,9 @@ public sealed class OpenAiRecommendationModel(HttpClient http, IOptions<Recommen
         var (drafts, call) = await Respond(signals, schema, "historical_operational_recommendations", 4000,
             """
             Draft English supermarket reviews based on cleared EVENTS or non-dismissed INCIDENTS. Read assessment.trigger.
-            A single critical or prolonged record warrants a preventive check. Never call a single occurrence recurring.
-            CRITICAL uses recorded severity. PROLONGED uses the longest event. SURGE compares recentWeek with previousWeek.
-            CLUSTER means activity within an hour. FREQUENT means activity within seven calendar days.
+            A single critical or long-lasting record warrants a preventive check. Never call a single occurrence recurring.
+            SERIOUS means criticalCount is positive or longestMinutes is at least 15. REPEATED means the same repeatHour on
+            repeatDays different days. INCREASING compares recentWeek with previousWeek.
             LocalHour is descriptive only, null means no single shared hour. DaysWithRecords may be 1.
             Only if assessment.canPlanStaffing is true may you suggest reviewing a schedule change for repeatHour.
             Otherwise focus on inspection and prevention, never suggest adding staff or changing shifts.
