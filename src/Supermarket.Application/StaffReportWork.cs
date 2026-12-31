@@ -143,7 +143,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 || prior.Description != input.Description?.Trim() || prior.LocationDescription != input.LocationDescription?.Trim()
                 || prior.ReportCategory != input.ReportCategory?.Trim().ToUpperInvariant()
                 || priorCode != input.IncidentTypeCode?.Trim().ToUpperInvariant()
-                || !ReadTaskCodes(prior.OriginalInputJson).SequenceEqual(NormalizedTaskCodes(input.TaskTypeCodes))
+                || !(await ConfirmedTaskCodes(prior.ReportId, ct)).SequenceEqual(NormalizedTaskCodes(input.TaskTypeCodes))
                 || ReadRoutineDecision(prior.OriginalInputJson) != input.RoutineTaskDecision?.Trim().ToUpperInvariant()
                 || ReadDecision(prior.OriginalInputJson) != input.DuplicateDecision
                 || ReadHandleMyself(prior.OriginalInputJson) != input.HandleMyself)
@@ -243,6 +243,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 }
                 else await CheckRoutineOverlap(input.ZoneId, taskTypes[0].TaskTypeId, routineDecision, ct);
                 await store.Add(report, ct);
+                foreach (var type in taskTypes) await store.Add(new StaffReportTaskType { ReportId = id, TaskTypeId = type.TaskTypeId }, ct);
                 foreach (var row in rows) await store.Add(row, ct);
                 if (routineTask is not null)
                 {
@@ -269,7 +270,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
                 }
                 return true;
             }, ct);
-            return View(report, incidentType?.Code, rows, createdIncidentId) with { SelfHandledTaskId = selfTaskId };
+            return View(report, incidentType?.Code, Codes(taskTypes), rows, createdIncidentId) with { SelfHandledTaskId = selfTaskId };
         }
         catch
         {
@@ -295,7 +296,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         var rows = await store.List<StaffReportMedium>(x => x.ReportId == id, ct);
         var incident = (await store.List<Incident>(x => x.StaffReportId == id, ct)).FirstOrDefault();
         var code = report.IncidentTypeId is Guid typeId ? (await store.Find<IncidentType>(typeId, ct))?.Code : null;
-        return View(report, code, rows, incident?.IncidentId) with { SelfHandledTaskId = await SelfHandledTask(report, incident?.IncidentId, ct) };
+        return View(report, code, await ConfirmedTaskCodes(id, ct), rows, incident?.IncidentId) with { SelfHandledTaskId = await SelfHandledTask(report, incident?.IncidentId, ct) };
     }
 
     public async Task<StaffReportView> SetDuplicateDecision(Guid id, StaffReportDuplicateDecisionRequest request, CancellationToken ct)
@@ -358,7 +359,7 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             var policyError = await AssignSlaOrException(incident, ct);
             await store.Add(incident, ct);
             if (policyError is not null) await notifier.IncidentPolicyException(incident, policyError, ct);
-            else await CreateCorrectiveTasks(incident, await ResolveTaskTypes(ReadTaskCodes(report.OriginalInputJson), type.IncidentTypeId, ct), null, ct);
+            else await CreateCorrectiveTasks(incident, await ResolveTaskTypes(await ConfirmedTaskCodes(reportId, ct), type.IncidentTypeId, ct), null, ct);
             return new StaffReportIncidentView(incident.IncidentId, reportId, typeId);
         }, ct);
     }
@@ -542,17 +543,12 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
     }
 
-    private static string[] ReadTaskCodes(string? json)
+    private static string[] Codes(IEnumerable<TaskType> types) => types.Select(type => type.Code).OrderBy(code => code).ToArray();
+
+    private async Task<string[]> ConfirmedTaskCodes(Guid reportId, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(json)) return [];
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            if (!document.RootElement.TryGetProperty("confirmedTaskTypeCodes", out var values) || values.ValueKind != JsonValueKind.Array) return [];
-            return values.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
-                .Select(value => value.GetString() ?? "").OrderBy(value => value).ToArray();
-        }
-        catch (Exception error) when (error is JsonException or InvalidOperationException) { return []; }
+        var ids = (await store.List<StaffReportTaskType>(x => x.ReportId == reportId, ct)).Select(x => x.TaskTypeId).ToArray();
+        return ids.Length == 0 ? [] : Codes(await store.List<TaskType>(type => ids.Contains(type.TaskTypeId), ct));
     }
 
     private async Task CheckReader(Report report, CancellationToken ct)
@@ -563,14 +559,14 @@ public sealed class StaffReportWork(ISetupStore store, ICurrentUser current, ICl
             throw new ApplicationException("FORBIDDEN", "You cannot read this report.", 403);
     }
 
-    private static StaffReportView View(Report report, string? code, IEnumerable<StaffReportMedium> rows, Guid? incidentId)
+    private static StaffReportView View(Report report, string? code, string[] taskCodes, IEnumerable<StaffReportMedium> rows, Guid? incidentId)
     {
         StaffReportMediaView Media(StaffReportMedium x) => new(x.MediaId, x.ContentType, x.SizeBytes, $"/api/staff-reports/{report.ReportId}/media/{x.MediaId}");
         var all = rows.ToList();
         return new(report.ReportId, report.ZoneId, report.IncidentTypeId, code, report.Title, report.Description,
             report.LocationDescription, report.Status, report.ConfirmedAt,
             all.Where(x => x.MediaType != AudioMedia).Select(Media).ToArray(), incidentId)
-        { ReportCategory = report.ReportCategory, ConfirmedTaskTypeCodes = ReadTaskCodes(report.OriginalInputJson),
+        { ReportCategory = report.ReportCategory, ConfirmedTaskTypeCodes = taskCodes,
             VoiceNote = all.Where(x => x.MediaType == AudioMedia).Select(Media).FirstOrDefault() };
     }
 }

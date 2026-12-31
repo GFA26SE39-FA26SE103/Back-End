@@ -181,7 +181,7 @@ public sealed class StaffExecutionTests
             Store.Values.Add(policy);
             Store.Values.Add(new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, ActionType = "CREATE_OPERATIONAL_TASK", ExecutionMode = "AUTOMATIC",
                 ConditionJson = """{"alert_level":"CRITICAL"}""", IsEnabled = true,
-                ActionParametersJson = """{"title":"Clear the queue","instructions":"Open one more counter","taskTypeCode":"TT-01"}""" });
+                ActionParametersJson = """{"title":"Clear the queue","instructions":"Open one more counter"}""", TaskTypeId = Store.Values.OfType<TaskType>().Single().TaskTypeId });
         }
 
         public async Task Raise()

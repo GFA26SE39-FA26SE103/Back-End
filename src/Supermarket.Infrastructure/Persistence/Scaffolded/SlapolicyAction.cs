@@ -13,6 +13,8 @@ public partial class SlapolicyAction
 
     public Guid? TargetRoleId { get; set; }
 
+    public Guid? TaskTypeId { get; set; }
+
     public string ExecutionMode { get; set; } = null!;
 
     public string? ConditionJson { get; set; }

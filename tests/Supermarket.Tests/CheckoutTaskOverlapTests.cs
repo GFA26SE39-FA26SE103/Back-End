@@ -144,7 +144,7 @@ public sealed class CheckoutTaskOverlapTests
                 new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, IsEnabled = true,
                     ExecutionMode = "AUTOMATIC", ActionType = "CREATE_OPERATIONAL_TASK",
                     ConditionJson = """{"alert_level":"CRITICAL"}""",
-                    ActionParametersJson = """{"taskTypeCode":"TT-01"}""" }]);
+                    TaskTypeId = TaskType.TaskTypeId, ActionParametersJson = "{}" }]);
             return new Source(ev, policy);
         }
     }

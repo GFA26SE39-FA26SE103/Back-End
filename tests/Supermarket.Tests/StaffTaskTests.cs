@@ -18,7 +18,7 @@ public sealed class StaffTaskTests
         var policy = new SlaPolicy { PolicyId = Guid.NewGuid(), ProblemDomain = "OPERATIONAL_EVENT", IsEnabled = true };
         w.Store.Values.Add(policy);
         w.Store.Values.Add(new SlaPolicyAction { PolicyId = policy.PolicyId, IsEnabled = true,
-            ActionType = "CREATE_OPERATIONAL_TASK", ActionParametersJson = """{"taskTypeCode":"TT-01"}""" });
+            ActionType = "CREATE_OPERATIONAL_TASK", TaskTypeId = type.TaskTypeId, ActionParametersJson = "{}" });
         var change = new TaskTypeWrite(type.Name, null, null, "INACTIVE");
         Assert.Equal("TASK_TYPE_IN_USE", (await Assert.ThrowsAsync<AppError>(() => admin.Update(type.TaskTypeId, change, default))).Code);
         type.Code = "TT-06";
@@ -223,7 +223,7 @@ public sealed class StaffTaskTests
         var policy = Assert.Single(w.Store.Values.OfType<SlaPolicy>());
         w.Store.Values.Add(new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, ActionType = "CREATE_OPERATIONAL_TASK",
             ExecutionMode = "AUTOMATIC", ConditionJson = """{"alert_level":"CRITICAL"}""",
-            ActionParametersJson = """{"taskTypeCode":"TT-01"}""", IsEnabled = true });
+            TaskTypeId = w.Store.Values.OfType<TaskType>().Single().TaskTypeId, ActionParametersJson = "{}", IsEnabled = true });
 
         await w.Raise("CRITICAL");
 
@@ -867,7 +867,7 @@ public sealed class StaffTaskTests
                 ConditionJson = """{"alert_level":"WARNING"}""", IsEnabled = true });
             Store.Values.Add(new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, ActionType = "CREATE_OPERATIONAL_TASK", ExecutionMode = mode,
                 ConditionJson = """{"alert_level":"CRITICAL"}""", IsEnabled = true,
-                ActionParametersJson = """{"title":"Clear the queue","instructions":"Open one more counter","taskTypeCode":"TT-01"}""" });
+                ActionParametersJson = """{"title":"Clear the queue","instructions":"Open one more counter"}""", TaskTypeId = Store.Values.OfType<TaskType>().Single().TaskTypeId });
         }
         public async Task<OperationalEvent> Raise(string priority, Camera? camera = null)
         {

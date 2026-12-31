@@ -53,7 +53,6 @@ public sealed class TaskTypeMappings(ISetupStore store, ICurrentUser current)
                 await store.List<TaskType>(t => ids.Contains(t.TaskTypeId) && t.Status == "ACTIVE", ct);
             if (types.Count != ids.Length)
                 throw new ApplicationException("TASK_TYPE_INACTIVE", "Select existing active task types.", 422);
-            var codes = types.Select(t => t.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (incident)
             {
                 var links = await store.List<IncidentTypeTaskType>(m => m.IncidentTypeId == id, ct);
@@ -69,7 +68,7 @@ public sealed class TaskTypeMappings(ISetupStore store, ICurrentUser current)
                 var policies = await store.List<SlaPolicy>(p => p.EventTypeId == id && p.IsEnabled, ct);
                 var keys = policies.Select(p => p.PolicyId).ToArray();
                 if (keys.Length > 0 && (await store.List<SlaPolicyAction>(a => a.IsEnabled && keys.Contains(a.PolicyId), ct))
-                    .Any(a => a.ActionType == "CREATE_OPERATIONAL_TASK" && OperationalResponsePolicies.TaskCode(a) is string task && !codes.Contains(task)))
+                    .Any(a => a.ActionType == "CREATE_OPERATIONAL_TASK" && a.TaskTypeId is Guid task && !ids.Contains(task)))
                     throw new ApplicationException("TASK_TYPE_IN_USE", "Change the active response policy before removing its task type.", 409);
                 var links = await store.List<OperationalEventTypeTaskType>(m => m.EventTypeId == id, ct);
                 foreach (var link in links.Where(m => !ids.Contains(m.TaskTypeId))) await store.Remove(link, ct);

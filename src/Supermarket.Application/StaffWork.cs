@@ -214,7 +214,7 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
             AssignedAt = now, RespondedAt = now, Reason = SelfReportedReason }, ct);
     }
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private sealed record TaskParameters(string? Title, string? Instructions, string? TaskTypeCode);
+    private sealed record TaskParameters(string? Title, string? Instructions);
     private sealed record OperationalSlaSnapshot(Guid PolicyId, int PolicyVersion, Guid EventTypeId, string PriorityCode,
         int ResponseTargetSec, int ResolutionTargetSec, int OfferTimeoutSec, int WarningPercent, DateTime AppliedAt,
         DateTime ResponseDeadlineAt, DateTime ResolutionDeadlineAt);
@@ -245,7 +245,7 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
         }
         var zone = await store.Find<Zone>(ev.ZoneId, ct);
         var type = await store.Find<OperationalEventType>(ev.EventTypeId, ct);
-        var taskType = await ResolveTaskType(parameters?.TaskTypeCode, type, ct);
+        var taskType = await ResolveTaskType(action.TaskTypeId, type, ct);
         // V7 dispatch is specialty-aware. A missing/ambiguous TaskType must be fixed in policy configuration;
         // silently creating a specialty-less Task would fabricate eligibility.
         if (taskType is null)
@@ -541,14 +541,11 @@ public sealed class TaskDispatch(ISetupStore store, StaffRoster roster, TaskNoti
         catch (JsonException) { return null; }
     }
 
-    private async Task<TaskType?> ResolveTaskType(string? configuredCode, OperationalEventType? eventType, CancellationToken ct)
+    private async Task<TaskType?> ResolveTaskType(Guid? configuredId, OperationalEventType? eventType, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(configuredCode))
-        {
-            var code = configuredCode.Trim().ToUpperInvariant();
-            var matches = await store.List<TaskType>(t => t.Code == code, ct);
-            return matches.Count == 1 && matches[0].Status == "ACTIVE" && await TaskTypeMappings.AllowsEvent(store, eventType?.EventTypeId, matches[0].TaskTypeId, ct) ? matches[0] : null;
-        }
+        if (configuredId is Guid id)
+            return await store.Find<TaskType>(id, ct) is { Status: "ACTIVE" } match
+                && await TaskTypeMappings.AllowsEvent(store, eventType?.EventTypeId, id, ct) ? match : null;
         // Source-category labels cannot distinguish TT-03 from TT-04. Require an explicit mapping.
         return null;
     }

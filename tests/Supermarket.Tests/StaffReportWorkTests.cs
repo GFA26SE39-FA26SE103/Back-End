@@ -360,7 +360,59 @@ public sealed class StaffReportWorkTests
         Assert.Equal(2, tasks.Length);
         Assert.All(tasks, task => Assert.Equal(report.IncidentId, task.IncidentId));
         Assert.Equal(2, tasks.Select(task => task.TaskTypeId).Distinct().Count());
+        Assert.Equal(tasks.Select(task => task.TaskTypeId!.Value).Order(), LinkedTypes(store, report.ReportId));
+        Assert.Equal(["TT-12", "TT-13"], report.ConfirmedTaskTypeCodes);
     }
+
+    [Fact]
+    public async Task RoutineReportSavesItsOneTaskTypeAsALink()
+    {
+        var (staff, store) = World("ACTIVE");
+        store.Values.Add(RoutinePolicy(store));
+        var report = await staff.Submit(Input(null), [], default);
+        Assert.Equal([Assert.Single(store.Values.OfType<WorkTask>()).TaskTypeId!.Value], LinkedTypes(store, report.ReportId));
+        Assert.Equal(["TT-11"], report.ConfirmedTaskTypeCodes);
+        Assert.Contains("confirmedTaskTypeCodes", Assert.Single(store.Values.OfType<StaffReport>()).OriginalInputJson);
+    }
+
+    [Fact]
+    public async Task LinksNotTheOriginalInputDecideTheTasksCreatedLater()
+    {
+        var (staff, store) = World("ACTIVE");
+        var extra = new TaskType { TaskTypeId = Guid.NewGuid(), Code = "TT-13", Name = "Repair", RequiredSpecialtyId = Guid.NewGuid() };
+        store.Values.Add(extra);
+        store.Values.Add(new IncidentTypeTaskType { IncidentTypeId = TypeId, TaskTypeId = extra.TaskTypeId });
+        store.Values.Add(new Incident { IncidentId = Guid.NewGuid(), ZoneId = ZoneId, IncidentTypeId = TypeId });
+        store.Values.Add(Policy());
+        var report = await staff.Submit(Input("SAFETY_HAZARD") with { TaskTypeCodes = ["TT-13", "TT-12"], DuplicateDecision = "ALREADY_REPORTED" }, [], default);
+        Assert.Empty(store.Values.OfType<WorkTask>());
+        await staff.SetDuplicateDecision(report.ReportId, new("DIFFERENT_INCIDENT"), default);
+        var saved = Assert.Single(store.Values.OfType<StaffReport>());
+        Assert.Contains("confirmedTaskTypeCodes", saved.OriginalInputJson);
+        saved.OriginalInputJson = """{"duplicateDecision":"DIFFERENT_INCIDENT"}""";
+
+        await OperatorWork(store).QualifyIncident(report.ReportId, default);
+
+        Assert.Equal(2, store.Values.OfType<WorkTask>().Count());
+        Assert.Equal(store.Values.OfType<WorkTask>().Select(task => task.TaskTypeId!.Value).Order(), LinkedTypes(store, report.ReportId));
+    }
+
+    [Fact]
+    public async Task ReportWithoutTaskTypesReturnsNoneAndCannotCreateTasks()
+    {
+        var (_, store) = World("ACTIVE");
+        store.Values.Add(Policy());
+        var report = new StaffReport { ReportId = Guid.NewGuid(), ZoneId = ZoneId, IncidentTypeId = TypeId, Title = "Old report",
+            Status = "CONFIRMED", ConfirmedAt = new Clock().UtcNow };
+        store.Values.Add(report);
+        var work = OperatorWork(store);
+        Assert.Empty((await work.Get(report.ReportId, default)).ConfirmedTaskTypeCodes);
+        Assert.Equal("TASK_TYPE_REQUIRED", (await Assert.ThrowsAsync<AppError>(() => work.QualifyIncident(report.ReportId, default))).Code);
+        Assert.Empty(store.Values.OfType<WorkTask>());
+    }
+
+    private static IEnumerable<Guid> LinkedTypes(MonitoringSetupTests.MemoryStore store, Guid reportId) =>
+        store.Values.OfType<StaffReportTaskType>().Where(x => x.ReportId == reportId).Select(x => x.TaskTypeId).Order();
 
     [Fact]
     public async Task RetryingTheSameReportIdReturnsTheExistingIncident()

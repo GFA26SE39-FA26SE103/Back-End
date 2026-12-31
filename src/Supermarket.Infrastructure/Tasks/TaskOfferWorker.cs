@@ -41,6 +41,7 @@ public sealed class EfTaskSchema(AppDbContext db) : ITaskSchema
                 AND COL_LENGTH(N'dbo.Task',N'planned_start_at') IS NOT NULL
                 AND COL_LENGTH(N'dbo.Task',N'task_type_id') IS NOT NULL
                 AND COL_LENGTH(N'dbo.UserAccount',N'specialty_id') IS NOT NULL
+                AND COL_LENGTH(N'dbo.SLAPolicyAction',N'task_type_id') IS NOT NULL
                 THEN 1 ELSE 0 END AS Value
             """).SingleAsync(ct);
         ready = value == 1;

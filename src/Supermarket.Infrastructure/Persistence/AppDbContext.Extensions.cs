@@ -54,6 +54,24 @@ public partial class AppDbContext
             entity.HasOne<TaskType>().WithMany().HasForeignKey(m => m.TaskTypeId).OnDelete(DeleteBehavior.NoAction);
         });
 
+        // V35: the task type is a real reference, no longer a code inside JSON.
+        modelBuilder.Entity<SlapolicyAction>(entity =>
+        {
+            entity.Property(a => a.TaskTypeId).HasColumnName("task_type_id");
+            entity.HasIndex(a => a.TaskTypeId, "IX_SLAPolicyAction_TaskTypeId").HasFilter("([task_type_id] IS NOT NULL)");
+            entity.HasOne<TaskType>().WithMany().HasForeignKey(a => a.TaskTypeId)
+                .OnDelete(DeleteBehavior.NoAction).HasConstraintName("FK_SLAPolicyAction_TaskType");
+        });
+        modelBuilder.Entity<StaffReportTaskType>(entity =>
+        {
+            entity.ToTable("StaffReportTaskType");
+            entity.HasKey(m => new { m.ReportId, m.TaskTypeId });
+            entity.Property(m => m.ReportId).HasColumnName("report_id");
+            entity.Property(m => m.TaskTypeId).HasColumnName("task_type_id");
+            entity.HasOne<StaffReport>().WithMany().HasForeignKey(m => m.ReportId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasOne<TaskType>().WithMany().HasForeignKey(m => m.TaskTypeId).OnDelete(DeleteBehavior.NoAction);
+        });
+
         // V30 adds incident targets to the existing MonitoringRule without a detector selector.
         modelBuilder.Entity<MonitoringRule>(entity =>
         {

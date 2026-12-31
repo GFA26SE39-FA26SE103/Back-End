@@ -6,6 +6,7 @@ public sealed class SlaPolicyAction : TrackedEntity
     public Guid PolicyId { get; set; }
     public string ActionType { get; set; } = "";
     public Guid? TargetRoleId { get; set; }
+    public Guid? TaskTypeId { get; set; }
     public string ExecutionMode { get; set; } = "";
     public string? ConditionJson { get; set; }
     public string? ActionParametersJson { get; set; }

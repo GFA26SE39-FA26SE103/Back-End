@@ -6,6 +6,12 @@ public sealed class IncidentTypeTaskType
     public Guid TaskTypeId { get; set; }
 }
 
+public sealed class StaffReportTaskType
+{
+    public Guid ReportId { get; set; }
+    public Guid TaskTypeId { get; set; }
+}
+
 public sealed class OperationalEventTypeTaskType
 {
     public Guid EventTypeId { get; set; }

@@ -89,7 +89,7 @@ public sealed class TaskFlowSqlTests(SqlApiFixture fixture)
                     ActionId = Guid.NewGuid(), PolicyId = ids.Policy, TargetRoleId = staffRole.RoleId,
                     ActionType = "CREATE_OPERATIONAL_TASK", ExecutionMode = "AUTOMATIC", IsEnabled = true,
                     ConditionJson = """{"alert_level":"CRITICAL"}""",
-                    ActionParametersJson = """{"title":"Open checkout","instructions":"Open one more counter","taskTypeCode":"TT-01"}"""
+                    ActionParametersJson = """{"title":"Open checkout","instructions":"Open one more counter"}""", TaskTypeId = taskType.TaskTypeId
                 });
                 await store.Add(new Shift
                 {

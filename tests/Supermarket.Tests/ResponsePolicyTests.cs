@@ -156,7 +156,8 @@ public sealed class ResponsePolicyTests
             control.Replace(rule.EventTypeId.Value, false, new([]), default))).Code);
         Assert.Equal(task.TaskTypeId, Assert.Single((await control.Get(rule.EventTypeId.Value, false, default)).TaskTypeIds));
         using var json = JsonDocument.Parse(Assert.Single(h.Store.Values.OfType<SlaPolicyAction>()).ActionParametersJson!);
-        Assert.Equal("TT-03", json.RootElement.GetProperty("taskTypeCode").GetString());
+        Assert.False(json.RootElement.TryGetProperty("taskTypeCode", out _));
+        Assert.Equal(task.TaskTypeId, Assert.Single(h.Store.Values.OfType<SlaPolicyAction>()).TaskTypeId);
     }
 
     [Fact]
@@ -185,10 +186,10 @@ public sealed class ResponsePolicyTests
 
         Assert.Equal(["ACTION_MISSING"], (await policies.List(rule.RuleId, default)).Single(v => v.EventPriority == "CRITICAL").Issues);
         h.Store.Values.Add(new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, ActionType = "CREATE_OPERATIONAL_TASK", ConditionJson = "{\"alert_level\":\"CRITICAL\"}",
-            ExecutionMode = "APPROVAL_REQUIRED", ActionParametersJson = "{\"taskTypeCode\":\"TT-01\"}", IsEnabled = true });
+            ExecutionMode = "APPROVAL_REQUIRED", TaskTypeId = Assert.Single(h.Store.Values.OfType<TaskType>()).TaskTypeId, ActionParametersJson = "{}", IsEnabled = true });
         Assert.Equal(["ACTION_NOT_AUTOMATIC"], (await policies.List(rule.RuleId, default)).Single(v => v.EventPriority == "CRITICAL").Issues);
         h.Store.Values.Add(new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = policy.PolicyId, ActionType = "CREATE_OPERATIONAL_TASK", ConditionJson = "{\"alert_level\":\"CRITICAL\"}",
-            ExecutionMode = "AUTOMATIC", ActionParametersJson = "{\"taskTypeCode\":\"TT-01\"}", IsEnabled = true });
+            ExecutionMode = "AUTOMATIC", TaskTypeId = Assert.Single(h.Store.Values.OfType<TaskType>()).TaskTypeId, ActionParametersJson = "{}", IsEnabled = true });
         Assert.Equal(["ACTION_AMBIGUOUS"], (await policies.List(rule.RuleId, default)).Single(v => v.EventPriority == "CRITICAL").Issues);
     }
 
@@ -420,7 +421,7 @@ public sealed class ResponsePolicyTests
         var h = World();
         var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());
         h.Store.Values.Add(new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = Assert.Single(h.Store.Values.OfType<SlaPolicy>()).PolicyId,
-            ConditionJson = condition, ActionType = "CREATE_OPERATIONAL_TASK", ExecutionMode = "AUTOMATIC", ActionParametersJson = "{\"taskTypeCode\":\"TT-01\"}", IsEnabled = true });
+            ConditionJson = condition, ActionType = "CREATE_OPERATIONAL_TASK", ExecutionMode = "AUTOMATIC", TaskTypeId = Assert.Single(h.Store.Values.OfType<TaskType>()).TaskTypeId, ActionParametersJson = "{}", IsEnabled = true });
 
         Assert.All(await new OperationalResponsePolicies(h.Store, new MonitoringSetupTests.User("ADMIN")).List(rule.RuleId, default), view =>
         {
@@ -445,9 +446,9 @@ public sealed class ResponsePolicyTests
     [Theory]
     [InlineData(null)]
     [InlineData("{}")]
-    [InlineData("{\"taskTypeCode\":\"   \"}")]
+    [InlineData("{\"taskTypeCode\":\"TT-01\"}")]
     [InlineData("not-json")]
-    public async Task CriticalReadinessRequiresExplicitTaskTypeInParameters(string? parameters)
+    public async Task CriticalReadinessRequiresAnExplicitTaskTypeReference(string? parameters)
     {
         var h = World();
         var rule = Assert.Single(h.Store.Values.OfType<MonitoringRule>());

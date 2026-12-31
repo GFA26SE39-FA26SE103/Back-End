@@ -128,8 +128,8 @@ public sealed class OperationalSlaPolicyTests
             IsEnabled = true, ActionType = action.ActionType, ExecutionMode = "AUTOMATIC", ConditionJson = action.ConditionJson });
         if (problem == "approval-required") action.ExecutionMode = "APPROVAL_REQUIRED";
         if (problem == "wrong-action") action.ActionType = "NOTIFY_OPERATOR";
-        if (problem == "missing-task-type") action.ActionParametersJson = "{}";
-        if (problem == "oversized-instructions") action.ActionParametersJson = JsonSerializer.Serialize(new { taskTypeCode = "TT-01", instructions = new string('x', 4001) });
+        if (problem == "missing-task-type") action.TaskTypeId = null;
+        if (problem == "oversized-instructions") action.ActionParametersJson = JsonSerializer.Serialize(new { instructions = new string('x', 4001) });
         await w.Dispatch.Raised(w.Event, null, default);
         await w.Dispatch.Raised(w.Event, "CRITICAL", default);
         Assert.Empty(w.Store.Values.OfType<WorkTask>());
@@ -158,7 +158,7 @@ public sealed class OperationalSlaPolicyTests
             Store.Values.AddRange([zone, config, type, rule, Policy, role, new UserAccount { UserId = Guid.NewGuid(), RoleId = role.RoleId, Status = "ACTIVE" },
                 new TaskType { TaskTypeId = taskTypeId, Code = "TT-01" },
                 new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = Policy.PolicyId, IsEnabled = true, ExecutionMode = "AUTOMATIC", ActionType = "NOTIFY_OPERATOR", ConditionJson = "{\"alert_level\":\"WARNING\"}" },
-                new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = Policy.PolicyId, IsEnabled = true, ExecutionMode = "AUTOMATIC", ActionType = "CREATE_OPERATIONAL_TASK", ConditionJson = "{\"alert_level\":\"CRITICAL\"}", ActionParametersJson = "{\"taskTypeCode\":\"TT-01\"}" }]);
+                new SlaPolicyAction { ActionId = Guid.NewGuid(), PolicyId = Policy.PolicyId, IsEnabled = true, ExecutionMode = "AUTOMATIC", ActionType = "CREATE_OPERATIONAL_TASK", ConditionJson = "{\"alert_level\":\"CRITICAL\"}", TaskTypeId = taskTypeId, ActionParametersJson = "{}" }]);
             var notifier = new TaskNotifier(Store, Clock);
             Dispatch = new TaskDispatch(Store, new StaffRoster(Store, new StoreCalendar(StoreCalendar.Zone(null))), notifier,
                 new TaskVerification(Store, Clock, notifier), Clock, new Schema());

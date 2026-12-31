@@ -44,10 +44,10 @@ public sealed class TaskPersistenceMappingTests
         var store = new EfSetupStore(db, clock);
         var action = new DomainAction
         {
-            ActionId = Guid.NewGuid(), PolicyId = Guid.NewGuid(), TargetRoleId = Guid.NewGuid(),
+            ActionId = Guid.NewGuid(), PolicyId = Guid.NewGuid(), TargetRoleId = Guid.NewGuid(), TaskTypeId = Guid.NewGuid(),
             ActionType = "CREATE_OPERATIONAL_TASK", ExecutionMode = "AUTOMATIC", IsEnabled = true,
             ConditionJson = """{"alert_level":"CRITICAL"}""",
-            ActionParametersJson = """{"title":"Clear the queue","taskTypeCode":"TT-01"}"""
+            ActionParametersJson = """{"title":"Clear the queue"}"""
         };
 
         await store.Add(action);
@@ -55,12 +55,14 @@ public sealed class TaskPersistenceMappingTests
         Assert.Equal(action.ActionId, row.ActionId);
         Assert.Equal(action.PolicyId, row.PolicyId);
         Assert.Equal(action.TargetRoleId, row.TargetRoleId);
+        Assert.Equal(action.TaskTypeId, row.TaskTypeId);
         Assert.Equal(action.ConditionJson, row.ConditionJson);
         Assert.Equal(action.ActionParametersJson, row.ActionParametersJson);
         var loaded = Assert.IsType<DomainAction>(await store.Find<DomainAction>(action.ActionId));
         Assert.Equal(action.ActionId, loaded.ActionId);
         Assert.Equal(action.PolicyId, loaded.PolicyId);
         Assert.Equal(action.TargetRoleId, loaded.TargetRoleId);
+        Assert.Equal(action.TaskTypeId, loaded.TaskTypeId);
         Assert.Equal(action.ConditionJson, loaded.ConditionJson);
         Assert.Equal(action.ActionParametersJson, loaded.ActionParametersJson);
         Assert.Equal(("CREATE_OPERATIONAL_TASK", "AUTOMATIC", true), (loaded.ActionType, loaded.ExecutionMode, loaded.IsEnabled));
@@ -68,6 +70,27 @@ public sealed class TaskPersistenceMappingTests
         Assert.Equal(DateTimeKind.Utc, loaded.CreatedAt.Kind);
         Assert.Equal(clock.UtcNow, loaded.UpdatedAt);
         Assert.Equal(DateTimeKind.Utc, loaded.UpdatedAt.Kind);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task StaffReportTaskTypesUseTheV35Table()
+    {
+        using var db = Context();
+        var store = new EfSetupStore(db, new Clock());
+        var reportId = Guid.NewGuid();
+        var link = new Supermarket.Domain.StaffReportTaskType { ReportId = reportId, TaskTypeId = Guid.NewGuid() };
+        await store.Add(link);
+        await store.Add(new Supermarket.Domain.StaffReportTaskType { ReportId = reportId, TaskTypeId = Guid.NewGuid() });
+
+        var rows = db.ChangeTracker.Entries<Supermarket.Infrastructure.Persistence.Scaffolded.StaffReportTaskType>().Select(e => e.Entity).ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Contains(rows, r => r.ReportId == link.ReportId && r.TaskTypeId == link.TaskTypeId);
+        var entity = db.Model.FindEntityType(typeof(Supermarket.Infrastructure.Persistence.Scaffolded.StaffReportTaskType))!;
+        Assert.Equal("StaffReportTaskType", entity.GetTableName());
+        Assert.Equal(["report_id", "task_type_id"], entity.FindPrimaryKey()!.Properties.Select(p => p.GetColumnName()));
+        var action = db.Model.FindEntityType(typeof(SlapolicyAction))!;
+        Assert.Equal("task_type_id", action.FindProperty("TaskTypeId")!.GetColumnName());
+        Assert.Single(action.GetForeignKeys(), f => f.PrincipalEntityType.ClrType == typeof(Supermarket.Infrastructure.Persistence.Scaffolded.TaskType));
     }
 
     [Fact]
