@@ -26,7 +26,7 @@ Updated: **2026-12-31**. Update this section with every feature or decision, in 
 
 **Demo data on `FA26SE103` (production)**
 
-- The team resets it often with `Database/Demo/FA26SE103_Database_Initial_Schema.sql`, which deletes everything. Pull Database first: a copy from before V33 removes `max_wait_seconds`, and the customer figures then show no data; one from before V35 stops this Backend from creating Tasks and saving Staff Reports, and average wait shows no data. Then run `FA26SE103_Manager_TopUp.sql` to fill the days up to yesterday and add Tasks with SLA. It can be rerun. The seed gives every monitored Zone a sample area scaled from the map, not measured, and Congestion thresholds 0.5/1.0 people per m² (exits 0.4/0.8), still in draft; set the real camera floor area before activating. Last reset on `FA26SE103`: 2026-12-31.
+- The team resets it often with `Database/Demo/FA26SE103_Database_Initial_Schema.sql`, which deletes everything. Pull Database first: a copy from before V33 removes `max_wait_seconds`, and the customer figures then show no data; one from before V35 stops this Backend from creating Tasks and saving Staff Reports, and average wait shows no data. This one file is enough: it includes the Manager top-up and the V34 heatmap settings. Run `FA26SE103_Manager_TopUp.sql` alone only to fill later days without a reset; keep both copies equal. The seed gives every monitored Zone a sample area scaled from the map, not measured, and Congestion thresholds 0.5/1.0 people per m² (exits 0.4/0.8), still in draft; set the real camera floor area before activating. Last reset on `FA26SE103`: 2026-12-31.
 - Seeded history is synthetic; say so in the demo. `FA26SE103_Dev` was behind V17–V33 when checked on 2026-12-31.
 
 **Open before the defense**
