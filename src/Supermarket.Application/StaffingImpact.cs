@@ -118,7 +118,9 @@ public sealed partial class RecommendationWork
         var prior = At(baseline, previous);
         static bool Verified(ShiftAssignment[] rows, DateTime time) => rows.Length > 0
             && rows.All(a => a.CheckInAt <= time && a.CheckOutAt >= time.AddHours(1));
-        if (!Verified(prior, previous) || !Verified(current, start)
+        // A counter with nobody rostered before is the gap a Cashier target closes, not missing attendance data.
+        var uncovered = prior.Length == 0 && specialty?.Code is ("SPC-01" or "CASHIER") && roster.Any(a => a.WorkDate == baseline);
+        if (!uncovered && !Verified(prior, previous) || !Verified(current, start)
             || prior.Concat(current).Any(a => staff.GetValueOrDefault(a.UserId)?.SpecialtyId is null))
             return result with { Reason = "Attendance not verified" };
         var before = Count(prior, target.SpecialtyId);

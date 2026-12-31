@@ -26,11 +26,38 @@ An occurrence is a distinct, non-empty persisted Event ID or Incident ID. Repeat
 
 The selected period is 1–93 inclusive store-local calendar days, through today. Eligible Events are cleared Long Queue, Excessive Wait, Checkout Capacity or Congestion records in an active Zone. Eligible Incidents exclude dismissed records. Store activity uses identified live-camera records and Staff-reported/manual Incidents; recorded demo video and unknown sources are excluded. The compatibility API retains a separate recorded-video scope. Existing source, store and authorization checks remain in force.
 
-Groups rank by qualification, `HIGH` priority, critical count, record count, then affected-day count. Counts remain complete while supporting-record previews are limited to 100 per group. The summary shows up to 20 groups; AI reviews up to eight qualifying groups. Qualification permits review, but does not guarantee useful AI advice. Provider failure or unsupported advice retains the factual summary.
+Groups rank by qualification, `HIGH` priority, critical count, record count, then affected-day count. Counts remain complete while supporting-record previews are limited to 100 per group. The summary shows up to 20 groups; AI reviews up to eight qualifying groups. Qualification permits review, but does not guarantee useful AI advice. Provider failure or unsupported advice keeps the factual summary and uses standard wording.
 
-The Manager reads the problem, counts and original records, then accepts, defers or declines the proposed improvement. Evidence supports severity, duration or repetition; causes remain hypotheses to verify. Acceptance records the decision and audit only. It creates no Task, sends no Operator handoff and changes no shift or SLA policy. Accept rechecks the saved evidence; missing or changed evidence returns a conflict without an acceptance audit.
+## Action, decision and follow-up
 
-New analyses save evidence version `historical-pattern-v5` and advice version `manager-prevention-v9` in the existing Recommendation JSON. Old v1–v4 snapshots remain readable and are revalidated using their saved rule, including their historical date/hour grouping. They are not reused as current advice. No database migration, backfill, shared-data reset or release tag is required.
+`RecommendationPlaybook` chooses one action from saved facts. AI only writes the title and description for that action.
+
+| Problem | Action |
+|---|---|
+| Checkout, counter empty in at least half of the Events with a reading, mostly nobody scheduled | `ADD_CASHIER` |
+| Checkout, counter empty although staff were scheduled, or attendance unknown | `CHECK_COUNTER` |
+| Checkout, Floor Staff already improved the same problem | `ADD_FLOOR_STAFF` |
+| Checkout attended, paired neighbouring queue at least 2 people shorter | `REDIRECT_QUEUE` |
+| Checkout attended, no better neighbour, repeated hour | `ADD_FLOOR_STAFF` |
+| Congestion | `CHANGE_LAYOUT`, or `ADD_FLOOR_STAFF` if that already worked |
+| Incident | Equipment: `ARRANGE_MAINTENANCE`. Obstruction: `CHANGE_LAYOUT`. Others: `CHECK_MORE_OFTEN` |
+
+Attendance comes from `openingCheckout` in the Event metadata: the counter reading when the Event opened. The most common Incident title is shown to the Manager and used in standard wording, but is not sent to AI. If AI fails or omits a candidate, standard wording is saved and AI rewrites it on a later analysis.
+
+Accept saves `actionPlan` with the action (the Manager may pick another; `OTHER` needs a note) and a review day after 7–60 complete days, 14 by default. The follow-up counts eligible records of the same type and Zone (and hour, if repeated) over equal numbers of complete days before and after the accept day.
+
+| Status | Meaning |
+|---|---|
+| `WAITING` | Review day not reached. The problem is not suggested again |
+| `IMPROVED` | At least 20% fewer records |
+| `STILL_HAPPENING` | Otherwise. Suggested again with the previous action and counts |
+| `INSUFFICIENT` | Events only: live camera data on fewer than 80% of the days in either period |
+
+It is a comparison, not proof that the action caused the change. A staffing plan uses its own roster and queue comparison instead. A declined problem stays hidden in every period until it has its first critical record, or at least 3 records in the last 7 days and twice the weekly rate at the time of the decision.
+
+The Manager reads the problem, counts and original records, then accepts, defers or declines the proposed improvement. Evidence supports severity, duration or repetition; causes remain hypotheses to verify. Acceptance records the decision, action, review day and audit only. It creates no Task, sends no Operator handoff and changes no shift or SLA policy. Accept rechecks the saved evidence; missing or changed evidence returns a conflict without an acceptance audit.
+
+New analyses save evidence version `historical-pattern-v5` and advice version `manager-prevention-v10` in the existing Recommendation JSON. Old v1–v4 snapshots remain readable and are revalidated using their saved rule, including their historical date/hour grouping. They are not reused as current advice. No database migration, backfill, shared-data reset or release tag is required.
 
 Automated proof: `ManagerRecommendationTests` covers single critical, prolonged and short Events, repeated hours, surges, same-day and mixed-hour groups, duplicate/missing IDs, type/Zone/source separation, eligibility exclusions, ranking, acceptance, archived evidence and uncapped counts. `RecommendationModelTests` checks the prompt contract. Frontend tests cover same-day analysis and review links. Run results are recorded in [VALIDATION.md](VALIDATION.md) and the authorized RP5 Unit Test matrix; these isolated checks do not call the live AI provider or modify the shared database.
 

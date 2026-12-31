@@ -496,7 +496,7 @@ public sealed class ManagerRecommendationTests
     [InlineData("RECOMMENDATION_AI_UNAVAILABLE")]
     [InlineData("RECOMMENDATION_AI_INVALID_RESPONSE")]
     [InlineData("RECOMMENDATION_AI_NOT_CONFIGURED")]
-    public async Task ProviderFailureKeepsTheAuthoritativeSummaryWithoutSavingAdvice(string code)
+    public async Task ProviderFailureFallsBackToStandardWordingUntilAiReturns(string code)
     {
         var world = new World(); world.History.Serious = true;
         for (var day = 1; day <= 2; day++)
@@ -509,9 +509,15 @@ public sealed class ManagerRecommendationTests
         Assert.Equal(2, result.Summary!.Events.Eligible);
         Assert.Single(result.Summary.Groups);
         Assert.Equal(2, result.Summary.Groups[0].Records.Length);
-        Assert.Empty(result.Recommendations);
-        Assert.Equal(world.SeededCount, world.Store.Values.Count);
+        var standard = Assert.Single(result.Recommendations);
+        Assert.Equal("CHECK_COUNTER", standard.Context!.Action);
+        Assert.StartsWith("Check Checkout", standard.Title);
         Assert.DoesNotContain("private provider detail", JsonSerializer.Serialize(result));
+        world.Model.OnDraft = _ => new("test-model", [new(0, "Written by AI", "Check the counter at noon.")]);
+        var rewritten = await Analyze(manager, new());
+        Assert.Null(rewritten.Reason);
+        Assert.Equal((standard.RecommendationId, "Written by AI", "test-model"), Assert.Single(rewritten.Recommendations) is var row
+            ? (row.RecommendationId, row.Title, row.HistoricalModel) : default);
     }
 
     [Fact]
@@ -532,7 +538,7 @@ public sealed class ManagerRecommendationTests
         var changed = await Analyze(manager, new());
         Assert.Equal("EVIDENCE_CHANGED", changed.Reason);
         Assert.NotNull(changed.Summary);
-        Assert.Equal(world.SeededCount, world.Store.Values.Count);
+        Assert.DoesNotContain(world.Store.Values.OfType<Recommendation>(), row => row.Title == "Review queue");
     }
 
     [Fact]
@@ -1118,14 +1124,140 @@ public sealed class ManagerRecommendationTests
         var path = $"{Route}/{rec.RecommendationId}";
         var request = new StaffingApproval(shift.ShiftId, shift.WeekStart, zone.ZoneId, support.SpecialtyId, 1);
         var options = await manager.GetFromJsonAsync<StaffingOption[]>(Route + "/staffing-options");
-        Assert.Equal(support.SpecialtyId, Assert.Single(options!).SpecialtyId);
+        Assert.Equal([(cashier.SpecialtyId, 1), (support.SpecialtyId, null)], options!.Select(o => (o.SpecialtyId, o.Capacity)));
         Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
         (await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED"))).EnsureSuccessStatusCode();
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing", request with { SpecialtyId = cashier.SpecialtyId })).StatusCode);
-        (await manager.PostAsJsonAsync(path + "/staffing", request)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing", request with { SpecialtyId = cashier.SpecialtyId, RequiredStaff = 2 })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/staffing",
+            request with { WorkDates = [shift.WeekStart, shift.WeekStart.AddDays(7)] })).StatusCode);
+        Assert.Empty(world.Store.Values.OfType<StaffingRequirement>());
+        (await manager.PostAsJsonAsync(path + "/staffing", request with { WorkDates = [shift.WeekStart, shift.WeekStart.AddDays(2)] })).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await manager.PostAsJsonAsync(path + "/staffing", request)).StatusCode);
-        Assert.Single(world.Store.Values.OfType<StaffingRequirement>());
+        Assert.Equal([shift.WeekStart, shift.WeekStart.AddDays(2)], world.Store.Values.OfType<StaffingRequirement>().Select(x => x.WorkDate));
         Assert.Empty(world.Store.Values.OfType<ShiftAssignment>());
+    }
+
+    private static HistoricalRecordSample Queue(World world, int daysAgo, int? staffed) => new(world.Event.ZoneId, "Checkout", "LONG_QUEUE", "Queue",
+        Now.AddDays(-daysAgo), Guid.NewGuid(), SourceMetadata: staffed is null ? """{"videoSourceType":"LIVE"}"""
+            : $$$"""{"videoSourceType":"LIVE","openingCheckout":{"queueCount":4,"staffedCounterCount":{{{staffed}}}}}""");
+
+    [Theory]
+    [InlineData(0, "ADD_CASHIER")]
+    [InlineData(1, "ADD_FLOOR_STAFF")]
+    [InlineData(null, "CHECK_COUNTER")]
+    public async Task CounterAttendanceDecidesTheCheckoutAction(int? staffed, string action)
+    {
+        var world = new World();
+        foreach (var day in new[] { 1, 2, 3 }) world.History.Rows.Add(Queue(world, day, staffed));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var item = Assert.Single((await Analyze(manager, new())).Recommendations);
+        Assert.Equal(action, item.Context!.Action);
+        Assert.Equal(action, Assert.Single(world.Model.HistoricalSignals).Action);
+        Assert.Contains(action, item.Actions!);
+        Assert.Equal(staffed is null ? null : new CounterCoverage(staffed == 0 ? 3 : 0, 3), item.Context.Counter);
+    }
+
+    [Fact]
+    public async Task IncidentTitleNamesTheProblemWithoutLeavingTheSystem()
+    {
+        var world = new World();
+        foreach (var day in new[] { 1, 2, 3 })
+            world.History.Incidents.Add(new(world.Event.ZoneId, "Frozen Foods", "EQUIPMENT_MALFUNCTION", "Equipment", Now.AddDays(-day), Guid.NewGuid(),
+                SourceKind: "STAFF_REPORT", Title: "Freezer temperature alarm"));
+        world.Model.OnDraft = signals =>
+        {
+            Assert.DoesNotContain("Freezer", JsonSerializer.Serialize(signals));
+            throw new Supermarket.Application.ApplicationException("RECOMMENDATION_AI_UNAVAILABLE", "down", 503);
+        };
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var item = Assert.Single((await Analyze(manager, new())).Recommendations);
+        Assert.Equal("ARRANGE_MAINTENANCE", item.Context!.Action);
+        Assert.Equal(new MainIssue("Freezer temperature alarm", 3), item.Context.MainIssue);
+        Assert.Contains("Freezer temperature alarm", item.Description);
+    }
+
+    [Fact]
+    public async Task DeclinedIssueStaysHiddenInEveryPeriodUntilItGetsWorse()
+    {
+        var world = new World();
+        HistoricalRecordSample Spill(double daysAgo) => new(world.Event.ZoneId, "Aisle", "SPILL", "Spill", Now.AddDays(-daysAgo), Guid.NewGuid(), SourceKind: "STAFF_REPORT");
+        foreach (var day in new[] { 1, 2, 3 }) world.History.Incidents.Add(Spill(day));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var item = Assert.Single((await Analyze(manager, new())).Recommendations);
+        (await manager.PostAsJsonAsync($"{Route}/{item.RecommendationId}/decision", new RecommendationDecision("DISMISSED", "Not applicable"))).EnsureSuccessStatusCode();
+        var today = DateOnly.FromDateTime(Now.AddHours(7));
+        var wider = await Analyze(manager, new(today.AddDays(-29), today));
+        Assert.Equal("ALL_DECLINED", wider.Reason);
+        Assert.Empty(wider.Recommendations);
+        Assert.Single(wider.Summary!.Groups);
+
+        // Same rate as before is not worse; twice the weekly rate after the decision is.
+        var row = world.Store.Values.OfType<Recommendation>().Single(x => x.RecommendationId == item.RecommendationId);
+        row.ReviewedAt = Now.AddDays(-4);
+        Assert.Equal("ALL_DECLINED", (await Analyze(manager, new())).Reason);
+        foreach (var hour in new[] { .1, .2, .3, .4 }) world.History.Incidents.Add(Spill(hour));
+        Assert.NotEqual(item.RecommendationId, Assert.Single((await Analyze(manager, new())).Recommendations).RecommendationId);
+    }
+
+    [Theory]
+    [InlineData(1, "IMPROVED")]
+    [InlineData(5, "STILL_HAPPENING")]
+    public async Task AcceptedActionIsComparedAfterItsReviewDayAndFailedOnesComeBack(int after, string status)
+    {
+        var world = new World();
+        HistoricalRecordSample Alarm(int daysAgo) => new(world.Event.ZoneId, "Frozen Foods", "EQUIPMENT_MALFUNCTION", "Equipment",
+            Now.AddDays(-daysAgo), Guid.NewGuid(), SourceKind: "STAFF_REPORT");
+        // Accepted eight days ago, reviewed today: seven complete days on each side.
+        foreach (var day in new[] { 9, 10, 11, 12, 13 }) world.History.Incidents.Add(Alarm(day));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var today = DateOnly.FromDateTime(Now.AddHours(7));
+        var item = Assert.Single((await Analyze(manager, new(today.AddDays(-20), today))).Recommendations);
+        var path = $"{Route}/{item.RecommendationId}";
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/decision",
+            new RecommendationDecision("ACCEPTED", null, "ADD_CASHIER"))).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await manager.PostAsJsonAsync(path + "/decision",
+            new RecommendationDecision("ACCEPTED", null, "OTHER"))).StatusCode);
+        var accepted = await (await manager.PostAsJsonAsync(path + "/decision",
+            new RecommendationDecision("ACCEPTED", null, "ARRANGE_MAINTENANCE", 7))).Content.ReadFromJsonAsync<RecommendationView>();
+        Assert.Equal(new FollowUp("ARRANGE_MAINTENANCE", today.AddDays(8), "WAITING", 0), accepted!.FollowUp);
+        Assert.Equal(item.RecommendationId, Assert.Single((await Analyze(manager, new(today.AddDays(-20), today))).Recommendations).RecommendationId);
+
+        var row = world.Store.Values.OfType<Recommendation>().Single(x => x.RecommendationId == item.RecommendationId);
+        row.ReviewedAt = Now.AddDays(-8);
+        row.GeneratedAt = Now.AddDays(-8);
+        row.SupportingDataJson = row.SupportingDataJson!.Replace(today.AddDays(8).ToString("yyyy-MM-dd"), today.ToString("yyyy-MM-dd"));
+        for (var day = 1; day <= after; day++) world.History.Incidents.Add(Alarm(day));
+        var detail = await manager.GetFromJsonAsync<RecommendationView>(path);
+        Assert.Equal(new FollowUp("ARRANGE_MAINTENANCE", today, status, 7, 5, after), detail!.FollowUp);
+
+        var next = Assert.Single((await Analyze(manager, new(today.AddDays(-20), today))).Recommendations);
+        Assert.Equal(status == "IMPROVED", next.RecommendationId == item.RecommendationId);
+        if (status == "STILL_HAPPENING") Assert.Equal(detail.FollowUp, next.Context!.Previous);
+        Assert.DoesNotContain(world.Store.Values, value => value is WorkTask or ShiftAssignment);
+    }
+
+    [Fact]
+    public async Task FewerEventsWithoutCameraDataIsNotAnImprovement()
+    {
+        var world = new World();
+        foreach (var day in new[] { 9, 10, 11 }) world.History.Rows.Add(Queue(world, day, 1));
+        await using var factory = world.Factory();
+        using var manager = ManagerClient(factory);
+        var today = DateOnly.FromDateTime(Now.AddHours(7));
+        var item = Assert.Single((await Analyze(manager, new(today.AddDays(-20), today))).Recommendations);
+        var path = $"{Route}/{item.RecommendationId}";
+        (await manager.PostAsJsonAsync(path + "/decision", new RecommendationDecision("ACCEPTED", null, "CHECK_COUNTER", 7))).EnsureSuccessStatusCode();
+        var row = world.Store.Values.OfType<Recommendation>().Single(x => x.RecommendationId == item.RecommendationId);
+        row.ReviewedAt = Now.AddDays(-8);
+        row.SupportingDataJson = row.SupportingDataJson!.Replace(today.AddDays(8).ToString("yyyy-MM-dd"), today.ToString("yyyy-MM-dd"));
+        Assert.Equal("INSUFFICIENT", (await manager.GetFromJsonAsync<RecommendationView>(path))!.FollowUp!.Status);
+        world.History.Samples = Enumerable.Range(1, 15).Where(day => day != 8).Select(day => new TrafficSample(world.Event.ZoneId, "Checkout",
+            Now.AddDays(-day), 300, 300, 300, Guid.NewGuid(), "c")).ToArray();
+        Assert.Equal(new FollowUp("CHECK_COUNTER", today, "IMPROVED", 7, 3, 0), (await manager.GetFromJsonAsync<RecommendationView>(path))!.FollowUp);
     }
 
     [Fact]
@@ -1267,6 +1399,8 @@ public sealed class ManagerRecommendationTests
         public List<HistoricalRecordSample> Incidents { get; } = [];
         /// <summary>Makes every record critical, for tests about what happens after a group qualifies.</summary>
         public bool Serious;
+        public TrafficSample[] Samples = [];
+        public Task<IReadOnlyList<TrafficSample>> Traffic(Guid zone, AnalyticsWindow window, CancellationToken ct) => Task.FromResult<IReadOnlyList<TrafficSample>>(Samples);
 
         public IAsyncEnumerable<HistoricalRecordSample> ClearedEvents(Guid supermarketId, AnalyticsWindow window) => Filter(Rows, window);
         public IAsyncEnumerable<HistoricalRecordSample> RecordedIncidents(Guid supermarketId, AnalyticsWindow window) => Filter(Incidents, window);

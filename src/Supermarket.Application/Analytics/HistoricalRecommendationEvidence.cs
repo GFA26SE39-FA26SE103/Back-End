@@ -6,7 +6,8 @@ namespace Supermarket.Application;
 
 public sealed record HistoricalRecordSample(Guid ZoneId, string ZoneName, string TypeCode, string TypeName, DateTime RecordedAt,
     Guid RecordId = default, string Status = "CLEARED", bool Eligible = true, string SourceKind = "LIVE", string? SourceMetadata = null,
-    string? Priority = null, DateTime? ClearedAt = null, string? IncidentSla = null);
+    string? Priority = null, DateTime? ClearedAt = null, string? IncidentSla = null,
+    string? Title = null, bool? Attended = null, int LocalHour = 0);
 
 public sealed record HistoricalRecommendationQuery(DateOnly? From = null, DateOnly? To = null, Guid? ZoneId = null, string? Source = null,
     string? DataScope = null);
@@ -24,6 +25,7 @@ public sealed record HistoricalSourceRecord(Guid RecordId, string Source, string
     DateTime RecordedAt, string Status, string SourceKind);
 public sealed record HistoricalAnalysisGroup(HistoricalRecommendationEvidence Evidence, HistoricalSourceRecord[] Records, bool Recurring)
 {
+    internal HistoricalRecordSample[] Rows { get; init; } = [];
     public bool Actionable => Evidence.Assessment is { } assessment ? assessment.Trigger != "MONITOR" : Recurring;
 }
 public sealed record HistoricalSourceTotals(int Total, int Eligible);
@@ -101,7 +103,7 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
                 var local = Local(item.RecordedAt);
                 var key = (kind, item.ZoneId, item.TypeCode, legacy && kind == Events ? local.Hour : (int?)null);
                 if (!groups.TryGetValue(key, out var rows)) groups.Add(key, rows = []);
-                rows.Add(item with { SourceKind = origin, SourceMetadata = null });
+                rows.Add(item with { SourceKind = origin, SourceMetadata = null, Attended = CounterAttended(item.SourceMetadata), LocalHour = local.Hour });
             }
         }
         var result = groups.Select(pair =>
@@ -120,7 +122,7 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
             return new HistoricalAnalysisGroup(evidence, rows.OrderByDescending(row => row.RecordedAt).ThenBy(row => row.RecordId).Take(100)
                 .Select(row => new HistoricalSourceRecord(row.RecordId, pair.Key.Source, row.TypeName, row.ZoneName,
                     DateTime.SpecifyKind(row.RecordedAt, DateTimeKind.Utc), row.Status, row.SourceKind)).ToArray(),
-                legacy ? days >= 2 : rows.Count >= 2);
+                legacy ? days >= 2 : rows.Count >= 2) { Rows = rows.ToArray() };
         }).OrderByDescending(group => group.Actionable)
             .ThenByDescending(group => group.Evidence.Assessment?.Priority == "HIGH")
             .ThenByDescending(group => group.Evidence.Assessment?.CriticalCount)
@@ -133,6 +135,26 @@ public sealed class HistoricalRecommendationReader(IHistoricalRecommendationQuer
             new(eventTotal, eventEligible), new(incidentTotal, incidentEligible), excludedRecorded, excludedUnknown,
             result.Count(group => group.Recurring), result.Take(20).ToArray(), result.Count(group => group.Actionable));
         return new(summary, result);
+    }
+
+    /// <summary>Every eligible record time of one problem, counted under the same rules as the analysis.</summary>
+    internal async Task<DateTime[]> Times(Guid supermarketId, AnalyticsWindow window, HistoricalRecommendationEvidence pattern, CancellationToken ct) =>
+        (await Analyze(supermarketId, window, pattern.Source, pattern.DataScope, ct)).Groups
+            .Where(group => group.Evidence.ZoneId == pattern.ZoneId && group.Evidence.EventType == pattern.EventType)
+            .SelectMany(group => group.Rows).Select(row => row.RecordedAt).ToArray();
+
+    /// <summary>Whether someone was at the counter when a checkout Event opened. Null when that was not recorded.</summary>
+    public static bool? CounterAttended(string? metadata)
+    {
+        if (metadata is null) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(metadata);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(OperationalEventEvidence.OpeningCheckout, out var opening)
+                && opening.ValueKind == JsonValueKind.Object && opening.TryGetProperty("staffedCounterCount", out var staffed)
+                && staffed.ValueKind == JsonValueKind.Number && staffed.TryGetInt32(out var count) ? count > 0 : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private DateTime Local(DateTime value) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(value, DateTimeKind.Utc), calendar.TimeZone);

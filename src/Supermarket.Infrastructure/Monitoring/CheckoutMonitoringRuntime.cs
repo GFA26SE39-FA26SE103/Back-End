@@ -157,7 +157,10 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
                     else
                     {
                         var parameters = CheckoutRuleParameters.Parse(rule.ParametersJson);
-                        value = metric.QueueCount < parameters.MinQueue ? 0m
+                        // With one attended counter, people per staffed counter is the queue itself, which Long Queue already covers.
+                        var coveredByQueueRule = counters.Length == 1 && metric.StaffedCounterCount == 1
+                            && job.Rules.Any(r => r.Mode == MonitoringPolicy.CheckoutQueueMode);
+                        value = metric.QueueCount < parameters.MinQueue || coveredByQueueRule ? 0m
                             : metric.NoStaffedCapacity ? parameters.NoStaffedAlertLevel == "CRITICAL" ? rule.CriticalThreshold : rule.WarningThreshold
                             : decimal.Round(metric.QueuePerStaffedCounter!.Value, 4);
                     }

@@ -26,6 +26,24 @@ public sealed class OperationalEventEvidence(ISetupStore store, ICurrentUser use
         catch (Exception error) when (error is JsonException or InvalidOperationException) { return []; }
     }
 
+    /// <summary>Checkout readings when the Event opened. Later writes, including the clearing one, describe a queue that has already gone.</summary>
+    public const string OpeningCheckout = "openingCheckout";
+
+    public static string KeepOpeningCheckout(string? previous, string current)
+    {
+        var root = JsonNode.Parse(current)!.AsObject();
+        if (root["checkout"] is not JsonObject checkout) return current;
+        JsonNode? opening = null;
+        if (previous is null)
+            opening = new JsonObject { ["queueCount"] = checkout["queueCount"]?.DeepClone(), ["staffedCounterCount"] = checkout["staffedCounterCount"]?.DeepClone() };
+        else
+            try { opening = (JsonNode.Parse(previous) as JsonObject)?[OpeningCheckout]?.DeepClone(); }
+            catch (JsonException) { }
+        if (opening is null) return current;
+        root[OpeningCheckout] = opening;
+        return root.ToJsonString(Json);
+    }
+
     public static string Preserve(string? previous, string current)
     {
         var frames = Read(previous);

@@ -37,6 +37,7 @@ public sealed class MonitoringIncidentWriter(ISetupStore store,IMonitoringSnapsh
 
             var active=(await store.List<OperationalEvent>(e=>e.RuleId==rule.RuleId && e.ZoneId==zone.ZoneId && e.ClearedAt==null,ct)).SingleOrDefault();
             metadata=OperationalEventEvidence.Preserve(active?.MetadataJson,metadata);
+            metadata=OperationalEventEvidence.KeepOpeningCheckout(active?.MetadataJson,metadata);
             EnsureEvidenceFresh(command);
             if(active is not null && AlreadyApplied(active,batch))
                 return new(true,false,true,null,"IDEMPOTENT",0,active.EventId,active.Priority);

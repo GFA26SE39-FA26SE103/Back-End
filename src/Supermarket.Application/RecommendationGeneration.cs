@@ -10,7 +10,7 @@ public sealed record RecommendationSignal(string EventType, string AlertLevel, d
 public sealed record RecommendationChoice(string Action, string Confidence, string? Model = null);
 public sealed record HistoricalRecommendationSignal(int CandidateIndex, string Source, string RecordType, string ReviewAction,
     int? LocalHour, int RecordCount, int DaysWithRecords, int PeriodDays, StaffingContext? Staffing = null,
-    OperationalAssessment? Assessment = null);
+    OperationalAssessment? Assessment = null, string? Action = null, CounterCoverage? Counter = null, FollowUp? Previous = null);
 public sealed record StaffingContext(int EnabledCountersNow, int SampleSize, double MeanScheduledStaff, int SamplesWithoutSchedule,
     TrafficContext? Traffic = null, double? MeanCheckedInStaff = null, int VerifiedSamples = 0, StaffingImpact? PriorImpact = null);
 public sealed record HistoricalRecommendationDraft(int CandidateIndex, string Title, string Description);

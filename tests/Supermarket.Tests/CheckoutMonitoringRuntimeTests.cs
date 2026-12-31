@@ -108,6 +108,27 @@ public sealed class CheckoutMonitoringRuntimeTests
         Assert.Equal("CHECKOUT_OBSERVATION_STALE", world.Runtime.Get(world.ZoneId)!.IssueCode);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneAttendedCounterLeavesTheQueueToLongQueueButAnEmptyCounterStillAlerts(bool attended)
+    {
+        using var world = new World(queueRule: true) { Attended = attended };
+        for (var t = 0; t <= 18; t++) await world.Frame(t, 8);
+        var events = world.Store.Values.OfType<OperationalEvent>().ToArray();
+        Assert.Equal(attended ? 1 : 2, events.Length);
+        Assert.Equal(!attended, events.Any(e => e.RuleId == world.CapacityRuleId));
+        for (var t = 19; t <= 24; t++) await world.Frame(t, 0);
+        // The clearing write describes an empty queue; the opening reading must survive it.
+        Assert.All(events, e =>
+        {
+            Assert.Equal("CLEARED", e.Status);
+            using var data = System.Text.Json.JsonDocument.Parse(e.MetadataJson!);
+            var opening = data.RootElement.GetProperty("openingCheckout");
+            Assert.Equal((8, attended ? 1 : 0), (opening.GetProperty("queueCount").GetInt32(), opening.GetProperty("staffedCounterCount").GetInt32()));
+        });
+    }
+
     private sealed class World : IDisposable
     {
         public MonitoringSetupTests.MemoryStore Store { get; } = new();
@@ -121,7 +142,9 @@ public sealed class CheckoutMonitoringRuntimeTests
         public Snapshots Snapshots { get; }
         public Func<IServiceProvider,IncidentWriteResult,Guid,CancellationToken,Task>? Capture;
         private readonly Guid firstSession = Guid.NewGuid(), secondSession = Guid.NewGuid(), continuity = Guid.NewGuid();
-        public World(bool waiting = false)
+        public bool Attended = true;
+        public Guid CapacityRuleId { get; }
+        public World(bool waiting = false, bool queueRule = false)
         {
             var config = Guid.NewGuid(); var counter = Guid.NewGuid(); var type = Guid.NewGuid();
             Point[] roi = [new(0, 0), new(1, 0), new(0, 1)];
@@ -130,12 +153,15 @@ public sealed class CheckoutMonitoringRuntimeTests
                 waiting ? "WAITING_TIME" : "CHECKOUT_CAPACITY", waiting ? "MINUTES" : "PEOPLE_PER_STAFFED_COUNTER",
                 4, 7, 1, 10, type, waiting ? "EXCESSIVE_WAIT" : "CHECKOUT_CAPACITY", 1,
                 ParametersJson: waiting ? null : "{\"minQueue\":1,\"noStaffedAlertLevel\":\"CRITICAL\"}");
+            CapacityRuleId = rule.RuleId;
+            MonitoringRuleSnapshot[] rules = queueRule ? [rule, new(Guid.NewGuid(), null, "LONG_QUEUE", "Queue", MonitoringPolicy.CheckoutQueueMode, "PEOPLE",
+                4, 7, 1, 10, Guid.NewGuid(), "LONG_QUEUE", 1)] : [rule];
             MonitoringCameraSnapshot Camera(bool primary)
             {
                 var id = Guid.NewGuid();
                 return new(id, new CameraConnection { CameraId = id, SourceType = "LIVE", Protocol = "HTTP", StreamUri = "http://camera.test/video" },
                     primary ? "first" : "second", [], CheckoutMappings: [new(Guid.NewGuid(), id, counter, ZoneId, "Checkout", config,
-                        Clock.UtcNow, Clock.UtcNow, roi, roi, primary, .5m, [rule])]);
+                        Clock.UtcNow, Clock.UtcNow, roi, roi, primary, .5m, rules)]);
             }
             First = Camera(true); Second = Camera(false);
             var collection = new ServiceCollection();
@@ -154,7 +180,7 @@ public sealed class CheckoutMonitoringRuntimeTests
         {
             var m = camera.CheckoutMappings![0];
             return new(2, camera == First ? firstSession : secondSession, continuity, second + 1, Clock.UtcNow, second * 1000L,
-                camera.Fingerprint, [], [new(m.MappingId, m.CounterId, m.ConfigId, m.ConfigVersion, m.MappingVersion, true,
+                camera.Fingerprint, [], [new(m.MappingId, m.CounterId, m.ConfigId, m.ConfigVersion, m.MappingVersion, Attended,
                     queue, true, 600)]);
         }
         public async Task Frame(int second, int queue, bool includeSecond = true)

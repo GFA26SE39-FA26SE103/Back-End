@@ -68,5 +68,5 @@ public sealed class EfHistoricalRecommendationQueries(AppDbContext db) : IHistor
                 row.IncidentId, row.Status, row.Status != "DISMISSED",
                 row.SourceType == "STAFF_REPORT" ? "STAFF_REPORT" : row.SourceType == "MANUAL" ? "MANUAL" : "UNKNOWN",
                 row.SourceType == "AI_DETECTION"
-                    ? db.Set<IncidentDetection>().Where(d => d.IncidentId == row.IncidentId).Select(d => d.MetadataJson).FirstOrDefault() : null, null, null, row.SlaSnapshotJson));
+                    ? db.Set<IncidentDetection>().Where(d => d.IncidentId == row.IncidentId).Select(d => d.MetadataJson).FirstOrDefault() : null, null, null, row.SlaSnapshotJson, row.Title));
 }

@@ -13,7 +13,7 @@ public sealed class EfRecommendationQueries(AppDbContext db) : IRecommendationQu
         var page = await Query(supermarketId, query, now, forOperator)
             .OrderByDescending(row => row.GeneratedAt).ThenByDescending(row => row.RecommendationId)
             .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize + 1).ToArrayAsync(ct);
-        return new(page.Take(query.PageSize).Select(row => RecommendationWork.View(row, now)).ToArray(),
+        return new(page.Take(query.PageSize).Select(row => RecommendationWork.View(row, now) with { HistoricalRecords = null, Staffing = null }).ToArray(),
             query.Page, query.PageSize, page.Length > query.PageSize);
     }
 
@@ -30,7 +30,8 @@ public sealed class EfRecommendationQueries(AppDbContext db) : IRecommendationQu
                     ? RecommendationStatus.Available : row.Status,
                 GeneratedAt = row.GeneratedAt,
                 ExpiresAt = row.EventId == null && historicalTypes.Contains(row.RecommendationType) ? null : row.ExpiresAt,
-                ReviewedByUserId = row.ReviewedByUserId, ReviewedAt = row.ReviewedAt
+                ReviewedByUserId = row.ReviewedByUserId, ReviewedAt = row.ReviewedAt,
+                SupportingDataJson = row.SupportingDataJson
             });
         if (forOperator)
             rows = rows.Where(row => row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage

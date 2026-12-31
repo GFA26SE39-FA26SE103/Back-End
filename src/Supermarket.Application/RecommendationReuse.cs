@@ -6,7 +6,8 @@ public sealed record ActivePlan(Guid RecommendationId, DateOnly WorkDate, string
 
 public sealed partial class RecommendationWork
 {
-    private sealed record AdviceMatch(Recommendation Row, ActivePlan? Plan = null, bool Refresh = false, StaffingImpact[]? Impacts = null);
+    private sealed record AdviceMatch(Recommendation Row, ActivePlan? Plan = null, bool Refresh = false, StaffingImpact[]? Impacts = null,
+        bool Redraft = false, FollowUp? FollowUp = null);
 
     private static int? Peak(HistoricalRecommendationEvidence pattern) =>
         pattern.Assessment?.RepeatHour ?? pattern.LocalHour;
@@ -48,7 +49,8 @@ public sealed partial class RecommendationWork
 
     private async Task<Dictionary<HistoricalRecommendationEvidence, AdviceMatch>> ReadAiHistory(Guid supermarketId,
         HistoricalRecommendationEvidence[] patterns, Func<HistoricalRecommendationEvidence, StaffingContext?> context,
-        Dictionary<HistoricalRecommendationEvidence, HistoricalAnalysisGroup> groups, CancellationToken ct)
+        Dictionary<HistoricalRecommendationEvidence, HistoricalAnalysisGroup> groups,
+        Dictionary<HistoricalRecommendationEvidence, FollowUp> tried, CancellationToken ct)
     {
         var zoneIds = patterns.Select(pattern => pattern.ZoneId).Distinct().ToArray();
         var existing = await store.List<Recommendation>(row => row.SupermarketId == supermarketId
@@ -87,13 +89,24 @@ public sealed partial class RecommendationWork
                     && (Peak(pattern) != null || saved.Evidence.From <= pattern.To && pattern.From <= saved.Evidence.To);
                 if (row.Status == RecommendationStatus.Accepted && (relatedIssue || exact && current))
                 {
-                    reusable[pattern] = new(row, Impacts: await Impacts(row, saved.Evidence, ct));
+                    var impacts = await Impacts(row, saved.Evidence, ct);
+                    var follow = impacts.Length > 0 ? null : await Follow(row, saved.Evidence, ct);
+                    // An action in progress is not suggested twice. After its review day, a problem that is still there,
+                    // or that came back after improving, needs a new decision.
+                    if (follow is { Status: "STILL_HAPPENING" or "INSUFFICIENT" }
+                        || follow is { Status: "IMPROVED" } && pattern.From >= follow.ReviewOn)
+                    {
+                        if (follow.Status == "STILL_HAPPENING") tried[pattern] = follow;
+                        break;
+                    }
+                    reusable[pattern] = new(row, Impacts: impacts, FollowUp: follow);
                     break;
                 }
-                if (!current) continue;
-                if (exact) pending ??= new(row);
+                if (!current || row.Status == RecommendationStatus.Dismissed) continue;
+                var redraft = saved.Model == RulesModel;
+                if (exact) pending ??= new(row, Redraft: redraft);
                 else if (relatedIssue && row.Status is RecommendationStatus.Available or RecommendationStatus.Deferred)
-                    pending ??= new(row, Refresh: true);
+                    pending ??= new(row, Refresh: true, Redraft: redraft);
             }
             if (pending != null) reusable.TryAdd(pattern, pending);
         }

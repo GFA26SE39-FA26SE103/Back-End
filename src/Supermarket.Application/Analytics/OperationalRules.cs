@@ -13,8 +13,7 @@ internal static class OperationalRules
     internal static OperationalAssessment Assess(List<HistoricalRecordSample> rows, bool events,
         AnalyticsWindow window, Func<DateTime, DateTime> local, bool archivedV4 = false)
     {
-        var critical = rows.Count(r => events ? r.Priority == "CRITICAL" :
-            IncidentSlaPolicyService.ReadSnapshot(r.IncidentSla)?.PriorityCode == "CRITICAL");
+        var critical = rows.Count(r => IsCritical(r, events));
         var longest = rows.Where(r => r.ClearedAt >= r.RecordedAt).Select(r => (r.ClearedAt - r.RecordedAt)?.TotalMinutes).Max();
         // Keep short episodes in evidence, but don't use them to infer staffing demand.
         var times = rows.Where(r => !events || r.ClearedAt is null ||
@@ -50,6 +49,9 @@ internal static class OperationalRules
         return new(trigger, priority, critical, longest is null ? null : Math.Floor(longest.Value * 10) / 10,
             repeat?.Hour, repeat?.Days.Length ?? 0, recent, previous, events && repeat != null);
     }
+
+    internal static bool IsCritical(HistoricalRecordSample row, bool events) => events ? row.Priority == "CRITICAL"
+        : IncidentSlaPolicyService.ReadSnapshot(row.IncidentSla)?.PriorityCode == "CRITICAL";
 
     /// <summary>Enough distinct days in a row, each within a week of the one before.</summary>
     private static bool Repeats(DateTime[] days, int needed)

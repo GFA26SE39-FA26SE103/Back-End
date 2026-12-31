@@ -64,6 +64,9 @@ public sealed class EfOperationalEventQueries(AppDbContext db) : IOperationalEve
 
     internal static string MeasurementType(string eventTypeCode, string catalogType, string? metadata)
     {
+        // People per staffed counter has no value when nobody is at the counter, so do not show the rule limit as a ratio.
+        if (eventTypeCode == "CHECKOUT_CAPACITY" || catalogType == "CHECKOUT_CAPACITY")
+            return HistoricalRecommendationReader.CounterAttended(metadata) == false ? "CHECKOUT_UNATTENDED" : catalogType;
         if (eventTypeCode != "CONGESTION") return catalogType;
         if (string.IsNullOrEmpty(metadata)) return "UNAVAILABLE";
         try

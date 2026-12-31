@@ -2,7 +2,7 @@ using Supermarket.Domain;
 
 namespace Supermarket.Application;
 
-public sealed record StaffingApproval(Guid ShiftId, DateOnly WorkDate, Guid ZoneId, Guid SpecialtyId, int RequiredStaff);
+public sealed record StaffingApproval(Guid ShiftId, DateOnly WorkDate, Guid ZoneId, Guid SpecialtyId, int RequiredStaff, DateOnly[]? WorkDates = null);
 public sealed record StaffingChange(int RequiredStaff, int ExpectedRequiredStaff);
 public sealed record StaffingView(Guid Id, Guid RecommendationId, Guid ShiftId, DateOnly WorkDate, Guid ZoneId,
     string ZoneName, string Specialty, int RequiredStaff, int Planned, int Published, Guid SpecialtyId, int? Capacity, bool ShiftPublished)
@@ -68,12 +68,17 @@ public sealed partial class RecommendationWork
             throw new ApplicationException("STAFFING_NOT_READY", "Staffing approvals require database update V28.", 503);
         var id = await StoreId(ct);
         var floors = (await store.List<Floor>(f => f.SupermarketId == id, ct)).Select(f => f.FloorId).ToHashSet();
-        var specialties = await store.List<StaffSpecialty>(s => s.Code == "SPC-02" || s.Code == "FLOOR_STAFF", ct);
+        var specialties = await store.List<StaffSpecialty>(s => s.Code == "SPC-02" || s.Code == "FLOOR_STAFF"
+            || s.Code == "SPC-01" || s.Code == "CASHIER", ct);
+        var counters = (await store.List<CheckoutCounter>(c => c.IsEnabled, ct)).ToLookup(c => c.ZoneId);
+        static bool Cashier(StaffSpecialty s) => s.Code is "SPC-01" or "CASHIER";
         return (from zone in await store.List<Zone>(z => z.Status == "ACTIVE", ct)
                 where floors.Contains(zone.FloorId)
                 from specialty in specialties
+                where !Cashier(specialty) || zone.ZoneType == "CHECKOUT" && counters[zone.ZoneId].Any()
                 orderby zone.Name, specialty.Name
-                select new StaffingOption(zone.ZoneId, zone.Name, specialty.SpecialtyId, specialty.Name, null, zone.ZoneType == "CHECKOUT")).ToArray();
+                select new StaffingOption(zone.ZoneId, zone.Name, specialty.SpecialtyId, specialty.Name,
+                    Cashier(specialty) ? counters[zone.ZoneId].Count() : null, zone.ZoneType == "CHECKOUT")).ToArray();
     }
 
     public Task<Guid> ApproveStaffing(Guid id, StaffingApproval request, CancellationToken ct)
@@ -103,26 +108,32 @@ public sealed partial class RecommendationWork
             if (option is null || request.RequiredStaff < 1 || request.RequiredStaff > option.Capacity
                 || (request.ZoneId != pattern.ZoneId && (row.RecommendationType != HistoricalRecommendationReader.ReviewCoverage
                     || (await store.Find<Zone>(request.ZoneId, ct))?.ZoneType != "CHECKOUT")))
-                throw new ApplicationException("STAFFING_TARGET", "Select Floor Staff in an eligible zone.", 422);
+                throw new ApplicationException("STAFFING_TARGET", "Select a role and total that fit this zone.", 422);
             var shift = UseCase.Found(await store.Find<Shift>(request.ShiftId, ct));
-            if (shift.SupermarketId != storeId || shift.Status != WorkShiftStatus.Active || request.WorkDate.Year < 2000
-                || shift.WeekStart != ShiftRules.WeekStart(request.WorkDate)
-                || !ShiftRules.CanChange(calendar.Window(request.WorkDate, shift.StartTime, shift.EndTime).StartsAt, clock.UtcNow))
+            var dates = (request.WorkDates is { Length: > 0 } days ? days : [request.WorkDate]).Distinct().Order().ToArray();
+            if (shift.SupermarketId != storeId || shift.Status != WorkShiftStatus.Active || dates.Any(day => day.Year < 2000
+                || shift.WeekStart != ShiftRules.WeekStart(day)
+                || !ShiftRules.CanChange(calendar.Window(day, shift.StartTime, shift.EndTime).StartsAt, clock.UtcNow)))
                 throw new ApplicationException("STAFFING_SHIFT", "Select an active shift more than 24 hours ahead.", 422);
-            if (await store.Count<StaffingRequirement>(r => r.Status == "APPROVED" && r.WorkDate == request.WorkDate
-                && r.ShiftId == request.ShiftId && (r.RecommendationId == id || r.ZoneId == request.ZoneId && r.SpecialtyId == request.SpecialtyId), ct) > 0)
+            if (await store.Count<StaffingRequirement>(r => r.Status == "APPROVED" && dates.Contains(r.WorkDate)
+                && r.ShiftId == request.ShiftId && r.ZoneId == request.ZoneId && r.SpecialtyId == request.SpecialtyId, ct) > 0)
                 throw new ApplicationException("STAFFING_DUPLICATE", "Already approved for this shift.", 409);
-            var requirement = new StaffingRequirement
+            var first = Guid.Empty;
+            foreach (var day in dates)
             {
-                StaffingRequirementId = Guid.NewGuid(), RecommendationId = id, WorkDate = request.WorkDate, ShiftId = shift.ShiftId,
-                ZoneId = option.ZoneId, SpecialtyId = option.SpecialtyId, RequiredStaff = request.RequiredStaff,
-                ApprovedAt = clock.UtcNow, ApprovedBy = user.UserId
-            };
-            await store.Add(requirement, ct);
-            await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), UserId = user.UserId, Action = "STAFFING_APPROVED",
-                EntityType = "StaffingRequirement", EntityId = requirement.StaffingRequirementId, ResultStatus = "SUCCESS",
-                NewValuesJson = System.Text.Json.JsonSerializer.Serialize(requirement, Json), CreatedAt = clock.UtcNow }, ct);
-            return requirement.StaffingRequirementId;
+                var requirement = new StaffingRequirement
+                {
+                    StaffingRequirementId = Guid.NewGuid(), RecommendationId = id, WorkDate = day, ShiftId = shift.ShiftId,
+                    ZoneId = option.ZoneId, SpecialtyId = option.SpecialtyId, RequiredStaff = request.RequiredStaff,
+                    ApprovedAt = clock.UtcNow, ApprovedBy = user.UserId
+                };
+                await store.Add(requirement, ct);
+                await store.Add(new AuditLog { AuditLogId = Guid.NewGuid(), UserId = user.UserId, Action = "STAFFING_APPROVED",
+                    EntityType = "StaffingRequirement", EntityId = requirement.StaffingRequirementId, ResultStatus = "SUCCESS",
+                    NewValuesJson = System.Text.Json.JsonSerializer.Serialize(requirement, Json), CreatedAt = clock.UtcNow }, ct);
+                if (first == Guid.Empty) first = requirement.StaffingRequirementId;
+            }
+            return first;
         }, ct);
     }
 }
