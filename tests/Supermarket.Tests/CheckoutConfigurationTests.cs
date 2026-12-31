@@ -359,6 +359,13 @@ public sealed class CheckoutConfigurationTests
     }
 
     [Fact]
+    public async Task CounterWithWaitingHistoryCannotBeDeleted()
+    {
+        var h = new Harness(); h.AddMapping(); h.Queries.History = true;
+        await h.Unchanged("CHECKOUT_COUNTER_HAS_HISTORY", () => h.Setup.Delete(h.Counter.CheckoutCounterId, Version, default));
+    }
+
+    [Fact]
     public async Task DeleteCounterRemovesOnlyItsDisabledMappingsInOneTransaction()
     {
         var h = new Harness(); h.AddMapping();
@@ -510,6 +517,8 @@ public sealed class CheckoutConfigurationTests
     private sealed class Queries(MemoryStore store) : ICheckoutConfigurationQueries
     {
         public int Calls { get; private set; }
+        public bool History { get; set; }
+        public Task<bool> HasHistory(Guid counterId, CancellationToken ct) => Task.FromResult(History);
         public List<int> Limits { get; } = [];
         public Task<List<CheckoutCounter>> CountersByZone(Guid id, int limit, CancellationToken ct)
             => Read(store.Values.OfType<CheckoutCounter>().Where(x => x.ZoneId == id), limit);

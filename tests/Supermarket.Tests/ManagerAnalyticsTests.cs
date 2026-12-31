@@ -52,6 +52,9 @@ public sealed class ManagerAnalyticsTests
         public Dictionary<string, TrafficTotals[]> Measured { get; } = [];
         public Task<List<TrafficTotals>> Traffic(AnalyticsWindow window, string source, CancellationToken ct)
             => Task.FromResult(Measured.GetValueOrDefault(source, []).ToList());
+        public Dictionary<string, WaitTotals[]> Finished { get; } = [];
+        public Task<List<WaitTotals>> Waits(AnalyticsWindow window, string source, CancellationToken ct)
+            => Task.FromResult(Finished.GetValueOrDefault(source, []).ToList());
         public List<StaffTaskTotals> People { get; } = [];
         public Task<List<StaffTaskTotals>> Staff(AnalyticsWindow window, CancellationToken ct) => Task.FromResult(People);
     }
@@ -309,6 +312,22 @@ public sealed class ManagerAnalyticsTests
         Assert.Contains("\"Live camera\",\"10:00-11:00\",\"No data\",\"\"", csv);
         Assert.Contains("\"Demo video\",\"10:00-11:00\",\"9\"", csv);
         Assert.Single((await Service(new()).Report(new(), default)).Traffic);
+    }
+
+    [Fact]
+    public async Task AverageWaitDividesTotalWaitByFinishedWaitsAndKeepsSourcesApart()
+    {
+        var queries = new Queries();
+        queries.Finished["LIVE"] = [new(ZoneId, 18, 1, 300, 1, 2, 1), new(ZoneId, 42, 3, 60, 3, 0, 0), new(ZoneId, 9, 0, 0, 0, 1, 0)];
+        queries.Finished["RECORDED"] = [new(ZoneId, 18, 1, 900, 1, 0, 0)];
+        var live = await Service(queries).Traffic(new(), "LIVE", default);
+        // 360 seconds / 4 people, not the average of 300 and 20.
+        Assert.Equal((90, 4L, 2L, 1L), (live.Hours[18].Figures.AverageWaitSeconds, live.Hours[18].Figures.FinishedWaits, live.Hours[18].Figures.LeftQueue, live.Hours[18].Figures.LostByCamera));
+        Assert.Equal((null, 0L, 1L), (live.Hours[9].Figures.AverageWaitSeconds, live.Hours[9].Figures.FinishedWaits, live.Hours[9].Figures.LeftQueue));
+        Assert.Null(live.Hours[10].Figures.FinishedWaits);
+        Assert.Equal((90, 3L), (live.Summary.AverageWaitSeconds, live.Summary.LeftQueue));
+        Assert.Equal(live.Summary, Assert.Single(live.Zones).Figures);
+        Assert.Equal(900, (await Service(queries).Traffic(new(), "RECORDED", default)).Summary.AverageWaitSeconds);
     }
 
     [Fact]

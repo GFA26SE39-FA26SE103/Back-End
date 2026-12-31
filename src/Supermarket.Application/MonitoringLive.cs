@@ -56,6 +56,7 @@ public sealed class MonitoringLive(ISetupStore store,ICurrentUser current,IMonit
             {
                 var generic=zones[index];
                 zones[index]=generic with { QueueCount=checkout.QueueCount, LanePeopleCount=checkout.LanePeopleCount,
+                    AverageWaitSeconds=checkout.AverageWaitSeconds, FinishedWaits=checkout.FinishedWaits,
                     Rules=[..generic.Rules,..checkout.Rules], IssueCode=generic.IssueCode??checkout.IssueCode };
             }
         }
@@ -102,7 +103,8 @@ public sealed class MonitoringLive(ISetupStore store,ICurrentUser current,IMonit
             if(rules.Length==0) continue;
             var count=reading?.QueueCount;
             zones.Add(new(zone.ZoneId,zone.Name,config.ConfigId,config.UpdatedAt,config.Status,config.ConfidenceThreshold,null,
-                count is >=0 and <=int.MaxValue ? (int)count.Value : null,rules,reading?.IssueCode,LanePeopleCount:reading?.LanePeopleCount));
+                count is >=0 and <=int.MaxValue ? (int)count.Value : null,rules,reading?.IssueCode,LanePeopleCount:reading?.LanePeopleCount,
+                AverageWaitSeconds:reading?.AverageWaitSeconds,FinishedWaits:reading?.FinishedWaits));
         }
         return zones;
     }

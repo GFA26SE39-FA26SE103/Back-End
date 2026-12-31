@@ -31,6 +31,11 @@ public sealed class EfCheckoutConfigurationQueries(Db.AppDbContext db) : IChecko
     public async Task<List<CameraCheckoutMapping>> MappingsByCounter(Guid counterId, int limit, CancellationToken ct)
         => Utc(await MappingsByCounterQuery(counterId, limit).ToListAsync(ct));
 
+    public async Task<bool> HasHistory(Guid counterId, CancellationToken ct)
+        // The table arrives with Database V35; before that no counter has history.
+        => await db.Database.SqlQueryRaw<int>("SELECT COALESCE(OBJECT_ID('dbo.CheckoutMetricBucket','U'),0) AS [Value]").AnyAsync(x => x != 0, ct)
+            && await db.Database.SqlQuery<int>($"SELECT TOP(1) 1 AS [Value] FROM dbo.CheckoutMetricBucket WHERE checkout_counter_id={counterId}").AnyAsync(ct);
+
     private static IQueryable<CameraCheckoutMapping> Project(IQueryable<Db.CameraCheckoutMapping> rows)
         => rows.Select(m => new CameraCheckoutMapping { MappingId = m.MappingId, CameraId = m.CameraId,
             CheckoutCounterId = m.CheckoutCounterId, LaneRoi = m.LaneRoi, StaffRoi = m.StaffRoi, ServiceRoi = m.ServiceRoi,

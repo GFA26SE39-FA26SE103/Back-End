@@ -51,4 +51,6 @@ public interface ICheckoutConfigurationQueries
     Task<List<CheckoutCounter>> CountersByZone(Guid zoneId, int limit, CancellationToken ct);
     Task<List<CameraCheckoutMapping>> MappingsByCamera(Guid cameraId, int limit, CancellationToken ct);
     Task<List<CameraCheckoutMapping>> MappingsByCounter(Guid counterId, int limit, CancellationToken ct);
+    /// <summary>True when saved checkout totals still refer to the counter.</summary>
+    Task<bool> HasHistory(Guid counterId, CancellationToken ct) => Task.FromResult(false);
 }

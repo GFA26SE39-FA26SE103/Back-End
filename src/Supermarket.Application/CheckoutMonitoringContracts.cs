@@ -26,13 +26,17 @@ public sealed record CheckoutMappingSnapshot(Guid MappingId, Guid CameraId, Guid
 // Protocol v2 adds these camera-source observations; protocol v1 remains unchanged.
 public sealed record AiCheckoutObservation(Guid MappingId, Guid CounterId, Guid ConfigId,
     DateTime ConfigVersion, DateTime MappingVersion, bool? PersonPresent, int? QueueCount, bool Usable,
-    double? MaxWaitSeconds = null, int? LanePeopleCount = null);
+    double? MaxWaitSeconds = null, int? LanePeopleCount = null,
+    // Outcomes that became known in this frame. Null when the AI-Service does not measure them.
+    double[]? FinishedWaits = null, int? ServedCount = null, int? LeftCount = null, int? LostCount = null);
 
-public sealed record CheckoutCounterRuntimeView(Guid CounterId, string Presence, int? QueueCount, bool Disagreement);
+/// <summary>Finished waits are counted over the last 15 minutes. Null means not measured; the average also needs one finished wait.</summary>
+public sealed record CheckoutCounterRuntimeView(Guid CounterId, string Presence, int? QueueCount, bool Disagreement,
+    double? AverageWaitSeconds = null, int? FinishedWaits = null);
 public sealed record CheckoutZoneRuntimeView(Guid ZoneId, Guid ConfigId, DateTime ConfigVersion, DateTime GeneratedAt,
     string State, string? IssueCode, long? QueueCount, int? StaffedCounterCount, decimal? QueuePerStaffedCounter,
     bool NoStaffedCapacity, CheckoutCounterRuntimeView[] Counters, MonitoringRuleRuntimeView[] Rules,
-    double? MaxWaitSeconds = null, long? LanePeopleCount = null);
+    double? MaxWaitSeconds = null, long? LanePeopleCount = null, double? AverageWaitSeconds = null, int? FinishedWaits = null);
 
 public interface ICheckoutRuntimeState { CheckoutZoneRuntimeView? Get(Guid zoneId); }
 public interface ICheckoutCameraUsability { Task<bool> Ready(Guid cameraId, CancellationToken ct); }

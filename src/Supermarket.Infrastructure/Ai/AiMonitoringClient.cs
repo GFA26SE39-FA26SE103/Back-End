@@ -94,7 +94,9 @@ public sealed class AiMonitoringClient(HttpClient http,IOptions<AiPreviewOptions
                 || checkouts.Any(m=>m is null || m.MappingId==Guid.Empty || m.CounterId==Guid.Empty || m.ConfigId==Guid.Empty
                     || m.ConfigVersion.Kind!=DateTimeKind.Utc || m.MappingVersion.Kind!=DateTimeKind.Utc || m.QueueCount is <0
                     || m.LanePeopleCount is <0 || m.QueueCount > m.LanePeopleCount
-                    || m.MaxWaitSeconds is < 0 || m.MaxWaitSeconds is { } seconds && !double.IsFinite(seconds))) throw Invalid();
+                    || m.MaxWaitSeconds is < 0 || m.MaxWaitSeconds is { } seconds && !double.IsFinite(seconds)
+                    || m.FinishedWaits is { } waits && (waits.Length>128 || waits.Length>(m.ServedCount??0) || waits.Any(w=>!double.IsFinite(w) || w<0))
+                    || m.ServedCount is <0 || m.LeftCount is <0 || m.LostCount is <0)) throw Invalid();
             var observed=batch.Falls??[];
             if(observed.Length>64 || observed.Any(f=>f is null || f.ZoneId==Guid.Empty || f.ConfigId==Guid.Empty || f.EpisodeId==Guid.Empty
                 || f.ConfigVersion.Kind!=DateTimeKind.Utc || f.TrackId<1 || f.State is not ("FALLEN" or "CLEARED") || f.Method is not ("POSE" or "BOX")

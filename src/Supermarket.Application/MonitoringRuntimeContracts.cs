@@ -72,7 +72,7 @@ public sealed record MonitoringRuleRuntimeView(Guid RuleId,string IncidentCode,s
     string? CurrentLevel=null);
 public sealed record MonitoringZoneRuntimeView(Guid ZoneId,string ZoneName,Guid? ConfigId,DateTime? ConfigVersion,string ConfigurationStatus,
     decimal Confidence,int? PeopleCount,int? QueueCount,MonitoringRuleRuntimeView[] Rules,string? IssueCode=null,decimal? AreaM2=null,
-    long? LanePeopleCount=null);
+    long? LanePeopleCount=null,double? AverageWaitSeconds=null,int? FinishedWaits=null);
 public sealed record MonitoringCameraRuntimeView(Guid CameraId,string State,string Reason,string? ErrorCode,string? VideoSourceType,
     Guid? SessionId,long? SourceElapsedMs,DateTime? ObservedAt,bool IsStale,string? AnnotationContext,MonitoringZoneRuntimeView[] Zones,
     bool HasCheckoutMonitoring=false);

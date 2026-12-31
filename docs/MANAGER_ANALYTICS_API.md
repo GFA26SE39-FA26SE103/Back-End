@@ -50,9 +50,10 @@ For Vietnam, the above interval is `[2026-10-31T17:00:00Z, 2026-11-06T17:00:00Z)
 
 Accepts the common parameters plus `source=LIVE|RECORDED` (default `LIVE`; anything else is 400 `INVALID_ANALYTICS_QUERY`). The two sources are never combined.
 
-- `figures` is `{observedSeconds, averagePeople, averageQueue, longestWaitSeconds, density}`. Averages are weighted by measured seconds and rounded to one decimal. `averagePeople` is the average number of people **present in a monitored Zone**, never a visitor count; across several Zones it is an average per Zone, not a store total.
+- `figures` is `{observedSeconds, averagePeople, averageQueue, longestWaitSeconds, density, averageWaitSeconds, finishedWaits, leftQueue, lostByCamera}`. Averages are weighted by measured seconds and rounded to one decimal. `averagePeople` is the average number of people **present in a monitored Zone**, never a visitor count; across several Zones it is an average per Zone, not a store total.
 - `null` means nothing was measured; `0` is a measured zero. `averageQueue` and `longestWaitSeconds` cover checkout Zones with exactly one queue lane.
 - `longestWaitSeconds` is the longest time one person stayed in the queue lane during the period or hour. It is a maximum, not an average wait. Intervals saved before V33 have none.
+- `averageWaitSeconds` is total finished wait time / `finishedWaits`, over every counter of the Zone, from Lane to Service. `leftQueue` counts people who queued and walked away; `lostByCamera` counts people the camera stopped seeing in the queue, neither served nor left. Two cameras on one counter use the one with more observed seconds per 5-minute interval. All are null without Database V35.
 - `density` is people per m²: the average people of a Zone divided by its current area (Store layout). It is set in `zones` only and is `null` while the Zone has no area.
 - `hours` always has 24 entries in store time, pooling all days of the period. `busiestHour` is the hour with the highest `averagePeople`, or `null` when nobody was seen.
 - When cameras overlap in a Zone, each five-minute interval uses the camera with the most measured seconds.

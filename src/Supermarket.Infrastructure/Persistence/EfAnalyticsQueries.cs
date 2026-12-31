@@ -62,6 +62,34 @@ public sealed class EfAnalyticsQueries(AppDbContext db) : IAnalyticsQueries
         }
     }
 
+    public async Task<List<WaitTotals>> Waits(AnalyticsWindow window, string source, CancellationToken ct)
+    {
+        try
+        {
+            // Before V35 the table does not exist: nothing measured, not zero waiting.
+            if (!await db.Database.SqlQueryRaw<int>("SELECT COALESCE(OBJECT_ID('dbo.CheckoutMetricBucket','U'),0) AS [Value]").AnyAsync(x => x != 0, ct))
+                return [];
+            return await db.Database.SqlQuery<WaitTotals>($"""
+                SELECT b.zone_id AS ZoneId, b.hour_offset AS HourOffset, SUM(CAST(b.finished_waits AS bigint)) AS FinishedWaits,
+                       SUM(CAST(b.total_wait_seconds AS bigint)) AS TotalWaitSeconds, SUM(CAST(b.served_count AS bigint)) AS Served,
+                       SUM(CAST(b.left_count AS bigint)) AS LeftQueue, SUM(CAST(b.lost_count AS bigint)) AS LostByCamera
+                FROM (SELECT c.zone_id, t.finished_waits, t.total_wait_seconds, t.served_count, t.left_count, t.lost_count,
+                             DATEDIFF(minute,{window.FromUtc},t.bucket_utc)/60 AS hour_offset,
+                             ROW_NUMBER() OVER (PARTITION BY t.checkout_counter_id,t.bucket_utc ORDER BY t.observed_seconds DESC,t.camera_id) AS camera_rank
+                      FROM dbo.CheckoutMetricBucket t
+                      JOIN dbo.CheckoutCounter c ON c.checkout_counter_id=t.checkout_counter_id
+                      WHERE t.source_type={source} AND t.bucket_utc >= {window.FromUtc} AND t.bucket_utc < {window.ToUtcExclusive}
+                        AND t.bucket_utc <= {window.GeneratedAt} AND ({window.ZoneId} IS NULL OR c.zone_id={window.ZoneId})) b
+                WHERE b.camera_rank=1
+                GROUP BY b.zone_id, b.hour_offset
+                """).ToListAsync(ct);
+        }
+        catch (Exception error) when (error is DbException or TimeoutException)
+        {
+            throw new Supermarket.Application.ApplicationException("ANALYTICS_UNAVAILABLE", "Analytics data is temporarily unavailable. Retry later.", 503);
+        }
+    }
+
     public async Task<List<StaffTaskTotals>> Staff(AnalyticsWindow w, CancellationToken ct)
     {
         try

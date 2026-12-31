@@ -130,6 +130,8 @@ public sealed class CheckoutConfiguration
             CheckVersion(counter.UpdatedAt, expectedUpdatedAt);
             if (counter.IsEnabled)
                 throw new ApplicationException("CHECKOUT_COUNTER_ENABLED", "Disable the checkout counter before deleting it.");
+            if (await queries.HasHistory(counterId, ct))
+                throw new ApplicationException("CHECKOUT_COUNTER_HAS_HISTORY", "This counter has saved waiting-time history. Keep it disabled instead of deleting it.");
             var mappings = await CounterMappings(counterId, ct);
             if (mappings.Any(m => m.IsEnabled))
                 throw new ApplicationException("CHECKOUT_MAPPING_ENABLED", "Disable all camera mappings before deleting the checkout counter.");

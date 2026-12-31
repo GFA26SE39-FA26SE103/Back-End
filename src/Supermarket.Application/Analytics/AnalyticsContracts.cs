@@ -36,5 +36,6 @@ public interface IAnalyticsQueries
     IAsyncEnumerable<ActivityInstant> Activity(AnalyticsWindow window, bool details = false) => throw new NotSupportedException();
     Task<List<AnalyticsBucket>> Read(AnalyticsWindow window, CancellationToken ct);
     Task<List<TrafficTotals>> Traffic(AnalyticsWindow window, string source, CancellationToken ct);
+    Task<List<WaitTotals>> Waits(AnalyticsWindow window, string source, CancellationToken ct) => Task.FromResult(new List<WaitTotals>());
     Task<List<StaffTaskTotals>> Staff(AnalyticsWindow window, CancellationToken ct);
 }

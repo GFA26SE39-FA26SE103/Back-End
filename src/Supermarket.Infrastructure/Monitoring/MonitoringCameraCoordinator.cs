@@ -56,7 +56,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             if (services.GetService<FallDetectionSettingsLoader>() is { } loader)
                 await loader.EnsureLoaded(ct);
             await ai.Stop(cameraId, completed.OwnerId, ct);
-            await TrafficAccumulator.Save(services, completed.Traffic.Flush(), ct);
+            await SaveHistory(services, completed, ct);
             checkout?.Unavailable(cameraId);
             var restart = new Job(current);
             jobs[cameraId] = restart;
@@ -93,7 +93,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             foreach(var id in jobs.Keys.Where(id=>!snapshots.Any(s=>s.CameraId==id)).ToArray())
             {
                 var removed=jobs[id];
-                await TrafficAccumulator.Save(services,removed.Traffic.Flush(),ct);
+                await SaveHistory(services,removed,ct);
                 if(removed.Started) try { await ai.Stop(id,removed.OwnerId,ct); } catch(OperationCanceledException) when(ct.IsCancellationRequested) { throw; } catch(Exception) { /* Lease expires if service is down. */ }
                 jobs.Remove(id); views.TryRemove(id,out _); realtime?.Changed(id);
             }
@@ -205,18 +205,19 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
                         if(batch.Falls is { Length: >0 } falls) await ObserveFalls(services,ai,job,snapshot,batch,falls,ct);
                         if(batch.Hazards is { Length: >0 } || job.PendingHazardEnds.Count>0) await ObserveHazards(services,ai,job,snapshot,batch,batch.Hazards??[],ct);
                         await TrafficAccumulator.Save(services, job.Traffic.Observe(snapshot, batch), ct);
+                        if(hasCheckout) await CheckoutWaitAccumulator.Save(services, job.Waits.Observe(snapshot, batch, checkoutUsable), ct);
                         job.Sequence=batch.Sequence; job.SourceMs=batch.SourceElapsedMs; job.ObservedAt=batch.CapturedAt; job.LastBatch=batch;
                     }
                     if(page.State is "ERROR" or "RECONNECTING" or "STOPPED")
                     {
                         checkout?.Unavailable(snapshot.CameraId);
-                        await TrafficAccumulator.Save(services,job.Traffic.Flush(),ct);
+                        await SaveHistory(services,job,ct);
                         Error(job,page.ErrorCode??(page.State=="STOPPED"?"AI_PREVIEW_NOT_RUNNING":"CAMERA_STREAM_UNAVAILABLE"));
                         job.Started=page.State=="RECONNECTING"; continue;
                     }
                     job.Failures=0; job.RetryAt=DateTime.MinValue;
                     var completed=page.State=="COMPLETED" && job.Sequence>=page.NewestSequence;
-                    if(completed) await TrafficAccumulator.Save(services,job.Traffic.Flush(),ct);
+                    if(completed) await SaveHistory(services,job,ct);
                     if(hasCheckout && completed) drainedCheckoutSources.Add(snapshot.CameraId);
                     var stateName=completed?"COMPLETED":job.ObservedAt is null?"STARTING":"RUNNING";
                     Publish(job,stateName,stateName=="RUNNING"?"MEASUREMENTS_AVAILABLE":stateName);
@@ -246,6 +247,12 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
             }
         }
         finally { gate.Release(); }
+    }
+    /// <summary>Saves the unfinished interval of a recorded video when its session ends.</summary>
+    private static async Task SaveHistory(IServiceProvider services,Job job,CancellationToken ct)
+    {
+        await TrafficAccumulator.Save(services,job.Traffic.Flush(),ct);
+        await CheckoutWaitAccumulator.Save(services,job.Waits.Flush(),ct);
     }
     private async Task CaptureCheckout(IServiceProvider services,IncidentWriteResult result,Guid cameraId,CancellationToken ct)
     {
@@ -398,7 +405,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
         try {
             if(jobs.Count==0) { checkout?.Clear(); return; } // Also permits the host's repeated stop/dispose.
             using var scope=scopes.CreateScope(); var ai=scope.ServiceProvider.GetRequiredService<IAiMonitoringClient>();
-            foreach(var job in jobs.Values) await TrafficAccumulator.Save(scope.ServiceProvider,job.Traffic.Flush(),ct);
+            foreach(var job in jobs.Values) await SaveHistory(scope.ServiceProvider,job,ct);
             foreach(var job in jobs.Values.Where(j=>j.Started)) try { await ai.Stop(job.Snapshot.CameraId,job.OwnerId,ct); } catch(Exception) when(!ct.IsCancellationRequested) { }
             jobs.Clear(); views.Clear(); checkout?.Clear(); crowd?.Clear();
         } finally { gate.Release(); }
@@ -409,6 +416,7 @@ public sealed class MonitoringCameraCoordinator(IServiceScopeFactory scopes,IOpt
     private sealed class Job(MonitoringCameraSnapshot snapshot)
     {
         public readonly TrafficAccumulator Traffic = new();
+        public readonly CheckoutWaitAccumulator Waits = new();
         public MonitoringCameraSnapshot Snapshot=snapshot;
         public readonly Guid OwnerId=Guid.NewGuid();
         public bool Started; public Guid? SessionId; public long Sequence; public long? SourceMs; public DateTime? ObservedAt;

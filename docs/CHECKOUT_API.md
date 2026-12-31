@@ -12,7 +12,7 @@ All paths below have prefix `/api`. Reads allow ADMIN, OPERATOR and MANAGER; mut
 | POST | `/zones/{zoneId}/checkout-counters` | Atomically creates enabled counter plus this camera's three ROIs; 201 with counter and Location |
 | GET | `/checkout-counters/{counterId}` | Counter view |
 | PATCH | `/checkout-counters/{counterId}` | Updated counter view |
-| DELETE | `/checkout-counters/{counterId}?expectedUpdatedAt={UTC}` | 204; disabled counter/mappings only |
+| DELETE | `/checkout-counters/{counterId}?expectedUpdatedAt={UTC}` | 204; disabled counter/mappings only. 409 `CHECKOUT_COUNTER_HAS_HISTORY` when the counter has saved waiting-time totals: keep it disabled. |
 | GET | `/cameras/{cameraId}/checkout-mappings` | Scoped mapping views |
 | GET | `/checkout-counters/{counterId}/camera-mappings` | Scoped mapping views |
 | PUT | `/checkout-counters/{counterId}/camera-mappings/{cameraId}` | Create/update mapping view |
@@ -50,7 +50,7 @@ SQL uniqueness/range locking and optimistic timestamps protect concurrent writes
 
 ## Runtime read and rule configuration
 
-`GET /api/zones/{zoneId}/checkout-runtime` is read-only and no-store. State is `NOT_ACTIVE`, `UNAVAILABLE` or `READY`. Unknown/unavailable `queueCount`, `staffedCounterCount`, `queuePerStaffedCounter`, `maxWaitSeconds` and rule metrics are null, never fabricated zero. `maxWaitSeconds` is the longest currently observed Lane-to-Service ROI wait, not transaction start time. Counter presence is PRESENT/ABSENT/UNKNOWN. `noStaffedCapacity=true` is an explicit valid-measurement condition, not an Infinity/NaN ratio. The legacy `incidentId` field is not reused for event identity; checkout rule views expose `operationalEventId`.
+`GET /api/zones/{zoneId}/checkout-runtime` is read-only and no-store. State is `NOT_ACTIVE`, `UNAVAILABLE` or `READY`. Unknown/unavailable `queueCount`, `staffedCounterCount`, `queuePerStaffedCounter`, `maxWaitSeconds` and rule metrics are null, never fabricated zero. `maxWaitSeconds` is the longest currently observed Lane-to-Service ROI wait, not transaction start time. `averageWaitSeconds` and `finishedWaits`, for the Zone and each counter, cover waits finished in the last 15 minutes; they are kept in memory, stay available when the camera stops, use one camera per counter and 5-minute interval, never mix live and recorded video, and trigger no Event. `finishedWaits` null means not measured. Counter presence is PRESENT/ABSENT/UNKNOWN. `noStaffedCapacity=true` is an explicit valid-measurement condition, not an Infinity/NaN ratio. The legacy `incidentId` field is not reused for event identity; checkout rule views expose `operationalEventId`.
 
 `lanePeopleCount` sums one fresh camera count per enabled counter before the five-second dwell. It can be available while cashier presence is still settling and is null if any counter lacks a fresh count.
 

@@ -17,6 +17,7 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
     private readonly CheckoutMonitoringOptions options = configured.Value;
     private readonly Dictionary<Guid, ZoneJob> jobs = [];
     private readonly ConcurrentDictionary<Guid, CheckoutZoneRuntimeView> views = new();
+    private readonly CheckoutWaitWindow waits = new();
 
     public CheckoutZoneRuntimeView? Get(Guid zoneId)
     {
@@ -33,6 +34,7 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
         var groups = snapshots.SelectMany(s => (s.CheckoutMappings ?? []).Select(m => new Source(s, m)))
             .GroupBy(s => s.Mapping.ZoneId).ToArray();
         if (groups.Length > options.MaxZones) { Clear(); throw new AppError("CHECKOUT_ZONE_LIMIT", "Configured checkout-zone capacity exceeded.", 503); }
+        waits.Retain(groups.SelectMany(g => g).Select(s => (s.Mapping.CounterId, s.Snapshot.CameraId)));
         var retained = groups.Select(g => g.Key).ToHashSet();
         foreach (var zone in jobs.Keys.Where(z => !retained.Contains(z)).ToArray()) { jobs.Remove(zone); views.TryRemove(zone, out _); }
         foreach (var group in groups)
@@ -98,6 +100,7 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
             {
                 if (!job.Dirty) job.Origin = source;
                 job.Dirty = true;
+                waits.Observe(snapshot.CameraId, snapshot.Connection.SourceType, batch, observed);
             }
         }
     }
@@ -227,18 +230,28 @@ public sealed class CheckoutMonitoringRuntime(IOptions<CheckoutMonitoringOptions
         }
     }
 
-    public void Clear() { jobs.Clear(); views.Clear(); }
-    private void Publish(ZoneJob job, CheckoutCounterObservation[] counters, CheckoutCapacityMeasurement metric) =>
+    public void Clear() { jobs.Clear(); views.Clear(); waits.Clear(); }
+    private static double? Average((int Finished, double TotalSeconds)? value) =>
+        value is { Finished: > 0 } known ? Math.Round(known.TotalSeconds / known.Finished, 1) : null;
+    private void Publish(ZoneJob job, CheckoutCounterObservation[] counters, CheckoutCapacityMeasurement metric)
+    {
+        var now = clock.UtcNow;
+        var finished = counters.ToDictionary(c => c.CounterId, c => waits.Read(c.CounterId, now));
+        var measured = finished.Values.OfType<(int Finished, double TotalSeconds)>().ToArray();
+        (int Finished, double TotalSeconds)? zone = measured.Length == 0 ? null : (measured.Sum(w => w.Finished), measured.Sum(w => w.TotalSeconds));
         views[job.Zone.ZoneId] = new(job.Zone.ZoneId, job.Zone.ConfigId, job.Zone.ConfigVersion, clock.UtcNow,
             metric.Available ? "READY" : "UNAVAILABLE", metric.IssueCode, metric.QueueCount, metric.StaffedCounterCount,
             metric.QueuePerStaffedCounter, metric.NoStaffedCapacity,
-            counters.Select(c => new CheckoutCounterRuntimeView(c.CounterId, c.Presence.ToString().ToUpperInvariant(), c.QueueCount, c.Disagreement)).ToArray(),
+            counters.Select(c => new CheckoutCounterRuntimeView(c.CounterId, c.Presence.ToString().ToUpperInvariant(), c.QueueCount, c.Disagreement,
+                Average(finished[c.CounterId]), finished[c.CounterId]?.Finished)).ToArray(),
             job.Rules.Select(r => job.RuleViews.GetValueOrDefault(r.RuleId) ?? new MonitoringRuleRuntimeView(r.RuleId, r.Code, r.Name, r.Mode, r.Unit,
                 r.WarningThreshold, r.CriticalThreshold, r.SustainSec, r.CooldownSec, r.ClearDurationSec ?? r.SustainSec, null, 0, 0, 0, metric.IssueCode ?? "STARTING").WithExits(r))
                 .Select(view=>metric.Available?view:view with {MetricValue=null,Reason=metric.IssueCode??"CHECKOUT_UNAVAILABLE",WarningProgressMs=0,CriticalProgressMs=0,CurrentLevel=null}).ToArray(),
             metric.Available && counters.All(c => c.MaxWaitSeconds is not null) ? counters.Max(c => c.MaxWaitSeconds) : null,
             job.Issue is null && counters.Length > 0 && counters.All(c => c.LanePeopleCount.HasValue)
-                ? counters.Sum(c => (long)c.LanePeopleCount!.Value) : null);
+                ? counters.Sum(c => (long)c.LanePeopleCount!.Value) : null,
+            Average(zone), zone?.Finished);
+    }
 
     private static AppError Invalid() => new("CHECKOUT_MEASUREMENT_INVALID", "Checkout observation does not match the active source configuration.", 503);
     private sealed record Source(MonitoringCameraSnapshot Snapshot, CheckoutMappingSnapshot Mapping);

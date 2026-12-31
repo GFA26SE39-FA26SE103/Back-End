@@ -42,11 +42,15 @@ Measurement pages and their batches use protocol_version=2. Existing batch field
 | queue_count | nonnegative integer or null; designated queue source supplies Lane ROI dwell count |
 | lane_people_count | Optional nonnegative integer. The queue source supplies confirmed tracks in Lane ROI, excluding Service ROI, before the 5-second dwell. Null for other mappings or unavailable evidence. |
 | max_wait_seconds | Nonnegative finite number or null; queue source supplies the longest currently tracked Lane-to-Service duration. Null for other mappings. |
+| finished_waits | Optional list of nonnegative seconds (max 128): Lane-to-Service waits that finished in this batch. Queue source only; null means not measured, `[]` means none. |
+| served_count, left_count, lost_count | Optional nonnegative integers for this batch: customers served (including straight to Service, so at least the number of finished waits), people who left the queue, people the camera lost while queueing. |
 | usable | false when the frame/source observation cannot be trusted |
 
 Null person_present can coexist with valid lane evidence; it is not a negative detection. A non-queue camera should return null queue_count; Backend never uses its count as a fallback. A camera-wide health failure invalidates all its observations, independently of payload claims.
 
-Older v2 producers may omit `lane_people_count`. When both counts are available, `queue_count` must be at most `lane_people_count`.
+Outcome rules in the AI-Service: a track missing for up to 2 seconds keeps its wait and place. Service is confirmed after 3 seconds, but the wait ends at the moment of entry. Seen outside Lane, Service and Staff for 10 seconds counts as left; disappearing in Lane counts as lost. Both need at least 5 seconds in Lane first. Anyone in Staff ROI is never in the queue. A continuity change drops unfinished waits without counting them.
+
+Older v2 producers may omit `lane_people_count` and the outcome fields. When both counts are available, `queue_count` must be at most `lane_people_count`.
 
 The Backend applies the configured 15-second source hysteresis and counter fusion. AI must not apply another 15-second delay on top or merge observations from different cameras. Track dwell within Lane ROI reuses the existing queue-count semantics (>=5 seconds in ROI). A track leaves the waiting set when it enters Service ROI. `max_wait_seconds` is the longest current time to reach that boundary, not proof that a transaction started; track loss and source discontinuity must not be interpreted as service completion. Transaction utilization remains out of scope.
 
