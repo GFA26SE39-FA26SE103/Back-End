@@ -13,6 +13,7 @@ Updated: **2026-12-31**. Update this section with every feature or decision, in 
 - Commit as the user only, with no AI attribution lines.
 - Web UI stays clean: plain wording, no small explanatory notes under features.
 - A web page that fails to render shows "Something went wrong" with Reload and keeps the sidebar (`ErrorBoundary.tsx`). React effects must not return the result of `scrollIntoView`: new Chrome returns a promise, which crashes the page.
+- Incident details (Operator and Manager share `IncidentSections`): title and Dismiss on top, the uncropped evidence picture or staff report on the left, timeline and linked tasks on the right. Without evidence the right-hand cards use the full width.
 
 **Manager flow (WF-05)**
 
